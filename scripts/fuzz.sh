@@ -53,6 +53,13 @@ for name in ["join_commit", "enrollment_grant"]:
 for name in ["join_challenge", "join_reveal"]:
     for kind in ["body", "frame"]:
         seed("peer_messages", f"v2-{name}-{kind}", bytes.fromhex(pairing_2[name][kind]))
+pairing_3 = json.load(open("crates/vault-peer/fixtures/pairing-3.json"))
+for name in ["join_commit", "enrollment_grant"]:
+    for kind in ["body", "frame"]:
+        seed("peer_messages", f"v3-{name}-{kind}", bytes.fromhex(pairing_3[name]["sent"][kind]))
+for name in ["join_challenge", "join_reveal"]:
+    for kind in ["body", "frame"]:
+        seed("peer_messages", f"v3-{name}-{kind}", bytes.fromhex(pairing_3[name][kind]))
 for prefix, frozen in [("", sync), ("v2-", sync_2)]:
     for name, value in frozen.items():
         if isinstance(value, dict):
@@ -66,6 +73,7 @@ for frozen_file in [
     "crates/browser-link/fixtures/messages-2-passkeys.json",
     "crates/browser-link/fixtures/messages-2-signup.json",
     "crates/browser-link/fixtures/messages-2-identity.json",
+    "crates/browser-link/fixtures/messages-3-save.json",
 ]:
     data = json.load(open(frozen_file))
     for name, text in data["from_extension"].items():
@@ -116,15 +124,47 @@ for name, request in control["requests"].items():
     entry = json.loads(request["as_log_entry"])
     if "Request" in entry:
         seed("control_rpc", f"submit-{name}", json.dumps({"Submit": entry["Request"]}))
+control_pq = json.load(open("crates/vault-membership/fixtures/pq.json"))
+for name in ["enroll_voting_pq", "enroll_without_vote_pq", "register_pq_key", "rotate_key"]:
+    entry = json.loads(control_pq[name]["as_log_entry"])
+    if "Request" in entry:
+        seed("control_rpc", f"submit-pq-{name}", json.dumps({"Submit": entry["Request"]}))
 seed("backup", "format-8", open("crates/vault-core/fixtures/format-8/backup.json", "rb").read())
 for format in range(1, 9):
     seed("vault_file", f"format-{format}", open(f"crates/vault-core/fixtures/format-{format}/vault.sqlite3", "rb").read())
+import base64
 for name in [
     "Open-Secret-Manager-0.4.0-macos-arm64.dmg.sigstore.json",
     "Open-Secret-Manager-0.4.0-linux-amd64.deb.sigstore.json",
     "Open-Secret-Manager-0.4.0-windows-x64-setup.exe.sigstore.json",
 ]:
-    seed("update_verify", name, open(f"crates/update-verify/fixtures/{name}", "rb").read())
+    raw = open(f"crates/update-verify/fixtures/{name}", "rb").read()
+    seed("update_verify", name, raw)
+    bundle = json.loads(raw)
+    cert_b64 = bundle.get("verificationMaterial", {}).get("certificate", {}).get("rawBytes")
+    if cert_b64:
+        seed("update_verify", f"cert-{name}.der", base64.b64decode(cert_b64))
+seed("update_verify", "desktop-manifest", json.dumps({
+    "schemaVersion": 1, "platform": "desktop", "version": "0.4.0", "tag": "desktop-v0.4.0",
+    "commit": "b486b9ce917e7b35f5a433a0a9fdbb19877fd10b", "releasedAt": "2026-12-12T00:00:00Z",
+    "artifacts": [{"name": "Open-Secret-Manager-0.4.0-macos-arm64.dmg", "target": "macos-arm64",
+                   "sha256": "27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4", "size": 1000}],
+}))
+seed("update_verify", "android-manifest", json.dumps({
+    "schemaVersion": 1, "platform": "android", "version": "0.5.0", "tag": "android-v0.5.0",
+    "commit": "b486b9ce917e7b35f5a433a0a9fdbb19877fd10b", "releasedAt": "2026-12-12T00:00:00Z",
+    "androidSigningCertSha256": "1726c748a013359d39e88118230519f0868ae805ec1f9d86e28cb5d5470fb9e2",
+    "artifacts": [
+        {"name": "Open-Secret-Manager-0.5.0-android-arm64.apk", "target": "android-arm64-apk", "sha256": "0" * 64, "size": 1000},
+        {"name": "apk-contents.sha256", "target": "android-apk-contents", "sha256": "1" * 64, "size": 100},
+    ],
+}))
+seed("update_verify", "manifest-sig", json.dumps({
+    "schemaVersion": 1, "algorithm": "ed25519+ml-dsa-65", "keyId": "f237ce5adafd7d75",
+    "manifestSha256": "2" * 64,
+    "ed25519SignatureBase64": base64.b64encode(b"\x00" * 64).decode(),
+    "mlDsa65SignatureBase64": base64.b64encode(b"\x00" * 3309).decode(),
+}))
 EOF
 
 # libFuzzer starts itself again to cut a corpus down, by a command line it

@@ -1,0 +1,1 @@
+{"type":"identity_request","version":2,"requestId":"3f9d117f-d6c1b2e3f","origin":"https://shop.example","fields":["full_name","email","phone","address0","city","postal_code","country"]}

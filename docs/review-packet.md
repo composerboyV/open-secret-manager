@@ -306,10 +306,10 @@ The full list is the right-hand column of the delivery matrix in
 review until this one; macOS and Windows packages are not signed with a
 paid vendor identity (no Apple notarization, no Windows Authenticode);
 coverage-guided fuzzing runs on a weekly CI schedule
-(`.github/workflows/fuzz.yml`, minutes per parser across twelve targets,
-including the newly added `update_verify` target, Proton Pass `import` seeds,
-and `save_request` v3 `browser_messages` seeds not yet fuzzed locally) and on
-request, rather than continuously 24/7; the native lifecycle locks were tried
+(`.github/workflows/fuzz.yml`, minutes per parser across all twelve targets,
+including minimized corpora for `update_verify`, Proton Pass `import`,
+`save_request` v3 `browser_messages`, Pairing Wire v3 `peer_messages`, and PQ
+`control_rpc`) and on request, rather than continuously 24/7; the native lifecycle locks were tried
 for real on macOS for a screen lock and a sleep (Phase 14), and after a screen
 saver and a user switch the app was found locked without saying by what
 (Phase 15), on Linux only in a container, and on Windows session locking,

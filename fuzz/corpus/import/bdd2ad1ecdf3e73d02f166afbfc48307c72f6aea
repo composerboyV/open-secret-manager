@@ -1,0 +1,2 @@
+Group,Title,Username,Password,URL,Notes,TOTP
+Root/Work,Bank,a,p,https://bank.example,n,otpauthHA256

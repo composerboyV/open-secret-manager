@@ -1,5 +1,5 @@
 # Scheduled weekly security audits (Rust + npm advisories, dependency policy)
-# and coverage-guided fuzzing across all 11 libFuzzer targets. Also runnable
+# and coverage-guided fuzzing across all 12 libFuzzer targets. Also runnable
 # on demand via workflow_dispatch with custom duration or target subset.
 name: Security audits & fuzzing
 
@@ -14,7 +14,7 @@ on:
         default: '60'
         type: string
       targets:
-        description: 'Space-separated fuzz targets (blank for all 11)'
+        description: 'Space-separated fuzz targets (blank for all 12)'
         required: false
         default: ''
         type: string
@@ -52,7 +52,7 @@ jobs:
           (cd apps/browser-extension && npm audit)
 
   fuzz:
-    name: Coverage-guided fuzzing (11 targets)
+    name: Coverage-guided fuzzing (12 targets)
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -78,7 +78,7 @@ jobs:
             echo "seconds must be between 1 and 600" >&2
             exit 1
           fi
-          allowed="origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file"
+          allowed="origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify"
           validated=""
           for target in $INPUT_TARGETS; do
             matched=no

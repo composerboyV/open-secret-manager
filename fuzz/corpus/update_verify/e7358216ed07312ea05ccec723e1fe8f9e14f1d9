@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "platform": "desktop", "version": "0.4.0", "tag": "desktop-v0.4.0", "commit": "b486b9ce917e7b35f5a433a0a9fdbb19877fd10b", "releasedAt": "2026-12-12T00:00:00Z", "artifacts": [{"name": "Open-Secret-Manager-0.4.0-macos-arm64.dmg", "target": "macos-arm64", "sha256": "27729bca8c6ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4", "size": 1000}]}

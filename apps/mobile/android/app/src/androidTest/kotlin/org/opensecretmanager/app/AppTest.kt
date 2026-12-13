@@ -432,10 +432,10 @@ class AppTest {
         compose.onNodeWithTag("unlock").performClick()
         waitFor("item:Bank")
         compose.onNodeWithTag("settings").performClick()
-        compose.onNodeWithTag("background-sync").assertIsOn().performClick()
+        compose.onNodeWithTag("background-sync").performScrollTo().assertIsOn().performClick()
         compose.waitUntil(10_000) { !scheduled() }
         assertFalse(BackgroundSync.enabled(context))
-        compose.onNodeWithTag("background-sync").assertIsOff().performClick()
+        compose.onNodeWithTag("background-sync").performScrollTo().assertIsOff().performClick()
         compose.waitUntil(10_000) { scheduled() }
         assertTrue(BackgroundSync.enabled(context))
     }
@@ -445,7 +445,7 @@ class AppTest {
         withTheFrozenVault()
         waitFor("locked")
         compose.onNodeWithTag("password").performTextInput("not the password")
-        compose.onNodeWithTag("unlock").performClick()
+        compose.onNodeWithTag("unlock").performScrollTo().performClick()
         compose.waitUntilAtLeastOneExists(hasText("That password was rejected"), 30_000)
         assertEquals(Screen.LOCKED, session.state.value.screen)
     }

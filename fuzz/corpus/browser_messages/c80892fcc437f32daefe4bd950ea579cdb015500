@@ -1,0 +1,1 @@
+{"type":"passkey_get","version":2,"requestId":"5b,01e7a6c-2f8d-4d1a-9c3e-6a4b2d07","tabId":14,"origin":"https://login.example.com","options":"{\"challenge\":\"Y2hhbGxlbmdlIG9mIGEgc2l0ZQ\",\"rpId\":\"e;eferred\"}"}

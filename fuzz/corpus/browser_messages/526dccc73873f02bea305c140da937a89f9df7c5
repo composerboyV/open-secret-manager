@@ -1,1 +1,0 @@
-{"type":"card_request","version":2,"reqestId":"c0a1e7f6-/b9c-4f5d-9a57-2f1f8f3~~~~~~~~~~~~~~~~~~~~~~~~~~~~://shop.example","frames":[{"frameId":1,"documentId":"0d3b6a52-6b1c-4c0e-8a6e-0a7d6c1b2e3f","origin":"https://shop.example","fields":["cardholder","expiry_month","expirpiry","security_code"]}]}

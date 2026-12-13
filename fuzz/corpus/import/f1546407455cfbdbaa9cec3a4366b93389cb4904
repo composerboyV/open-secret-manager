@@ -1,0 +1,2 @@
+Title,Url,Username,Password,OTPAuth,Favorite,Tags,Notes
+Bank,https://bank.example,a,p,otpauth://totp/B?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512,true,work5dev,n

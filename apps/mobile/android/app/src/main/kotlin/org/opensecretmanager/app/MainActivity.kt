@@ -95,6 +95,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag as semanticsTestTag
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -1557,9 +1558,10 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clearAndSetSemantics { text = AnnotatedString(joinedTags) }
-                            .testTag("detail-tags"),
+                        modifier = Modifier.clearAndSetSemantics {
+                            semanticsTestTag = "detail-tags"
+                            text = AnnotatedString(joinedTags)
+                        },
                     ) {
                         detail.tags.forEach { TagPill(it) }
                     }

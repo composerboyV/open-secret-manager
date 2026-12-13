@@ -1,0 +1,1 @@
+otpauth://totp/Test?secret=GEZGYVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA&digits=7&period=30&algorithm=SHA512

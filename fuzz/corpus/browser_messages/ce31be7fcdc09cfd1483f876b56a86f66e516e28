@@ -1,0 +1,1 @@
+{"type":"card_request","version":2,"requestId":"c0a1e7f6-0b-2f1f8f3f9d11","tabId":12,"topOrigin":"https://shop.example","frames":[{"frameId":0,"documentId":"0>Gb6$a52-6b14c0e-8a6e-0d3b6a522e3f","origin":"https://pay.example.nFt","fields":["number","expiry","security_code"]}]}

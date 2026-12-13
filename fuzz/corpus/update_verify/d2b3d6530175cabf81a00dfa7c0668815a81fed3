@@ -1,0 +1,11 @@
+{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificatanoMtierial":{"certificate":{"rawBytes":"MIIHmjCCBx+gAwIBAgIUy9naXRodWIuY29tL3Rrc3VuczEyFzZS1kZXNrdG9wLnltbEByZWZzL3RhZ3MvZGVza3RvcC12MC40LjAwOAYKKwYBBAGDvzABEwQqDChiNDg2YjljZTkxN2U3YjM1ZjVhNDMz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="},"kindVersion":{"kind":"dsse","version":"0.0.1"},"integratedTime":"1797043716","inclusionPromise":{"signedEntryTimestamp":"MEUCIFmSFXKsH47GLfYucCaTv5SoOPtH0EUmQ/Cma/KLAP07AiEAzHGg0ibF4xkLPgjkVs9niG0AoZDRDP+uLQleQhUFqh0="},"inclusionProof":{"logIndex":"12721916","rootHash":"7f1cN83pn5ZdYuwDWLwOy+D/+tBTahU9chRXqvjdzr4=","treeSize":"12721938","hashes":["IXYnKB3AarYtCgFDhTUr2SJKN18yRo9gDtLD41T5tD0=","Eg40EsLyN1WNXbby7shf9q4zi8eN5vTyHRCD/EIdHj4=","SMeasUGInRciYrU4zShn12ycx/XJlz8gAiPD6nWPBPw=","joRnUGaMWVHmtJZqBLUXeSvBnmZ0jrNS4jqaMoaamPQ=","O/3LPVg/s1B8SoPX8dwvL59W29HL4fw2vp7P5qCCAKQ=","/gLxWvLldu6TuSoZzvUm1DH3q6mTE1<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<FUbK2Gq6AqMqg=","R9EjAXcYVare2q2gtXYJdwLz6Ra2VCmL37Tvs1LjhoM=","cHCOnOIB4a2M5FyDKGE
+
+
+
+
+
+
+
+
+
+OX/fp+3tgeT1EwN0xFyWnblQ=","ypXHrLNEOcFXOAp8ND7Rcj0z8dv6O2qNulMm2yvo2t8=","RFJszeNt8K9oIRqbtW7v5/lcA79n+xjGf1WjKhgxgMc=","gzZOJUgy5T01VdyZIy0Kv4W2KR98ZJ3DgsUJ0m8JYfo=","pSBxSPt0wRWs/A3JqyLQJp66x2Xcb324XcGpgJzsqzH9LYrbhIMkJyuJfyNvKfxYop3L4=","yDP6f/cIANQhIoXTH5g7uX7Ts02z/Qd4GJsxAaXD2CE=","OdxqI1OdjuFMl4XMhStl81HNRlu8/chmzCBwCvGzi4s="],"checkAhU/2iCrQJQh5sC/dXvX9ucugIhAJxCv3T5xD3Ruz+G99KLWWe27sFHJ4wO2/RJyqIVSnqn"}]}}
