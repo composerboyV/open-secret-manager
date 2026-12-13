@@ -118,6 +118,9 @@ pub enum MobileError {
     /// Confirmed an import when none was chosen or after the vault locked.
     #[error("choose an export file first")]
     NoImport,
+    /// Update metadata check or 2-of-2 cryptographic verification failed.
+    #[error("{reason}")]
+    UpdateVerificationFailed { reason: String },
     /// Export destination already exists and is never overwritten.
     #[error("a file of that name is already there")]
     FileExists,
@@ -1555,6 +1558,26 @@ impl Device {
         self.tokio.block_on(self.inner.unlock(&password))
     }
 
+    /// Unlocks with `password` (running Argon2id once) and returns the 32-byte
+    /// derived password-wrapping key for hardware biometric storage (Android
+    /// Keystore / iOS Keychain), avoiding both plaintext password persistence
+    /// and repeated Argon2id work on subsequent biometric unlocks.
+    pub fn unlock_for_biometric(&self, password: String) -> Result<Vec<u8>, MobileError> {
+        let password = Zeroizing::new(password);
+        self.tokio
+            .block_on(self.inner.unlock_for_biometric(&password))
+    }
+
+    /// Unlocks using a 32-byte password-wrapping key previously returned by
+    /// [`Device::unlock_for_biometric`] and unwrapped by hardware biometric
+    /// authentication, skipping Argon2id while preserving full offline
+    /// Argon2id protection of the vault file.
+    pub fn unlock_with_key(&self, wrapping_key: Vec<u8>) -> Result<(), MobileError> {
+        let wrapping_key = Zeroizing::new(wrapping_key);
+        self.tokio
+            .block_on(self.inner.unlock_with_key(&wrapping_key))
+    }
+
     pub fn lock(&self) {
         self.tokio.block_on(self.inner.lock())
     }
@@ -2321,5 +2344,247 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         self.tokio.block_on(self.inner.go_offline());
+    }
+}
+
+/// Summary of the highest published `android-vX.Y.Z` GitHub release parsed
+/// from the GitHub Releases API JSON response (ADR-0003).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AndroidReleaseSummary {
+    pub current: String,
+    pub latest: String,
+    pub available: bool,
+    pub release_url: String,
+    pub published_at: Option<String>,
+    pub has_2of2_assets: bool,
+    pub manifest_download_url: String,
+    pub manifest_sig_download_url: String,
+    pub sigstore_download_url: String,
+}
+
+/// Result of verifying an Android release under 2-of-2 dual trust (offline
+/// maintainer Ed25519 manifest signature + GitHub Actions `attest-android.yml`
+/// Sigstore SLSA v1/Rekor attestation over `apk-contents.sha256`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct VerifiedAndroidRelease {
+    pub version: String,
+    pub tag: String,
+    pub commit: String,
+    pub released_at: String,
+    pub release_url: String,
+    pub apk_name: String,
+    pub apk_sha256: String,
+    pub apk_size: u64,
+    pub apk_contents_sha256: String,
+    pub signing_cert_sha256: String,
+    pub manifest_key_id: String,
+    pub rekor_log_index: u64,
+    pub rekor_integrated_time: u64,
+}
+
+const MAX_GITHUB_RELEASES_JSON: usize = 512 * 1024;
+
+/// Parses GitHub's releases API JSON response on the Rust side, ignoring
+/// drafts, prereleases, and non-Android tags, and constructs canonical GitHub
+/// release and download URLs without trusting API-supplied links.
+#[uniffi::export]
+pub fn parse_android_release_list(
+    current_version: String,
+    github_releases_json: Vec<u8>,
+) -> Result<AndroidReleaseSummary, MobileError> {
+    use osm_update_verify::trust_root::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
+    use osm_update_verify::version::{Platform, Version, ANDROID_CONTENTS_SIGSTORE_FILENAME};
+
+    if github_releases_json.len() > MAX_GITHUB_RELEASES_JSON {
+        return Err(MobileError::UpdateVerificationFailed {
+            reason: "GitHub returned more data than expected".into(),
+        });
+    }
+    let current =
+        Version::parse(&current_version).ok_or_else(|| MobileError::UpdateVerificationFailed {
+            reason: "this build's version could not be read".into(),
+        })?;
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&github_releases_json).map_err(|_| {
+            MobileError::UpdateVerificationFailed {
+                reason: "GitHub's release list could not be read".into(),
+            }
+        })?;
+    let releases = parsed
+        .as_array()
+        .ok_or_else(|| MobileError::UpdateVerificationFailed {
+            reason: "GitHub's release list could not be read".into(),
+        })?;
+
+    let mut best: Option<(Version, Option<String>, Vec<String>)> = None;
+    for release in releases {
+        let Some(obj) = release.as_object() else {
+            return Err(MobileError::UpdateVerificationFailed {
+                reason: "GitHub's release list could not be read".into(),
+            });
+        };
+        let Some(tag_name) = obj.get("tag_name").and_then(serde_json::Value::as_str) else {
+            return Err(MobileError::UpdateVerificationFailed {
+                reason: "GitHub's release list could not be read".into(),
+            });
+        };
+        let draft = obj
+            .get("draft")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let prerelease = obj
+            .get("prerelease")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if draft || prerelease {
+            continue;
+        }
+        let Some(ver_str) = tag_name.strip_prefix(Platform::Android.tag_prefix()) else {
+            continue;
+        };
+        let Some(version) = Version::parse(ver_str) else {
+            continue;
+        };
+        let is_newer = match &best {
+            None => true,
+            Some((best_v, _, _)) => version > *best_v,
+        };
+        if is_newer {
+            let published = obj
+                .get("published_at")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|iso| iso.get(..10))
+                .filter(|d| {
+                    let b = d.as_bytes();
+                    b.len() == 10
+                        && b[4] == b'-'
+                        && b[7] == b'-'
+                        && b[0..4].iter().all(u8::is_ascii_digit)
+                        && b[5..7].iter().all(u8::is_ascii_digit)
+                        && b[8..10].iter().all(u8::is_ascii_digit)
+                })
+                .map(str::to_owned);
+            let assets = obj
+                .get("assets")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            item.get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            best = Some((version, published, assets));
+        }
+    }
+
+    let (latest, published_at, assets) =
+        best.ok_or_else(|| MobileError::UpdateVerificationFailed {
+            reason: "no Android release was listed on GitHub".into(),
+        })?;
+    let has_2of2_assets = assets.iter().any(|n| n == "release-manifest.json")
+        && assets.iter().any(|n| n == "release-manifest.json.sig")
+        && assets
+            .iter()
+            .any(|n| n == ANDROID_CONTENTS_SIGSTORE_FILENAME);
+    let download_base = format!(
+        "https://github.com/{DEFAULT_REPO_OWNER}/{DEFAULT_REPO_NAME}/releases/download/{}",
+        Platform::Android.expected_tag(latest)
+    );
+    Ok(AndroidReleaseSummary {
+        current: current.to_string(),
+        latest: latest.to_string(),
+        available: latest > current,
+        release_url: Platform::Android.release_url(DEFAULT_REPO_OWNER, DEFAULT_REPO_NAME, latest),
+        published_at,
+        has_2of2_assets,
+        manifest_download_url: format!("{download_base}/release-manifest.json"),
+        manifest_sig_download_url: format!("{download_base}/release-manifest.json.sig"),
+        sigstore_download_url: format!("{download_base}/{ANDROID_CONTENTS_SIGSTORE_FILENAME}"),
+    })
+}
+
+/// Verifies an Android release using 2-of-2 dual trust (offline maintainer
+/// Ed25519 signature over `release-manifest.json` + GitHub Actions
+/// `attest-android.yml` Sigstore SLSA v1/Rekor attestation over
+/// `apk-contents.sha256`), pinned signing certificate check, and monotonic
+/// semver anti-rollback.
+#[uniffi::export]
+pub fn verify_android_release_update(
+    current_version: String,
+    manifest_bytes: Vec<u8>,
+    manifest_sig_bytes: Vec<u8>,
+    sigstore_bundle_bytes: Vec<u8>,
+) -> Result<VerifiedAndroidRelease, MobileError> {
+    let policy = osm_update_verify::trust_root::TrustPolicy::production();
+    let verified = osm_update_verify::verify_android_update(
+        &current_version,
+        &manifest_bytes,
+        &manifest_sig_bytes,
+        &sigstore_bundle_bytes,
+        &policy,
+    )
+    .map_err(|err| MobileError::UpdateVerificationFailed {
+        reason: err.to_string(),
+    })?;
+    Ok(VerifiedAndroidRelease {
+        version: verified.version,
+        tag: verified.tag,
+        commit: verified.commit,
+        released_at: verified.released_at,
+        release_url: verified.release_url,
+        apk_name: verified.apk_name,
+        apk_sha256: verified.apk_sha256,
+        apk_size: verified.apk_size,
+        apk_contents_sha256: verified.apk_contents_sha256,
+        signing_cert_sha256: verified.signing_cert_sha256,
+        manifest_key_id: verified.manifest_key_id,
+        rekor_log_index: verified.rekor_log_index,
+        rekor_integrated_time: verified.rekor_integrated_time,
+    })
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn parses_highest_android_release_and_detects_2of2_assets() {
+        let json = br#"[
+            {"tag_name": "desktop-v9.9.9", "draft": false, "prerelease": false, "published_at": "2026-12-12T00:00:00Z"},
+            {"tag_name": "android-v0.6.0", "draft": true, "prerelease": false},
+            {"tag_name": "android-v0.5.1", "draft": false, "prerelease": false, "published_at": "2026-12-12T03:00:00Z", "assets": [
+                {"name": "release-manifest.json"},
+                {"name": "release-manifest.json.sig"},
+                {"name": "apk-contents.sha256.sigstore.json"}
+            ]},
+            {"tag_name": "android-v0.5.0", "draft": false, "prerelease": false}
+        ]"#;
+        let summary = parse_android_release_list("0.5.0".into(), json.to_vec()).unwrap();
+        assert!(summary.available);
+        assert_eq!(summary.latest, "0.5.1");
+        assert!(summary.has_2of2_assets);
+        assert_eq!(
+            summary.release_url,
+            "https://github.com/tksuns12/open-secret-manager/releases/tag/android-v0.5.1"
+        );
+        assert_eq!(summary.published_at.as_deref(), Some("2026-12-12"));
+    }
+
+    #[test]
+    fn verify_android_release_update_fails_closed_on_invalid_inputs() {
+        let res = verify_android_release_update(
+            "0.5.0".into(),
+            b"{}".to_vec(),
+            b"{}".to_vec(),
+            b"{}".to_vec(),
+        );
+        assert!(matches!(
+            res,
+            Err(MobileError::UpdateVerificationFailed { .. })
+        ));
     }
 }

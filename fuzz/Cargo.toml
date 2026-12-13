@@ -15,6 +15,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 osm-browser-link = { path = "../crates/browser-link" }
 osm-origin = { path = "../crates/origin" }
+osm-update-verify = { path = "../crates/update-verify" }
 osm-vault-core = { path = "../crates/vault-core" }
 osm-vault-membership = { path = "../crates/vault-membership" }
 osm-vault-peer = { path = "../crates/vault-peer", features = ["test-hooks"] }
@@ -107,6 +108,13 @@ bench = false
 [[bin]]
 name = "vault_file"
 path = "fuzz_targets/vault_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_verify"
+path = "fuzz_targets/update_verify.rs"
 test = false
 doc = false
 bench = false

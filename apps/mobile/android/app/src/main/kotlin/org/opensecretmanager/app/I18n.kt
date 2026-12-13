@@ -590,6 +590,25 @@ object I18n {
         "Warm Paper in light mode, Warm Obsidian in dark mode" to "라이트 모드는 따뜻한 페이퍼, 다크 모드는 따뜻한 옵시디언 테마를 사용합니다",
         "Passkeys" to "패스키",
         "Every version, and which device made it" to "모든 버전과 변경한 기기 기록",
+
+        // Opt-in 2-of-2 verified updates (ADR-0003)
+        "Updates" to "업데이트",
+        "Updates · version {version}" to "업데이트 · 버전 {version}",
+        "Check periodically for new releases" to "새 릴리스 주기적 확인",
+        "Off by default. When turned on, checks GitHub Releases once every 24 hours independently of F-Droid and shows a quiet notice; never downloads or installs APKs automatically." to "기본적으로 꺼져 있습니다. 켜면 F-Droid와 별개로 24시간마다 한 번 GitHub Releases를 확인해 조용히 알려주며, APK를 자동 다운로드하거나 설치하지 않습니다.",
+        "Check for updates" to "업데이트 확인",
+        "Checking…" to "확인 중…",
+        "Up to date ({current})." to "최신 버전입니다 ({current}).",
+        "Android {latest} is available{published}" to "Android {latest} 버전이 있습니다{published}",
+        "Android {latest} is available" to "Android {latest} 업데이트가 있습니다",
+        "Review" to "확인",
+        "2-of-2 verified (key {keyId} · Rekor #{logIndex})" to "2-of-2 검증 완료 (키 {keyId} · Rekor #{logIndex})",
+        "Expected APK SHA-256: {sha256}" to "예상 APK SHA-256: {sha256}",
+        "Pinned signing cert: {cert}" to "고정 서명 인증서: {cert}",
+        "Open GitHub release" to "GitHub 릴리스 열기",
+        "Open in F-Droid" to "F-Droid에서 열기",
+        "Track in Obtainium" to "Obtainium으로 추적",
+        "Could not check for updates" to "업데이트를 확인할 수 없습니다",
     )
 }
 

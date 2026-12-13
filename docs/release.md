@@ -25,11 +25,18 @@ it from this repository ([F-Droid](#f-droid); `fdroiddata!57672` passed the
 build pipeline and is scheduled to reopen after `2026-12-30` under F-Droid's
 3-month active development policy).
 
-There is no automatic updater in the app. In Settings, **Check for updates**
-makes a single HTTPS request to GitHub's releases API only when you press it,
-compares the latest published `desktop-vX.Y.Z` tag against this build's
-version, and shows the release page link if a newer build exists; nothing is
-downloaded or installed automatically. Package-manager definitions for
+There is no silent automatic updater in the app (see
+[ADR 0003](adr/0003-verified-update-delivery.md)). In Settings on both Desktop
+and Android, **Check for updates** contacts GitHub's releases API over HTTPS
+only when you press it (or once every 24 hours if you explicitly turn on the
+default-OFF periodic check toggle), verifies any newer release carrying a
+2-of-2 signed manifest (`release-manifest.json`, `.sig`, and `.sigstore.json`),
+and never downloads or installs silently. On Desktop, a 2-of-2 verified update
+can be downloaded and verified on demand before locking the vault and handing
+off to the OS installer (`.dmg`, `-setup.exe`, or `.deb`); on Android, the app
+requests no `REQUEST_INSTALL_PACKAGES` permission, keeps single-APK
+reproducible parity with F-Droid, and hands installation off to F-Droid,
+Obtainium, or the canonical GitHub release page. Package-manager definitions for
 Homebrew (`packaging/homebrew/open-secret-manager.rb`) and WinGet
 (`packaging/winget/`, updated with `scripts/update-package-manifests.sh`) let
 owners update through `brew upgrade` or `winget upgrade` without adding an
@@ -292,6 +299,20 @@ From a commit with nothing uncommitted:
    Immutable Releases is enabled on the repository, publish each release in two
    steps: create a draft with all assets (`gh release create <tag> --draft ...`)
    and then finalize it (`gh release edit <tag> --draft=false`).
+7. **Offline hybrid release-manifest signing (`ADR 0003`, since 2026-12-13):**
+   before finalizing any Desktop (`desktop-v*`) or Android (`android-v*`) draft
+   release, sign `release-manifest.json` offline using
+   `scripts/sign-release-manifest.sh` (`sign-desktop` / `sign-android`) with the
+   maintainer's offline hybrid **Ed25519 + FIPS 204 ML-DSA-65** key (passphrase
+   via `OSM_RELEASE_KEY_PASSWORD` only; self-verifies all `.sigstore.json`
+   bundles before emitting `release-manifest.json` and
+   `release-manifest.json.sig`). For Android, also run
+   `.github/workflows/attest-android.yml` on the release tag to produce
+   `apk-contents.sha256.sigstore.json` and confirm byte-for-byte parity with the
+   locally signed APK. Pinned public release-manifest keys in
+   `crates/update-verify/src/trust_root.rs`:
+   - Primary: `keyId = f237ce5adafd7d75` (Ed25519 `b9ec871adee1c4228a420d199c72c112cb9c5b65c8bb1811374e92b72d051cce`, ML-DSA-65 SHA-256 `9147ab3e75b4eb5605d12a545d5a19b3c376d332a2920183770d6f7fb6343930`)
+   - Cold Backup: `keyId = 176042f7acde6541` (Ed25519 `b713080fe76f9d5bc17e243b7f4f4c867dad8643f66fc48771b02a26781c294b`, ML-DSA-65 SHA-256 `277698074cc89a244b475994428caf6df0eab180ed6f50962e6976537949c463`)
 
 The builds pin what they can: the lockfiles (`--locked`, `npm ci`), the
 Rust and Node versions in the Linux image, and `SOURCE_DATE_EPOCH` from the

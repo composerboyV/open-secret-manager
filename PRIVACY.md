@@ -14,10 +14,17 @@ else.
   device's certificate pinned, on your network, over your own VPN, or
   through a relay you run yourself. A relay passes the encrypted connection
   along and can read nothing of it.
-- **Manual update check.** The desktop app never checks for updates on its
-  own. Only if you press **Check for updates** in Settings does it send a
-  single HTTPS request to GitHub's releases API to read the latest desktop
-  version number; nothing is downloaded or run automatically.
+- **Opt-in verified update checks.** Neither the desktop app nor the Android
+  app checks for updates on its own by default. Pressing **Check for updates**
+  in Settings—or explicitly turning on the optional (default OFF) 24-hour check
+  in Settings—contacts GitHub's releases API over HTTPS with no account or
+  telemetry identifiers to compare the latest release tag (`desktop-vX.Y.Z` or
+  `android-vX.Y.Z`) and verify its 2-of-2 proofs (`release-manifest.json`
+  offline hybrid Ed25519 + ML-DSA-65 signature and Sigstore SLSA v1/Rekor bundle). Nothing is ever
+  downloaded or installed automatically; on desktop, verified downloads happen
+  only on explicit click and the vault locks before opening the installer. On
+  Android, turning on periodic checks operates independently of F-Droid and
+  never downloads or installs APKs inside the app.
 - **Nothing is logged** to a file, and nothing is sent anywhere for
   diagnosis.
 

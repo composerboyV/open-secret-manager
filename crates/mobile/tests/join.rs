@@ -893,3 +893,41 @@ fn a_join_through_the_relay_that_is_quit_midway_leaves_no_relay_in_the_phones_fi
     let peers = PeerStore::open(folder.join("peers.sqlite3"), Arc::new(NoKeystore)).unwrap();
     assert!(peers.relay_code().unwrap().is_none());
 }
+
+/// Unlocking an online phone while the Raft leader is unreachable must NOT hang
+/// for `ControlNode`'s 10-second `write_timeout` waiting on `control::submit`
+/// for PQ registration or epoch-key grants.
+#[test]
+fn unlock_returns_promptly_when_leader_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let desktop_runtime = tokio::runtime::Runtime::new().unwrap();
+    let desktop = desktop_runtime.block_on(Desktop::found(dir.path()));
+    desktop_runtime.block_on(desktop.put(login("Offline check", "offline")));
+
+    let folder = dir.path().join("phone");
+    let phone = joined_phone(&desktop_runtime, &desktop, folder.clone());
+    let key = phone.unlock_for_biometric(PHONE_PASSWORD.into()).unwrap();
+    phone.go_offline();
+    phone.lock();
+    drop(phone);
+
+    // Take the desktop leader completely offline so any synchronous Raft submit
+    // would block for NodeOptions::default().write_timeout (10 seconds).
+    desktop.stop_listening();
+    drop(desktop);
+    drop(desktop_runtime);
+
+    let phone = Device::open_listening_on(folder, 0).unwrap();
+    phone.allow_loopback_for_tests();
+    phone.go_online().unwrap();
+
+    let started = std::time::Instant::now();
+    phone.unlock_with_key(key).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "unlock_with_key blocked for {elapsed:?} while leader was unreachable"
+    );
+    assert_eq!(phone.state(), DeviceState::Unlocked);
+    phone.go_offline();
+}

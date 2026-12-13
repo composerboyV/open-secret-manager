@@ -20,7 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 [ $# -gt 0 ] && shift
-targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file}
+targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify}
 
 python3 - <<'EOF'
 import json, os
@@ -119,6 +119,12 @@ for name, request in control["requests"].items():
 seed("backup", "format-8", open("crates/vault-core/fixtures/format-8/backup.json", "rb").read())
 for format in range(1, 9):
     seed("vault_file", f"format-{format}", open(f"crates/vault-core/fixtures/format-{format}/vault.sqlite3", "rb").read())
+for name in [
+    "Open-Secret-Manager-0.4.0-macos-arm64.dmg.sigstore.json",
+    "Open-Secret-Manager-0.4.0-linux-amd64.deb.sigstore.json",
+    "Open-Secret-Manager-0.4.0-windows-x64-setup.exe.sigstore.json",
+]:
+    seed("update_verify", name, open(f"crates/update-verify/fixtures/{name}", "rb").read())
 EOF
 
 # libFuzzer starts itself again to cut a corpus down, by a command line it

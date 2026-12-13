@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -171,6 +171,7 @@ let previewImportChosen = false;
 let previewSettings: Settings = {
   autoLockMinutes: 5,
   copyTotpOnFill: true,
+  checkUpdatesPeriodically: false,
   generator: {
     length: 20,
     lowercase: true,
@@ -905,6 +906,12 @@ export const bridge: DesktopBridge = {
     previewSettings = { ...previewSettings, copyTotpOnFill: enabled };
     return previewSettings;
   },
+  async setCheckUpdatesPeriodically(enabled) {
+    const invoke = native();
+    if (invoke) return (await invoke("set_check_updates_periodically", { enabled })) as Settings;
+    previewSettings = { ...previewSettings, checkUpdatesPeriodically: enabled };
+    return previewSettings;
+  },
   async biometricUnlockStatus() {
     const invoke = native();
     if (invoke) return (await invoke("biometric_unlock_status")) as BiometricUnlockStatus;
@@ -943,10 +950,74 @@ export const bridge: DesktopBridge = {
   async checkForUpdates() {
     const invoke = native();
     if (invoke) return (await invoke("check_for_updates")) as UpdateCheck;
-    if (previewAsks("update-available")) {
-      return { current: "0.3.0", latest: "0.3.1", available: true, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.3.1", publishedAt: "2026-12-10" };
+    if (previewAsks("update-verified")) {
+      return {
+        current: "0.3.0",
+        latest: "0.4.0",
+        available: true,
+        releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.4.0",
+        publishedAt: "2026-12-12",
+        verified2of2: true,
+        artifactName: "Open-Secret-Manager-0.4.0-macos-arm64.dmg",
+        artifactSha256: "27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4",
+        artifactSize: 10634365,
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        verificationNote: null,
+      };
     }
-    return { current: "0.3.0", latest: "0.3.0", available: false, releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.3.0", publishedAt: "2026-12-09" };
+    if (previewAsks("update-available")) {
+      return {
+        current: "0.3.0",
+        latest: "0.3.1",
+        available: true,
+        releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.3.1",
+        publishedAt: "2026-12-10",
+        verified2of2: false,
+        artifactName: null,
+        artifactSha256: null,
+        artifactSize: null,
+        manifestKeyId: null,
+        rekorLogIndex: null,
+        verificationNote: "This release does not include a 2-of-2 signed manifest yet; verify and download from the GitHub release page.",
+      };
+    }
+    return {
+      current: "0.3.0",
+      latest: "0.3.0",
+      available: false,
+      releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.3.0",
+      publishedAt: "2026-12-09",
+      verified2of2: false,
+      artifactName: null,
+      artifactSha256: null,
+      artifactSize: null,
+      manifestKeyId: null,
+      rekorLogIndex: null,
+      verificationNote: null,
+    };
+  },
+  async downloadVerifiedUpdate() {
+    const invoke = native();
+    if (invoke) return (await invoke("download_and_verify_update")) as DownloadedUpdate;
+    if (!previewAsks("update-verified")) {
+      throw { code: "update_check_failed", message: "no 2-of-2 verified update available" };
+    }
+    return {
+      version: "0.4.0",
+      artifactName: "Open-Secret-Manager-0.4.0-macos-arm64.dmg",
+      artifactSha256: "27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4",
+      artifactSize: 10634365,
+      filePath: "/tmp/verified-updates/Open-Secret-Manager-0.4.0-macos-arm64.dmg",
+      manifestKeyId: "5dd63d873a08b985",
+      rekorLogIndex: 4359820615,
+      handoffKind: "open_dmg",
+      installCommand: null,
+    };
+  },
+  async openVerifiedUpdate() {
+    const invoke = native();
+    if (invoke) { await invoke("lock_and_open_verified_update"); return; }
   },
   async copyReleaseUrl(url) {
     const invoke = native();

@@ -26,6 +26,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 osm-browser-link = { path = "../browser-link" }
+osm-update-verify = { path = "../update-verify" }
 osm-vault-browser = { path = "../vault-browser" }
 osm-vault-core = { path = "../vault-core" }
 osm-vault-membership = { path = "../vault-membership" }

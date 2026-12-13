@@ -81,9 +81,39 @@ struct Control {
     /// The relay this device reaches others through, while it uses one: its
     /// code, and what serves the connections that come through it.
     relay: StdMutex<Option<(Zeroizing<String>, JoinHandle<()>)>>,
+    /// Guards background submission of PQ-registration / epoch-key grants so
+    /// `unlock()` and `maintain()` never block on Raft network timeouts.
+    submitting_grants: Arc<AtomicBool>,
 }
 
 impl Control {
+    fn submit_grants_in_background(&self, grants: Vec<osm_vault_membership::SignedRequest>) {
+        if grants.is_empty() || self.submitting_grants.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        struct ResetOnDrop(Arc<AtomicBool>);
+        impl Drop for ResetOnDrop {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let node = self.node.clone();
+        let flag = self.submitting_grants.clone();
+        let task = tokio::spawn(async move {
+            let _reset = ResetOnDrop(flag);
+            for request in grants {
+                // Every unlocked member offers the same grant; all but one are
+                // refused or recognized as already made.
+                let _ = control::submit(&node, request).await;
+            }
+        });
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(task);
+    }
     fn stop_relay(&self) {
         if let Some((_, serving)) = self
             .relay
@@ -331,6 +361,48 @@ impl Runtime {
             }
         }
         // Membership first, then what arrived while locked.
+        if let Some(control) = self.control.lock().await.clone() {
+            self.maintain(&control).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn unlock_for_biometric(
+        self: &Arc<Self>,
+        password: &str,
+    ) -> Result<Vec<u8>, MobileError> {
+        let wrapping_key = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if vault.is_unlocked() {
+                vault.derive_wrapping_key(password)?
+            } else {
+                vault.unlock_returning_wrapping_key(password)?
+            }
+        };
+        if let Some(control) = self.control.lock().await.clone() {
+            self.maintain(&control).await;
+        }
+        Ok(wrapping_key.to_vec())
+    }
+
+    pub(crate) async fn unlock_with_key(
+        self: &Arc<Self>,
+        wrapping_key: &[u8],
+    ) -> Result<(), MobileError> {
+        let key: [u8; 32] = wrapping_key
+            .try_into()
+            .map_err(|_| MobileError::InvalidCredentials)?;
+        let key = Zeroizing::new(key);
+        {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if vault.is_unlocked() {
+                vault.check_wrapping_key(&key)?;
+            } else {
+                vault.unlock_with_wrapping_key(&key)?;
+            }
+        }
         if let Some(control) = self.control.lock().await.clone() {
             self.maintain(&control).await;
         }
@@ -1587,6 +1659,7 @@ impl Runtime {
             tasks: StdMutex::new(Vec::new()),
             sync: sync.clone(),
             relay: StdMutex::new(None),
+            submitting_grants: Arc::new(AtomicBool::new(false)),
         });
         let desk = self.remote_desk.clone();
         let browsers = self.browsers.clone();
@@ -1776,11 +1849,10 @@ impl Runtime {
                 }
             }
         }
-        for request in grants {
-            // Every unlocked member offers the same grant; all but one are
-            // refused or recognized as already made.
-            let _ = control::submit(&control.node, request).await;
-        }
+        // Submit PQ-key registration and epoch-key grants asynchronously so
+        // `unlock()` and `bring_online()` never stall waiting on a sleeping or
+        // unreachable Raft leader (whose `write_timeout` is 10 seconds).
+        control.submit_grants_in_background(grants);
         if removed {
             self.mark_removed();
         }

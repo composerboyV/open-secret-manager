@@ -460,7 +460,22 @@ test("the settings check for a newer desktop release only when asked", async () 
   await newer.page.getByRole("button", { name: "Check for updates" }).click();
   await newer.page.getByText("Desktop 0.3.1 is available (2026-12-10):").waitFor();
   await newer.page.getByRole("button", { name: "Copy release link" }).waitFor();
+  assert.equal(await newer.page.getByRole("button", { name: "Download & verify installer" }).count(), 0);
   assert.deepEqual(newer.errors, []);
+
+  // Opt-in periodic update check defaults to OFF, and a 2-of-2 verified release
+  // supports verified download followed by locking the vault before installer handoff.
+  const verified = await window.open("?update-verified");
+  await verified.page.getByRole("button", { name: /Settings/ }).click();
+  const periodicToggle = verified.page.getByLabel("Check periodically for new releases");
+  assert.equal(await periodicToggle.isChecked(), false);
+  await verified.page.getByRole("button", { name: "Check for updates" }).click();
+  await verified.page.getByText("2-of-2 verified (key 5dd63d873a08b985 · Rekor #4359820615)").waitFor();
+  await verified.page.getByRole("button", { name: "Download & verify installer" }).click();
+  await verified.page.getByText("Verified installer ready (Open-Secret-Manager-0.4.0-macos-arm64.dmg)").waitFor();
+  await verified.page.getByRole("button", { name: "Lock vault & open installer" }).click();
+  await verified.page.getByLabel("Vault password").waitFor();
+  assert.deepEqual(verified.errors, []);
 });
 
 test("a vault without a recent backup says so in one quiet line", async () => {

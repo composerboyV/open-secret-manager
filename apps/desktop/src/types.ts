@@ -199,13 +199,33 @@ export type BackupAge = {
   device: string | null;
 };
 
-/** Result of a manual check for a newer desktop release on GitHub. */
+/** Result of a check for a newer desktop release on GitHub (ADR-0003). */
 export type UpdateCheck = {
   current: string;
   latest: string;
   available: boolean;
   releaseUrl: string;
   publishedAt: string | null;
+  verified2of2: boolean;
+  artifactName: string | null;
+  artifactSha256: string | null;
+  artifactSize: number | null;
+  manifestKeyId: string | null;
+  rekorLogIndex: number | null;
+  verificationNote: string | null;
+};
+
+/** Result of downloading and 2-of-2 verifying a desktop installer on disk. */
+export type DownloadedUpdate = {
+  version: string;
+  artifactName: string;
+  artifactSha256: string;
+  artifactSize: number;
+  filePath: string;
+  manifestKeyId: string;
+  rekorLogIndex: number;
+  handoffKind: "open_dmg" | "run_installer" | "reveal_deb";
+  installCommand: string | null;
 };
 
 /** Status of Touch ID / Face ID / Windows Hello vault unlock on this computer. */
@@ -222,6 +242,8 @@ export type Settings = {
   generator: GeneratorChoice;
   /** Copy a login's current one-time (TOTP) code to the clipboard for 30s right after filling it in a browser. */
   copyTotpOnFill: boolean;
+  /** Opt-in periodic update check once every 24 hours (default false). Never downloads or installs automatically. */
+  checkUpdatesPeriodically: boolean;
 };
 
 /** What the generator makes: random characters (8–64) or a multi-word passphrase (3–12 words). */
@@ -730,6 +752,7 @@ export type DesktopBridge = {
   setAutoLock: (minutes: number) => Promise<Settings>;
   setGenerator: (choice: GeneratorChoice) => Promise<Settings>;
   setCopyTotpOnFill: (enabled: boolean) => Promise<Settings>;
+  setCheckUpdatesPeriodically: (enabled: boolean) => Promise<Settings>;
   /** Whether Touch ID / Face ID / Windows Hello vault unlock is available and enabled for this vault. */
   biometricUnlockStatus: () => Promise<BiometricUnlockStatus>;
   /** Verifies `password` and prompts OS biometrics to enable biometric vault unlock. */
@@ -740,8 +763,12 @@ export type DesktopBridge = {
   unlockWithBiometrics: () => Promise<void>;
   /** This build's own desktop version (`X.Y.Z`), without touching the network. */
   appVersion: () => Promise<string>;
-  /** Contacts GitHub once, only when the owner asks, to check for a newer desktop release. */
+  /** Contacts GitHub once to check for a newer desktop release and verify 2-of-2 proofs when present. */
   checkForUpdates: () => Promise<UpdateCheck>;
+  /** Downloads and 2-of-2 verifies the latest desktop installer into a private staging folder. */
+  downloadVerifiedUpdate: () => Promise<DownloadedUpdate>;
+  /** Re-hashes the staged installer, locks the vault, and opens or launches the verified installer. */
+  openVerifiedUpdate: () => Promise<void>;
   /** Copies a validated desktop release URL to the clipboard. */
   copyReleaseUrl: (url: string) => Promise<void>;
   /** Subscribes to a shell event; resolves to an unsubscribe function. */

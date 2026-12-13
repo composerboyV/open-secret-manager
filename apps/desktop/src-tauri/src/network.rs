@@ -90,6 +90,9 @@ struct Control {
     sync: mpsc::Sender<MemberSync>,
     /// The relay this device reaches others through, while it uses one.
     relay: StdMutex<Option<RunningRelay>>,
+    /// Guards background submission of PQ-registration / epoch-key grants so
+    /// `after_unlock()` and `maintain()` never stall on Raft network timeouts.
+    submitting_grants: Arc<AtomicBool>,
 }
 
 /// A relay in use: its code, its connection, and what serves the
@@ -101,6 +104,33 @@ struct RunningRelay {
 }
 
 impl Control {
+    fn submit_grants_in_background(&self, grants: Vec<osm_vault_membership::SignedRequest>) {
+        if grants.is_empty() || self.submitting_grants.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        struct ResetOnDrop(Arc<AtomicBool>);
+        impl Drop for ResetOnDrop {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let node = self.node.clone();
+        let flag = self.submitting_grants.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            let _reset = ResetOnDrop(flag);
+            for request in grants {
+                // Every unlocked member offers the same grant; all but one are
+                // refused or recognized as already made.
+                let _ = control::submit(&node, request).await;
+            }
+        });
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.retain(|t| !t.inner().is_finished());
+        tasks.push(task);
+    }
     /// Stops using the relay, if this device uses one.
     fn stop_relay(&self) {
         if let Some(running) = self
@@ -695,6 +725,7 @@ async fn start_control_node<R: Runtime>(
         tasks: StdMutex::new(Vec::new()),
         sync: sync.clone(),
         relay: StdMutex::new(None),
+        submitting_grants: Arc::new(AtomicBool::new(false)),
     });
     let tasks = vec![
         tauri::async_runtime::spawn(serve_members(listener, endpoint, node, Some(sync))),
@@ -945,11 +976,9 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
             }
         }
     }
-    for request in grants {
-        // Every unlocked member offers the same grant; all but one are
-        // refused or recognized as already made.
-        let _ = control::submit(&control.node, request).await;
-    }
+    // Submit PQ-key registration and epoch-key grants asynchronously so
+    // `after_unlock()` never blocks waiting on an unreachable Raft leader.
+    control.submit_grants_in_background(grants);
     if removed {
         net.mark_removed();
         reset_soon(app);

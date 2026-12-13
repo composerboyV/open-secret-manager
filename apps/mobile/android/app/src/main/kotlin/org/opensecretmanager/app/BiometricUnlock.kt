@@ -14,15 +14,24 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Secret decrypted from Android Keystore after strong biometric verification. */
+sealed class BiometricSecret {
+    /** 32-byte Argon2id-derived vault wrapping key (fast unlock, skips Argon2id). */
+    class WrappingKey(val key: ByteArray) : BiometricSecret()
+
+    /** Legacy plaintext password stored by builds prior to wrapping-key storage. */
+    class LegacyPassword(val password: String) : BiometricSecret()
+}
+
 /**
  * Unlocking with a fingerprint or the face instead of typing the password.
  *
- * The device's password is kept on the phone encrypted with a key that
- * Android's keystore holds in the phone's secure hardware and uses only
- * after a strong biometric check. A new fingerprint or face enrolled on the
- * phone makes the key unusable, and the password must be typed again to
- * turn this back on. The vault itself still opens with its password: this
- * only spares typing it.
+ * The 32-byte password-wrapping key derived from the device's password is kept
+ * encrypted under a key that Android's keystore holds in secure hardware and
+ * uses only after a strong biometric check. A new fingerprint or face enrolled
+ * on the phone makes the key unusable, and changing the vault password rotates
+ * the vault's salt and wrapper, invalidating any stored key. Legacy plaintext
+ * entries written by earlier builds continue to unlock transparently.
  */
 class BiometricUnlock(context: Context) {
     private val preferences =
@@ -36,10 +45,28 @@ class BiometricUnlock(context: Context) {
     val enabled: Boolean
         get() = preferences.contains(CIPHERTEXT)
 
-    /** A cipher to encrypt the password with, once a biometric check lets it run. */
+    /** True when an earlier build stored a legacy plaintext password instead of a 32-byte wrapping key. */
+    val isLegacyFormat: Boolean
+        get() = enabled && preferences.getString(FORMAT, null) != FORMAT_WRAPPING_KEY
+
+    /** A cipher to encrypt the wrapping key with, once a biometric check lets it run. */
     fun cipherToStore(): Cipher {
         deleteKey()
         return Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, newKey()) }
+    }
+
+    /** Encrypts the 32-byte derived wrapping key and wipes the caller's buffer. */
+    fun storeKey(cipher: Cipher, wrappingKey: ByteArray) {
+        try {
+            val ciphertext = cipher.doFinal(wrappingKey)
+            preferences.edit()
+                .putString(CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .putString(IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .putString(FORMAT, FORMAT_WRAPPING_KEY)
+                .apply()
+        } finally {
+            wrappingKey.fill(0)
+        }
     }
 
     fun store(cipher: Cipher, password: String) {
@@ -47,11 +74,12 @@ class BiometricUnlock(context: Context) {
         preferences.edit()
             .putString(CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
             .putString(IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .remove(FORMAT)
             .apply()
     }
 
     /**
-     * A cipher to decrypt the password with, once a biometric check lets it
+     * A cipher to decrypt the stored key with, once a biometric check lets it
      * run, or null if the key no longer works (a new biometric was
      * enrolled), which turns this off.
      */
@@ -65,6 +93,20 @@ class BiometricUnlock(context: Context) {
         } catch (_: KeyPermanentlyInvalidatedException) {
             disable()
             null
+        }
+    }
+
+    fun readSecret(cipher: Cipher): BiometricSecret {
+        val ciphertext = Base64.decode(preferences.getString(CIPHERTEXT, "")!!, Base64.NO_WRAP)
+        val plain = cipher.doFinal(ciphertext)
+        return if (preferences.getString(FORMAT, null) == FORMAT_WRAPPING_KEY && plain.size == 32) {
+            BiometricSecret.WrappingKey(plain)
+        } else {
+            try {
+                BiometricSecret.LegacyPassword(String(plain, Charsets.UTF_8))
+            } finally {
+                plain.fill(0)
+            }
         }
     }
 
@@ -114,5 +156,7 @@ class BiometricUnlock(context: Context) {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val CIPHERTEXT = "ciphertext"
         const val IV = "iv"
+        const val FORMAT = "format"
+        const val FORMAT_WRAPPING_KEY = "wrapping-key-v1"
     }
 }

@@ -1677,6 +1677,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(StartupProblem(None))
         .manage(idle::IdleLock::default())
+        .manage(update::StagedUpdateState::default())
         .manage(AppState {
             vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
             archive: Mutex::new(None),
@@ -1793,8 +1794,11 @@ pub fn run() {
             settings::set_auto_lock,
             settings::set_generator,
             settings::set_copy_totp_on_fill,
+            settings::set_check_updates_periodically,
             update::app_version,
             update::check_for_updates,
+            update::download_and_verify_update,
+            update::lock_and_open_verified_update,
             update::copy_release_url
         ])
         .build(context)

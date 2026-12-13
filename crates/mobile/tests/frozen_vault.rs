@@ -2149,3 +2149,62 @@ fn mobile_fido_cxf_export_and_import_round_trip_with_password_and_lock_boundarie
         Err(MobileError::InvalidImport { .. })
     ));
 }
+
+#[test]
+fn mobile_biometric_wrapping_key_round_trip_and_invalidation_on_password_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let dst = dir.path().join("vault.sqlite3");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../vault-core/fixtures/format-8/vault.sqlite3"),
+        &dst,
+    )
+    .unwrap();
+    let device = Device::open_listening_on(dir.path().to_path_buf(), 0).unwrap();
+
+    // Wrong password fails closed without returning a key.
+    assert!(matches!(
+        device.unlock_for_biometric("wrong password".into()),
+        Err(MobileError::InvalidCredentials)
+    ));
+
+    // Unlocking with password returns the 32-byte wrapping key.
+    let key = device.unlock_for_biometric(PASSWORD.into()).unwrap();
+    assert_eq!(key.len(), 32);
+    assert_eq!(device.state(), DeviceState::Unlocked);
+    let expected_count = device.items().unwrap().len();
+    assert!(expected_count > 0);
+
+    // Lock and unlock using the 32-byte wrapping key (skips Argon2id).
+    device.lock();
+    assert_eq!(device.state(), DeviceState::Locked);
+    assert!(matches!(
+        device.unlock_with_key(vec![0u8; 31]),
+        Err(MobileError::InvalidCredentials)
+    ));
+    let mut wrong_key = key.clone();
+    wrong_key[0] ^= 0xFF;
+    assert!(matches!(
+        device.unlock_with_key(wrong_key),
+        Err(MobileError::InvalidCredentials)
+    ));
+    device.unlock_with_key(key.clone()).unwrap();
+    assert_eq!(device.state(), DeviceState::Unlocked);
+    assert_eq!(device.items().unwrap().len(), expected_count);
+
+    // Changing the device password rotates salt + wrapper, invalidating the old key.
+    let new_password = "brand new mobile password 2026";
+    device
+        .change_password(PASSWORD.into(), new_password.into())
+        .unwrap();
+    device.lock();
+    assert!(matches!(
+        device.unlock_with_key(key),
+        Err(MobileError::InvalidCredentials)
+    ));
+    let new_key = device.unlock_for_biometric(new_password.into()).unwrap();
+    assert_eq!(new_key.len(), 32);
+    device.lock();
+    device.unlock_with_key(new_key).unwrap();
+    assert_eq!(device.state(), DeviceState::Unlocked);
+}

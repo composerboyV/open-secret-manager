@@ -81,7 +81,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -160,7 +162,7 @@ fun VaultScreen(
     session: VaultSession,
     biometric: BiometricUnlock,
     onUnlockWithBiometric: () -> Unit,
-    onRememberWithBiometric: (String) -> Unit,
+    onRememberWithBiometric: (ByteArray) -> Unit,
 ) {
     val state by session.screenState()
     val snackbar = remember { SnackbarHostState() }
@@ -185,6 +187,17 @@ fun VaultScreen(
         if (state.detail != null) {
             place.settings = false
             place.generator = false
+        }
+    }
+    val context = LocalContext.current
+    var periodicUpdate by remember { mutableStateOf<AndroidUpdateResult?>(null) }
+    LaunchedEffect(state.screen) {
+        if (state.screen == Screen.UNLOCKED && UpdateChecker.shouldRunPeriodicCheck(context)) {
+            UpdateChecker.markChecked(context)
+            runCatching { UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME) }
+                .getOrNull()
+                ?.takeIf { it.available }
+                ?.let { periodicUpdate = it }
         }
     }
     Scaffold(
@@ -254,6 +267,32 @@ fun VaultScreen(
         // The keyboard's own room: edge to edge, the window no longer shrinks for it.
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             if (fields == null && state.screen == Screen.UNLOCKED) WaitingSave()
+            if (fields == null && state.screen == Screen.UNLOCKED && !place.settings) {
+                periodicUpdate?.let { found ->
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("update-available-banner"),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                tr("Android {latest} is available", "latest" to found.latest),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { place.settings = true }) {
+                                Text(tr("Review"))
+                            }
+                        }
+                    }
+                }
+            }
             if (state.screen == Screen.LOCKED) {
                 state.remoteRequest?.let { pending ->
                     Surface(
@@ -571,7 +610,7 @@ internal fun Unlock(
     session: VaultSession,
     biometric: BiometricUnlock,
     onUnlockWithBiometric: () -> Unit,
-    onRememberWithBiometric: (String) -> Unit,
+    onRememberWithBiometric: (ByteArray) -> Unit,
     onUnlocked: () -> Unit = {},
 ) {
     var password by remember { mutableStateOf("") }
@@ -601,7 +640,7 @@ internal fun Unlock(
         Card {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 SecretField(password, { password = it }, tr("This phone's password"), "password")
-                if (biometric.available && !biometric.enabled) {
+                if (biometric.available && (!biometric.enabled || biometric.isLegacyFormat)) {
                     val rememberBiometricLabel = tr("Unlock with a fingerprint next time")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -616,9 +655,15 @@ internal fun Unlock(
                     onClick = {
                         val typed = password
                         password = ""
-                        session.unlock(typed) {
-                            onUnlocked()
-                            if (keepForFingerprint) onRememberWithBiometric(typed)
+                        if (keepForFingerprint) {
+                            session.unlockForBiometric(typed) { wrappingKey ->
+                                onUnlocked()
+                                onRememberWithBiometric(wrappingKey)
+                            }
+                        } else {
+                            session.unlock(typed) {
+                                onUnlocked()
+                            }
                         }
                     },
                     enabled = password.isNotEmpty() && state.busy == null,
@@ -941,8 +986,149 @@ private fun SettingsScreen(state: UiState, session: VaultSession, place: ListPla
         )
         AutofillOffer()
         OtherFieldChoice()
+        SectionLabel(tr("Updates"))
+        UpdatesSection()
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun UpdatesSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var periodicEnabled by remember { mutableStateOf(UpdateChecker.isPeriodicEnabled(context)) }
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<AndroidUpdateResult?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    CardRows(
+        listOf(
+            {
+                SettingRow(
+                    tr("Check periodically for new releases"),
+                    tr("Off by default. When turned on, checks GitHub Releases once every 24 hours independently of F-Droid and shows a quiet notice; never downloads or installs APKs automatically."),
+                ) {
+                    Switch(
+                        checked = periodicEnabled,
+                        onCheckedChange = { enabled ->
+                            periodicEnabled = enabled
+                            UpdateChecker.setPeriodicEnabled(context, enabled)
+                        },
+                        modifier = Modifier.testTag("periodic-update-check"),
+                    )
+                }
+            },
+            {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("Updates · version {version}", "version" to BuildConfig.VERSION_NAME),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !checking,
+                            onClick = {
+                                checking = true
+                                problem = null
+                                scope.launch {
+                                    try {
+                                        val found = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
+                                        UpdateChecker.markChecked(context)
+                                        result = found
+                                    } catch (error: Exception) {
+                                        result = null
+                                        problem = error.message ?: trText("Could not check for updates")
+                                    } finally {
+                                        checking = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("check-updates"),
+                        ) {
+                            Text(if (checking) tr("Checking…") else tr("Check for updates"))
+                        }
+                    }
+                    result?.let { found ->
+                        if (found.available) {
+                            val published = found.publishedAt?.let { " ($it)" } ?: ""
+                            Text(
+                                tr("Android {latest} is available{published}", "latest" to found.latest, "published" to published),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (found.verified2of2 && found.manifestKeyId != null && found.rekorLogIndex != null) {
+                                Text(
+                                    tr(
+                                        "2-of-2 verified (key {keyId} · Rekor #{logIndex})",
+                                        "keyId" to found.manifestKeyId,
+                                        "logIndex" to found.rekorLogIndex,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else if (found.verificationNote != null) {
+                                Text(
+                                    found.verificationNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            found.apkSha256?.let { sha ->
+                                Text(
+                                    tr("Expected APK SHA-256: {sha256}", "sha256" to sha),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                tr("Pinned signing cert: {cert}", "cert" to found.signingCertSha256),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(onClick = { UpdateChecker.openExternalUrl(context, found.releaseUrl) }) {
+                                    Text(tr("Open GitHub release"))
+                                }
+                                OutlinedButton(onClick = { UpdateChecker.openExternalUrl(context, UpdateChecker.FDROID_URL) }) {
+                                    Text(tr("Open in F-Droid"))
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        UpdateChecker.openExternalUrl(
+                                            context,
+                                            UpdateChecker.OBTAINIUM_DEEP_LINK,
+                                            UpdateChecker.OBTAINIUM_FALLBACK_URL,
+                                        )
+                                    },
+                                ) {
+                                    Text(tr("Track in Obtainium"))
+                                }
+                            }
+                        } else {
+                            Text(
+                                tr("Up to date ({current}).", "current" to found.current),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    problem?.let { err ->
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+        ),
+    )
 }
 
 @Composable

@@ -13,6 +13,7 @@ members = [
     "crates/vault-sync",
     "crates/vault-peer",
     "crates/vault-membership",
+    "crates/update-verify",
     "crates/mobile",
     "apps/native-host",
 ]

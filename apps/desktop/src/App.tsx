@@ -8,7 +8,7 @@ import { ModalDialog } from "./ModalDialog";
 import { useTheme, type ThemePreference } from "./theme";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { ArchivedItem, ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary, WeakReason } from "./types";
 
 const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "Needs attention"] as const;
 /** The sign before each filter in the sidebar. */
@@ -135,6 +135,8 @@ function App() {
   const [generator, setGenerator] = useState<GeneratorChoice | null>(null);
   /** Copy a login's current TOTP code for 30s right after filling it in a browser. */
   const [copyTotpOnFill, setCopyTotpOnFill] = useState(true);
+  const [checkUpdatesPeriodically, setCheckUpdatesPeriodically] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheck | null>(null);
   /** Availability and state of Touch ID / Face ID / Windows Hello vault unlock. */
   const [biometric, setBiometric] = useState<BiometricUnlockStatus>({ available: false, enabled: false, label: null });
   const [biometricWorking, setBiometricWorking] = useState(false);
@@ -301,8 +303,23 @@ function App() {
       setAutoLockMinutes(settings.autoLockMinutes);
       setGenerator(settings.generator);
       setCopyTotpOnFill(settings.copyTotpOnFill);
+      setCheckUpdatesPeriodically(settings.checkUpdatesPeriodically);
     }).catch(() => {});
   }, []);
+  useEffect(() => {
+    if (!checkUpdatesPeriodically || locked) return;
+    const STORAGE_KEY = "osm-last-update-check-ms";
+    const INTERVAL_MS = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const last = Number(window.localStorage?.getItem(STORAGE_KEY) ?? "0");
+    if (Number.isFinite(last) && last > 0 && now - last < INTERVAL_MS) return;
+    let active = true;
+    window.localStorage?.setItem(STORAGE_KEY, String(now));
+    void bridge.checkForUpdates().then((check) => {
+      if (active && check.available) setAvailableUpdate(check);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [checkUpdatesPeriodically, locked]);
   useEffect(() => {
     autoLockRef.current = autoLockMinutes;
     const wait = autoLockMinutes * 60 * 1000;
@@ -520,6 +537,16 @@ function App() {
     setCopyTotpOnFill(enabled);
     try {
       setCopyTotpOnFill((await bridge.setCopyTotpOnFill(enabled)).copyTotpOnFill);
+    } catch (error) {
+      setNotice(commandMessage(error, t("The setting was not saved")));
+    }
+  }
+
+  async function changeCheckUpdatesPeriodically(enabled: boolean) {
+    setCheckUpdatesPeriodically(enabled);
+    if (!enabled) setAvailableUpdate(null);
+    try {
+      setCheckUpdatesPeriodically((await bridge.setCheckUpdatesPeriodically(enabled)).checkUpdatesPeriodically);
     } catch (error) {
       setNotice(commandMessage(error, t("The setting was not saved")));
     }
@@ -1123,7 +1150,7 @@ function App() {
         </header>
         {effectiveView === "settings" ? (
           <WorkspacePanel key="settings" view="settings" eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onNotice={setNotice} />
+            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onVaultLocked={() => { setLocked(true); setActiveView(null); }} onNotice={setNotice} />
           </WorkspacePanel>
         ) : effectiveView === "devices" ? (
           <WorkspacePanel key="devices" view="devices" eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => switchView(null)}>
@@ -1158,6 +1185,7 @@ function App() {
         <div className="workspace">
           <div className="list-column">
             <div className="list-heading"><div><p className="eyebrow">{locale === "en" ? filterLabel.toUpperCase() : filterLabel}</p><h1>{visible.length} <span>{t("items")}</span></h1></div><div className="list-heading-actions"><button ref={importBtnRef} className="icon-button bordered" title={t("Import")} aria-label={t("Import")} onClick={() => switchView("import")} disabled={locked}><ArrowDownToLine size={17} aria-hidden="true" /></button><button ref={exportBtnRef} className="icon-button bordered" title={t("Export")} aria-label={t("Export")} onClick={() => switchView("export")} disabled={locked}><ArrowUpFromLine size={17} aria-hidden="true" /></button></div></div>
+            {!locked && availableUpdate?.available && <div className="backup-reminder" role="status"><ShieldCheck size={13} aria-hidden="true" /><span>{t("Desktop {latest} is available", { latest: availableUpdate.latest })}</span><button onClick={() => switchView("settings")}>{t("Review")}</button></div>}
             {!locked && backupAge?.due && <div className="backup-reminder" role="status"><HardDriveDownload size={13} aria-hidden="true" /><span>{backupAge.days === null ? t("No backup of this vault yet") : t("Last backup {days} days ago, from {where}", { days: backupAge.days, where: backupAge.device ? t("device {device}", { device: backupAge.device }) : t("this computer") })}</span><button onClick={() => switchView("backup")} disabled={previewMode}>{t("Back up")}</button></div>}
             {!locked && held.length > 0 && <div className="conflict-banner held-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{held.length === 1 ? t("{count} change is held for review", { count: held.length }) : t("{count} changes are held for review", { count: held.length })}</strong><span>{t("Written by a device that is not one of this vault's devices. Not part of your vault until you decide.")}</span></div><button className="conflict-action" onClick={() => setHeldOpen(true)}>{t("Review")}</button></div>}
             <label className="search-box"><Search size={17} aria-hidden="true" /><input ref={searchRef} aria-label={t("Search vault")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search your vault")} /><kbd aria-hidden="true">⌘ K</kbd></label>
@@ -2522,7 +2550,7 @@ function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: Deleted
 }
 
 /** What the owner sets on this computer. */
-function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, biometric, locked, onChange, onCopyTotpOnFill, onBiometricChange, onPasswordChanged, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; biometric: BiometricUnlockStatus; locked: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onNotice: (text: string) => void }) {
+function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onVaultLocked, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onVaultLocked: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   return <div className="entry-form">
     <label>{t("Language")}<select aria-label={t("Language")} value={localePreference} onChange={(event) => onLocaleChange(event.target.value as LocalePreference)}>
@@ -2543,7 +2571,7 @@ function SettingsPanel({ localePreference, onLocaleChange, themePreference, onTh
     <p className="review-hint">{t("When a login has a 2FA code, copies the current code to the clipboard for 30 seconds right after filling it in a browser (cleared on lock and kept out of clipboard history).")}</p>
     {biometric.available && <BiometricUnlockSection status={biometric} locked={locked} onChange={onBiometricChange} onNotice={onNotice} />}
     {locked ? <p className="review-hint">{t("Unlock the vault to change this device's password.")}</p> : <ChangePassword onPasswordChanged={onPasswordChanged} onNotice={onNotice} />}
-    <UpdateCheckSection onNotice={onNotice} />
+    <UpdateCheckSection checkUpdatesPeriodically={checkUpdatesPeriodically} locked={locked} onCheckUpdatesPeriodically={onCheckUpdatesPeriodically} onVaultLocked={onVaultLocked} onNotice={onNotice} />
   </div>;
 }
 
@@ -2606,12 +2634,15 @@ function BiometricUnlockSection({ status, locked, onChange, onNotice }: { status
   </>;
 }
 
-/** Manual check for a newer desktop release on GitHub: never runs on its own. */
-function UpdateCheckSection({ onNotice }: { onNotice: (text: string) => void }) {
+/** Opt-in 2-of-2 verified update check, download, and installer handoff (ADR-0003). */
+function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPeriodically, onVaultLocked, onNotice }: { checkUpdatesPeriodically: boolean; locked: boolean; onCheckUpdatesPeriodically: (enabled: boolean) => void; onVaultLocked: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const [version, setVersion] = useState<string>("");
   const [checking, setChecking] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [result, setResult] = useState<UpdateCheck | null>(null);
+  const [downloaded, setDownloaded] = useState<DownloadedUpdate | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -2623,6 +2654,7 @@ function UpdateCheckSection({ onNotice }: { onNotice: (text: string) => void }) 
   async function check() {
     setChecking(true);
     setProblem(null);
+    setDownloaded(null);
     try {
       setResult(await bridge.checkForUpdates());
     } catch (error) {
@@ -2630,6 +2662,33 @@ function UpdateCheckSection({ onNotice }: { onNotice: (text: string) => void }) 
       setProblem(commandMessage(error, t("Could not check for updates")));
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function downloadVerified() {
+    setDownloading(true);
+    setProblem(null);
+    try {
+      setDownloaded(await bridge.downloadVerifiedUpdate());
+    } catch (error) {
+      setDownloaded(null);
+      setProblem(commandMessage(error, t("Could not download or verify the update")));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function openVerified() {
+    setOpening(true);
+    setProblem(null);
+    try {
+      await bridge.openVerifiedUpdate();
+      onVaultLocked();
+      onNotice(t("Vault locked and verified installer opened"));
+    } catch (error) {
+      setProblem(commandMessage(error, t("Could not open the verified installer")));
+    } finally {
+      setOpening(false);
     }
   }
 
@@ -2645,13 +2704,27 @@ function UpdateCheckSection({ onNotice }: { onNotice: (text: string) => void }) 
   return <>
     <h3 className="settings-heading">{version ? t("Updates · version {version}", { version }) : t("Updates")}</h3>
     <p className="review-hint">{t("This app never checks for updates on its own. Checking asks GitHub once for the latest desktop release number; nothing is downloaded or installed automatically.")}</p>
+    <label className="check-row"><input type="checkbox" checked={checkUpdatesPeriodically} disabled={locked} onChange={(event) => onCheckUpdatesPeriodically(event.target.checked)} /> {t("Check periodically for new releases")}</label>
+    <p className="review-hint">{t("Off by default. When turned on, asks GitHub once every 24 hours for the latest desktop release and shows a quiet notice. Nothing is ever downloaded or installed automatically.")}</p>
     <div className="form-actions">
-      <button className="secondary" disabled={checking} onClick={() => void check()}>{checking ? t("Checking…") : t("Check for updates")}</button>
-      {result?.available && <button className="generate-button" onClick={() => void copyLink(result.releaseUrl)}>{t("Copy release link")}</button>}
+      <button className="secondary" disabled={checking || downloading || opening} onClick={() => void check()}>{checking ? t("Checking…") : t("Check for updates")}</button>
+      {result?.available && result.verified2of2 && !downloaded && <button className="generate-button" disabled={downloading} onClick={() => void downloadVerified()}>{downloading ? t("Downloading & verifying…") : t("Download & verify installer")}</button>}
+      {downloaded && <button className="generate-button" disabled={opening} onClick={() => void openVerified()}>{opening ? t("Opening…") : downloaded.handoffKind === "reveal_deb" ? t("Lock vault & reveal .deb") : t("Lock vault & open installer")}</button>}
+      {result?.available && <button className="secondary" onClick={() => void copyLink(result.releaseUrl)}>{t("Copy release link")}</button>}
     </div>
     {result && (result.available
       ? <p className="review-hint">{t("Desktop {latest} is available{published}: ", { latest: result.latest, published: result.publishedAt ? ` (${result.publishedAt})` : "" })}<code>{result.releaseUrl}</code></p>
       : <p className="review-hint">{t("Up to date ({current}).", { current: result.current })}</p>)}
+    {result?.available && result.verified2of2 && result.manifestKeyId && result.rekorLogIndex !== null && (
+      <p className="review-hint">{t("2-of-2 verified (key {keyId} · Rekor #{logIndex})", { keyId: result.manifestKeyId, logIndex: result.rekorLogIndex })}</p>
+    )}
+    {result?.available && !result.verified2of2 && result.verificationNote && (
+      <p className="field-hint">{result.verificationNote}</p>
+    )}
+    {downloaded && <>
+      <p className="review-hint">{t("Verified installer ready ({name}) · SHA-256 ", { name: downloaded.artifactName })}<code>{downloaded.artifactSha256}</code></p>
+      {downloaded.installCommand && <p className="review-hint">{t("Install from a terminal with: ")}<code>{downloaded.installCommand}</code></p>}
+    </>}
     {problem && <p className="field-hint">{problem}</p>}
   </>;
 }

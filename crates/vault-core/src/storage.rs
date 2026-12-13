@@ -607,8 +607,14 @@ impl Vault {
     pub fn check_password(&self, password: &str) -> Result<()> {
         let wrapping_key =
             derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
+        self.check_wrapping_key(&wrapping_key)
+    }
+
+    /// Whether `wrapping_key` matches this device's `password_wrapped_key`,
+    /// without running Argon2id (for verifying a hardware-sealed biometric key).
+    pub fn check_wrapping_key(&self, wrapping_key: &[u8; KEY_LEN]) -> Result<()> {
         decrypt(
-            &wrapping_key,
+            wrapping_key,
             &self.header.password_nonce,
             &key_wrap_aad(&self.header.vault_id, b"password"),
             &self.header.password_wrapped_key,
@@ -617,12 +623,56 @@ impl Vault {
         .map_err(|_| Error::InvalidCredentials)
     }
 
+    /// Verifies `password` via Argon2id and returns the 32-byte derived
+    /// password-wrapping key (suitable for sealing in hardware biometric
+    /// storage without persisting the plaintext password).
+    pub fn derive_wrapping_key(&self, password: &str) -> Result<Zeroizing<[u8; KEY_LEN]>> {
+        let wrapping_key =
+            derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
+        self.check_wrapping_key(&wrapping_key)?;
+        Ok(wrapping_key)
+    }
+
     pub fn unlock(&mut self, password: &str) -> Result<()> {
+        self.unlock_returning_wrapping_key(password).map(drop)
+    }
+
+    /// Unlocks the vault with `password` (running Argon2id once) and returns
+    /// the 32-byte derived password-wrapping key so the caller can seal it in
+    /// hardware biometric storage (Android Keystore / iOS Keychain) for fast
+    /// subsequent unlocks without keeping the plaintext password on disk.
+    pub fn unlock_returning_wrapping_key(
+        &mut self,
+        password: &str,
+    ) -> Result<Zeroizing<[u8; KEY_LEN]>> {
         if self.is_unlocked() {
             return Err(Error::AlreadyUnlocked);
         }
         let wrapping_key =
             derive_password_key(password, &self.header.password_salt, self.header.kdf)?;
+        let unwrapped = decrypt(
+            &wrapping_key,
+            &self.header.password_nonce,
+            &key_wrap_aad(&self.header.vault_id, b"password"),
+            &self.header.password_wrapped_key,
+        )
+        .map_err(|_| Error::InvalidCredentials)?;
+        self.activate(to_key(&unwrapped)?, Some(&wrapping_key))?;
+        Ok(wrapping_key)
+    }
+
+    /// Unlocks the vault using a 32-byte password-wrapping key previously
+    /// returned by [`Vault::unlock_returning_wrapping_key`] and sealed in
+    /// hardware biometric storage.
+    ///
+    /// Skips Argon2id while preserving full offline Argon2id protection of
+    /// `vault.sqlite3`; changing the device password rotates `password_salt`
+    /// and `password_wrapped_key`, cryptographically invalidating prior keys.
+    pub fn unlock_with_wrapping_key(&mut self, wrapping_key: &[u8; KEY_LEN]) -> Result<()> {
+        if self.is_unlocked() {
+            return Err(Error::AlreadyUnlocked);
+        }
+        let wrapping_key = Zeroizing::new(*wrapping_key);
         let unwrapped = decrypt(
             &wrapping_key,
             &self.header.password_nonce,

@@ -25,6 +25,8 @@ osm-vault-core = { path = "../../../crates/vault-core" }
 osm-vault-membership = { path = "../../../crates/vault-membership" }
 osm-vault-peer = { path = "../../../crates/vault-peer" }
 osm-vault-sync = { path = "../../../crates/vault-sync" }
+osm-update-verify = { path = "../../../crates/update-verify" }
+sha2 = "0.10.9"
 tokio = { version = "1.53.1", features = ["macros", "net", "sync", "time"] }
 zeroize = "1.8"
 arboard = "3.4"

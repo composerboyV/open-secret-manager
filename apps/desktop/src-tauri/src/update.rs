@@ -1,25 +1,64 @@
-//! Manual check for a newer desktop release on GitHub.
+//! Opt-in 2-of-2 verified update check, download, and installer handoff
+//! (ADR-0003).
 //!
-//! Never runs on its own: called only when the owner clicks "Check for
-//! updates" in Settings. Connects only to GitHub's releases API over HTTPS
-//! with redirects disabled, enforces a strict timeout and response size
-//! bound, inspects only desktop release tags (`desktop-vX.Y.Z`), and
-//! constructs the release page URL from the parsed version rather than
-//! trusting any URL returned by the API. Nothing is downloaded or run.
+//! Never downloads or installs silently:
+//! - Checking runs only when the owner clicks "Check for updates" (or when the
+//!   owner has explicitly opted into 24-hour checks in Settings).
+//! - Release API calls use HTTPS with redirects disabled and construct
+//!   canonical release/download URLs from parsed versions rather than trusting
+//!   arbitrary URLs returned by the API.
+//! - Downloading an installer requires both independent trust factors via
+//!   `osm-update-verify` (offline maintainer Ed25519 signature over
+//!   `release-manifest.json` AND GitHub Actions Sigstore SLSA v1/Rekor bundle)
+//!   and deletes the partial/downloaded file immediately on any failure.
+//! - Opening a verified installer re-hashes the staged file on disk (defeating
+//!   TOCTOU replacement) and locks the vault before handing off to the OS.
 
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
+use osm_update_verify::manifest::{MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES};
+use osm_update_verify::sigstore::MAX_SIGSTORE_BUNDLE_BYTES;
+use osm_update_verify::trust_root::TrustPolicy;
+use osm_update_verify::version::{DesktopTarget, Version};
+use osm_update_verify::{verify_desktop_update, VerifiedDesktopUpdate, VerifyError};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 
-use crate::CommandError;
+use crate::{AppState, CommandError};
 
 const RELEASES_API_URL: &str =
     "https://api.github.com/repos/tksuns12/open-secret-manager/releases?per_page=20";
 const RELEASE_URL_PREFIX: &str =
     "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v";
+const DOWNLOAD_URL_PREFIX: &str =
+    "https://github.com/tksuns12/open-secret-manager/releases/download/desktop-v";
 const TAG_PREFIX: &str = "desktop-v";
+const MANIFEST_ASSET_NAME: &str = "release-manifest.json";
+const MANIFEST_SIG_ASSET_NAME: &str = "release-manifest.json.sig";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const MAX_ASSET_REDIRECTS: usize = 2;
+
+/// Rust-owned record of a 2-of-2 verified installer staged on disk. WebView
+/// JavaScript never supplies a path to execute.
+#[derive(Debug, Clone)]
+pub struct StagedUpdate {
+    pub version: String,
+    pub artifact_name: String,
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+    pub target: DesktopTarget,
+}
+
+/// Managed Tauri state holding at most one verified staged installer.
+#[derive(Default)]
+pub struct StagedUpdateState(pub Mutex<Option<StagedUpdate>>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +68,27 @@ pub struct UpdateCheck {
     pub available: bool,
     pub release_url: String,
     pub published_at: Option<String>,
+    pub verified_2of2: bool,
+    pub artifact_name: Option<String>,
+    pub artifact_sha256: Option<String>,
+    pub artifact_size: Option<u64>,
+    pub manifest_key_id: Option<String>,
+    pub rekor_log_index: Option<u64>,
+    pub verification_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedUpdate {
+    pub version: String,
+    pub artifact_name: String,
+    pub artifact_sha256: String,
+    pub artifact_size: u64,
+    pub file_path: String,
+    pub manifest_key_id: String,
+    pub rekor_log_index: u64,
+    pub handoff_kind: &'static str,
+    pub install_command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -39,44 +99,33 @@ struct GithubRelease {
     #[serde(default)]
     prerelease: bool,
     published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Version(u64, u64, u64);
-
-impl Version {
-    fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.split('.');
-        let major = parse_segment(parts.next()?)?;
-        let minor = parse_segment(parts.next()?)?;
-        let patch = parse_segment(parts.next()?)?;
-        if parts.next().is_some() {
-            return None;
-        }
-        Some(Self(major, minor, patch))
-    }
-
-    fn parse_desktop_tag(tag: &str) -> Option<Self> {
-        Self::parse(tag.strip_prefix(TAG_PREFIX)?)
-    }
-
-    fn display(self) -> String {
-        format!("{}.{}.{}", self.0, self.1, self.2)
-    }
-
-    fn release_url(self) -> String {
-        format!("{RELEASE_URL_PREFIX}{}.{}.{}", self.0, self.1, self.2)
-    }
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
 }
 
-fn parse_segment(segment: &str) -> Option<u64> {
-    if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    if segment.len() > 1 && segment.starts_with('0') {
-        return None;
-    }
-    segment.parse::<u64>().ok()
+#[derive(Debug, Clone)]
+struct EvaluatedRelease {
+    current: Version,
+    latest: Version,
+    published_at: Option<String>,
+    asset_names: Vec<String>,
+}
+
+fn parse_desktop_tag(tag: &str) -> Option<Version> {
+    Version::parse(tag.strip_prefix(TAG_PREFIX)?)
+}
+
+fn release_url(version: Version) -> String {
+    format!("{RELEASE_URL_PREFIX}{version}")
+}
+
+fn download_url(version: Version, asset_name: &str) -> String {
+    format!("{DOWNLOAD_URL_PREFIX}{version}/{asset_name}")
 }
 
 fn parse_date(iso: &str) -> Option<String> {
@@ -114,7 +163,118 @@ fn update_error(message: impl Into<String>) -> CommandError {
     }
 }
 
-fn evaluate_releases(current_version: &str, body: &[u8]) -> Result<UpdateCheck, CommandError> {
+fn current_desktop_target() -> Option<DesktopTarget> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some(DesktopTarget::MacosArm64)
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some(DesktopTarget::LinuxAmd64)
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some(DesktopTarget::WindowsX64)
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+    )))]
+    {
+        None
+    }
+}
+
+fn is_allowed_asset_redirect_host(host: &str) -> bool {
+    matches!(
+        host,
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    )
+}
+
+fn is_allowed_asset_redirect(scheme: &str, host: Option<&str>, previous_hops: usize) -> bool {
+    previous_hops < MAX_ASSET_REDIRECTS
+        && scheme == "https"
+        && host.is_some_and(is_allowed_asset_redirect_host)
+}
+
+fn build_api_client() -> Result<reqwest::Client, CommandError> {
+    let _ = osm_vault_peer::tls_crypto_provider().install_default();
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(CHECK_TIMEOUT)
+        .user_agent(format!("open-secret-manager/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| update_error("could not start an HTTPS connection"))
+}
+
+fn build_asset_client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
+    let _ = osm_vault_peer::tls_crypto_provider().install_default();
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        let url = attempt.url();
+        if is_allowed_asset_redirect(url.scheme(), url.host_str(), attempt.previous().len()) {
+            attempt.follow()
+        } else {
+            attempt.error("refused redirect outside GitHub release hosts")
+        }
+    });
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(policy)
+        .timeout(timeout)
+        .user_agent(format!("open-secret-manager/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| update_error("could not start an HTTPS connection"))
+}
+
+async fn fetch_bounded(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+    github_api: bool,
+) -> Result<Vec<u8>, CommandError> {
+    let mut req = client.get(url);
+    if github_api {
+        req = req
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+    }
+    let mut response = req
+        .send()
+        .await
+        .map_err(|_| update_error("could not reach GitHub"))?;
+    if !response.status().is_success() {
+        return Err(update_error(format!(
+            "GitHub answered HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(update_error("GitHub returned more data than expected"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| update_error("the connection to GitHub ended early"))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(update_error("GitHub returned more data than expected"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn evaluate_release_list(
+    current_version: &str,
+    body: &[u8],
+) -> Result<EvaluatedRelease, CommandError> {
     if body.len() > MAX_RESPONSE_BYTES {
         return Err(update_error("GitHub returned more data than expected"));
     }
@@ -123,29 +283,217 @@ fn evaluate_releases(current_version: &str, body: &[u8]) -> Result<UpdateCheck, 
     let releases: Vec<GithubRelease> = serde_json::from_slice(body)
         .map_err(|_| update_error("GitHub's release list could not be read"))?;
 
-    let mut best: Option<(Version, Option<String>)> = None;
+    let mut best: Option<(Version, Option<String>, Vec<String>)> = None;
     for release in releases {
         if release.draft || release.prerelease {
             continue;
         }
-        let Some(version) = Version::parse_desktop_tag(&release.tag_name) else {
+        let Some(version) = parse_desktop_tag(&release.tag_name) else {
             continue;
         };
-        if best.as_ref().is_none_or(|(best_v, _)| version > *best_v) {
+        if best.as_ref().is_none_or(|(best_v, _, _)| version > *best_v) {
             let published = release.published_at.as_deref().and_then(parse_date);
-            best = Some((version, published));
+            let assets = release.assets.into_iter().map(|a| a.name).collect();
+            best = Some((version, published, assets));
         }
     }
 
-    let (latest, published_at) =
+    let (latest, published_at, asset_names) =
         best.ok_or_else(|| update_error("no desktop release was listed on GitHub"))?;
-    Ok(UpdateCheck {
-        current: current.display(),
-        latest: latest.display(),
-        available: latest > current,
-        release_url: latest.release_url(),
+    Ok(EvaluatedRelease {
+        current,
+        latest,
         published_at,
+        asset_names,
     })
+}
+
+#[cfg(test)]
+fn evaluate_releases(current_version: &str, body: &[u8]) -> Result<UpdateCheck, CommandError> {
+    let eval = evaluate_release_list(current_version, body)?;
+    Ok(base_update_check(&eval))
+}
+
+fn base_update_check(eval: &EvaluatedRelease) -> UpdateCheck {
+    UpdateCheck {
+        current: eval.current.to_string(),
+        latest: eval.latest.to_string(),
+        available: eval.latest > eval.current,
+        release_url: release_url(eval.latest),
+        published_at: eval.published_at.clone(),
+        verified_2of2: false,
+        artifact_name: None,
+        artifact_sha256: None,
+        artifact_size: None,
+        manifest_key_id: None,
+        rekor_log_index: None,
+        verification_note: None,
+    }
+}
+
+struct VerifiedMetadataBundle {
+    verified: VerifiedDesktopUpdate,
+    manifest_bytes: Vec<u8>,
+    sig_bytes: Vec<u8>,
+    sigstore_bytes: Vec<u8>,
+    target: DesktopTarget,
+}
+
+async fn fetch_and_verify_metadata(
+    eval: &EvaluatedRelease,
+    policy: &TrustPolicy,
+) -> Result<VerifiedMetadataBundle, String> {
+    let target = current_desktop_target()
+        .ok_or_else(|| "Verified in-app download is not built for this CPU architecture; download from the release page.".to_owned())?;
+    let sigstore_name = target.expected_sigstore_bundle_name(eval.latest);
+    let has_all = eval.asset_names.iter().any(|n| n == MANIFEST_ASSET_NAME)
+        && eval
+            .asset_names
+            .iter()
+            .any(|n| n == MANIFEST_SIG_ASSET_NAME)
+        && eval.asset_names.iter().any(|n| n == &sigstore_name);
+    if !has_all {
+        return Err(
+            "This release does not include a 2-of-2 signed manifest yet; verify and download from the GitHub release page."
+                .to_owned(),
+        );
+    }
+
+    let client = build_asset_client(CHECK_TIMEOUT).map_err(|e| e.message)?;
+    let manifest_bytes = fetch_bounded(
+        &client,
+        &download_url(eval.latest, MANIFEST_ASSET_NAME),
+        MAX_MANIFEST_BYTES,
+        false,
+    )
+    .await
+    .map_err(|e| e.message)?;
+    let sig_bytes = fetch_bounded(
+        &client,
+        &download_url(eval.latest, MANIFEST_SIG_ASSET_NAME),
+        MAX_SIGNATURE_BYTES,
+        false,
+    )
+    .await
+    .map_err(|e| e.message)?;
+    let sigstore_bytes = fetch_bounded(
+        &client,
+        &download_url(eval.latest, &sigstore_name),
+        MAX_SIGSTORE_BUNDLE_BYTES,
+        false,
+    )
+    .await
+    .map_err(|e| e.message)?;
+
+    let verified = verify_desktop_update(
+        &eval.current.to_string(),
+        target,
+        &manifest_bytes,
+        &sig_bytes,
+        &sigstore_bytes,
+        None,
+        policy,
+    )
+    .map_err(|err| match err {
+        VerifyError::NoPinnedManifestKeys => {
+            "Offline release-manifest signing keys are not pinned in this build yet; verify and download manually from GitHub."
+                .to_owned()
+        }
+        other => format!(
+            "2-of-2 update verification failed ({other}); download manually and verify checksums."
+        ),
+    })?;
+
+    Ok(VerifiedMetadataBundle {
+        verified,
+        manifest_bytes,
+        sig_bytes,
+        sigstore_bytes,
+        target,
+    })
+}
+
+fn create_private_staging_dir(vault_path: &Path) -> Result<PathBuf, CommandError> {
+    let parent = vault_path
+        .parent()
+        .ok_or_else(|| update_error("could not locate app data folder"))?;
+    let dir = parent.join("verified-updates");
+    fs::create_dir_all(&dir).map_err(|_| update_error("could not create update staging folder"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir)
+}
+
+fn sha256_file_on_disk(path: &Path) -> Result<[u8; 32], CommandError> {
+    let mut file =
+        fs::File::open(path).map_err(|_| update_error("staged installer file is missing"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| update_error("could not read staged installer"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn stage_and_verify_installer(
+    staging_dir: &Path,
+    current_version: &str,
+    meta: &VerifiedMetadataBundle,
+    part_path: &Path,
+    actual_sha256: [u8; 32],
+    policy: &TrustPolicy,
+) -> Result<StagedUpdate, CommandError> {
+    let verified = match verify_desktop_update(
+        current_version,
+        meta.target,
+        &meta.manifest_bytes,
+        &meta.sig_bytes,
+        &meta.sigstore_bytes,
+        Some(&actual_sha256),
+        policy,
+    ) {
+        Ok(v) => v,
+        Err(err) => {
+            let _ = fs::remove_file(part_path);
+            return Err(update_error(format!(
+                "downloaded installer failed 2-of-2 verification and was deleted ({err})"
+            )));
+        }
+    };
+
+    let final_path = staging_dir.join(&verified.artifact_name);
+    if fs::rename(part_path, &final_path).is_err() {
+        let _ = fs::remove_file(part_path);
+        return Err(update_error("could not finalize verified installer"));
+    }
+
+    Ok(StagedUpdate {
+        version: verified.version,
+        artifact_name: verified.artifact_name,
+        path: final_path,
+        sha256: actual_sha256,
+        target: meta.target,
+    })
+}
+
+fn handoff_details(target: DesktopTarget, file_path: &Path) -> (&'static str, Option<String>) {
+    match target {
+        DesktopTarget::MacosArm64 => ("open_dmg", None),
+        DesktopTarget::WindowsX64 => ("run_installer", None),
+        DesktopTarget::LinuxAmd64 => (
+            "reveal_deb",
+            Some(format!("sudo apt install '{}'", file_path.display())),
+        ),
+    }
 }
 
 /// This build's own desktop version (`X.Y.Z`), without touching the network.
@@ -155,52 +503,198 @@ pub fn app_version() -> String {
 }
 
 /// Contacts GitHub's releases API once to compare the latest published
-/// `desktop-vX.Y.Z` tag against this build's version.
+/// `desktop-vX.Y.Z` tag against this build's version, and attempts offline
+/// 2-of-2 verification when a newer release carries a signed manifest and
+/// Sigstore SLSA v1 bundle.
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateCheck, CommandError> {
-    let _ = osm_vault_peer::tls_crypto_provider().install_default();
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(CHECK_TIMEOUT)
-        .user_agent(format!("open-secret-manager/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| update_error("could not start an HTTPS connection"))?;
+    let client = build_api_client()?;
+    let body = fetch_bounded(&client, RELEASES_API_URL, MAX_RESPONSE_BYTES, true).await?;
+    let eval = evaluate_release_list(env!("CARGO_PKG_VERSION"), &body)?;
+    let mut check = base_update_check(&eval);
 
-    let mut response = client
-        .get(RELEASES_API_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
+    if check.available {
+        let policy = TrustPolicy::production();
+        match fetch_and_verify_metadata(&eval, &policy).await {
+            Ok(meta) => {
+                check.verified_2of2 = true;
+                check.artifact_name = Some(meta.verified.artifact_name);
+                check.artifact_sha256 = Some(meta.verified.artifact_sha256);
+                check.artifact_size = Some(meta.verified.artifact_size);
+                check.manifest_key_id = Some(meta.verified.manifest_key_id);
+                check.rekor_log_index = Some(meta.verified.rekor_log_index);
+            }
+            Err(note) => {
+                check.verification_note = Some(note);
+            }
+        }
+    }
+
+    Ok(check)
+}
+
+/// Downloads the platform installer for the latest 2-of-2 verified Desktop
+/// release, verifies its SHA-256 against both the offline-signed manifest and
+/// the Sigstore SLSA v1 provenance bundle, and deletes the file immediately on
+/// any failure. Never executes or unlocks anything.
+#[tauri::command]
+pub async fn download_and_verify_update(
+    state: tauri::State<'_, AppState>,
+    staged_state: tauri::State<'_, StagedUpdateState>,
+) -> Result<DownloadedUpdate, CommandError> {
+    let api_client = build_api_client()?;
+    let body = fetch_bounded(&api_client, RELEASES_API_URL, MAX_RESPONSE_BYTES, true).await?;
+    let eval = evaluate_release_list(env!("CARGO_PKG_VERSION"), &body)?;
+    if eval.latest <= eval.current {
+        return Err(update_error("already running the latest desktop release"));
+    }
+
+    let policy = TrustPolicy::production();
+    let meta = fetch_and_verify_metadata(&eval, &policy)
+        .await
+        .map_err(update_error)?;
+
+    let staging_dir = create_private_staging_dir(&state.path)?;
+    let part_path = staging_dir.join(format!("{}.part", meta.verified.artifact_name));
+    let _ = fs::remove_file(&part_path);
+
+    let asset_client = build_asset_client(DOWNLOAD_TIMEOUT)?;
+    let url = download_url(eval.latest, &meta.verified.artifact_name);
+    let mut response = asset_client
+        .get(&url)
         .send()
         .await
-        .map_err(|_| update_error("could not reach GitHub"))?;
-
+        .map_err(|_| update_error("could not download the installer from GitHub"))?;
     if !response.status().is_success() {
         return Err(update_error(format!(
-            "GitHub answered HTTP {}",
+            "GitHub answered HTTP {} while downloading installer",
             response.status().as_u16()
         )));
     }
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        .is_some_and(|len| len > meta.verified.artifact_size)
     {
-        return Err(update_error("GitHub returned more data than expected"));
+        return Err(update_error(
+            "downloaded installer exceeded verified manifest size",
+        ));
     }
 
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| update_error("the connection to GitHub ended early"))?
-    {
-        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            return Err(update_error("GitHub returned more data than expected"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part_path)
+        .map_err(|_| update_error("could not create staging file for installer"))?;
+
+    let mut hasher = Sha256::new();
+    let mut written = 0u64;
+    while let Some(chunk) = match response.chunk().await {
+        Ok(c) => c,
+        Err(_) => {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(update_error("installer download was interrupted"));
         }
-        body.extend_from_slice(&chunk);
+    } {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > meta.verified.artifact_size {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(update_error(
+                "downloaded installer exceeded verified manifest size and was deleted",
+            ));
+        }
+        if file.write_all(&chunk).is_err() {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(update_error("could not write downloaded installer to disk"));
+        }
+        hasher.update(&chunk);
+    }
+    if file.flush().is_err() || written != meta.verified.artifact_size {
+        drop(file);
+        let _ = fs::remove_file(&part_path);
+        return Err(update_error(
+            "downloaded installer size did not match verified manifest and was deleted",
+        ));
+    }
+    drop(file);
+
+    let actual_sha256: [u8; 32] = hasher.finalize().into();
+    let staged = stage_and_verify_installer(
+        &staging_dir,
+        env!("CARGO_PKG_VERSION"),
+        &meta,
+        &part_path,
+        actual_sha256,
+        &policy,
+    )?;
+
+    let (handoff_kind, install_command) = handoff_details(staged.target, &staged.path);
+    let response_dto = DownloadedUpdate {
+        version: staged.version.clone(),
+        artifact_name: staged.artifact_name.clone(),
+        artifact_sha256: meta.verified.artifact_sha256.clone(),
+        artifact_size: meta.verified.artifact_size,
+        file_path: staged.path.display().to_string(),
+        manifest_key_id: meta.verified.manifest_key_id.clone(),
+        rekor_log_index: meta.verified.rekor_log_index,
+        handoff_kind,
+        install_command,
+    };
+
+    *staged_state.0.lock().await = Some(staged);
+    Ok(response_dto)
+}
+
+/// Re-verifies the staged installer's SHA-256 on disk, locks the vault and
+/// wipes in-memory secrets, and hands the verified installer off to the OS.
+#[tauri::command]
+pub async fn lock_and_open_verified_update<R: tauri::Runtime>(
+    state: tauri::State<'_, AppState>,
+    staged_state: tauri::State<'_, StagedUpdateState>,
+    app: tauri::AppHandle<R>,
+) -> Result<(), CommandError> {
+    let staged = staged_state
+        .0
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| update_error("no verified installer has been downloaded yet"))?;
+
+    // Re-hash on disk right before handoff to defeat TOCTOU file replacement.
+    let current_sha256 = sha256_file_on_disk(&staged.path)?;
+    if current_sha256 != staged.sha256 {
+        let _ = fs::remove_file(&staged.path);
+        *staged_state.0.lock().await = None;
+        return Err(update_error(
+            "staged installer changed on disk and was deleted; download again",
+        ));
     }
 
-    evaluate_releases(env!("CARGO_PKG_VERSION"), &body)
+    // Lock the vault and clear sensitive state before handing off to any external installer.
+    crate::lock_everything(&state).await;
+
+    match staged.target {
+        DesktopTarget::MacosArm64 => {
+            Command::new("open")
+                .arg(&staged.path)
+                .spawn()
+                .map_err(|_| update_error("could not open verified disk image"))?;
+        }
+        DesktopTarget::WindowsX64 => {
+            Command::new(&staged.path)
+                .spawn()
+                .map_err(|_| update_error("could not launch verified Windows installer"))?;
+            app.exit(0);
+        }
+        DesktopTarget::LinuxAmd64 => {
+            if let Some(parent) = staged.path.parent() {
+                let _ = Command::new("xdg-open").arg(parent).spawn();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Copies a validated desktop release URL to the clipboard. Refuses any
@@ -251,6 +745,13 @@ mod tests {
                     "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.5"
                         .into(),
                 published_at: Some("2026-12-05".into()),
+                verified_2of2: false,
+                artifact_name: None,
+                artifact_sha256: None,
+                artifact_size: None,
+                manifest_key_id: None,
+                rekor_log_index: None,
+                verification_note: None,
             }
         );
     }
@@ -300,14 +801,11 @@ mod tests {
 
     #[test]
     fn version_and_release_url_validators_reject_non_canonical_inputs() {
-        assert_eq!(
-            Version::parse_desktop_tag("desktop-v0.1.4"),
-            Some(Version(0, 1, 4))
-        );
-        assert_eq!(Version::parse_desktop_tag("desktop-v0.01.4"), None);
-        assert_eq!(Version::parse_desktop_tag("desktop-v0.1.4-beta"), None);
-        assert_eq!(Version::parse_desktop_tag("android-v0.1.4"), None);
-        assert_eq!(Version::parse_desktop_tag("desktop-v0.1"), None);
+        assert_eq!(parse_desktop_tag("desktop-v0.1.4"), Some(Version(0, 1, 4)));
+        assert_eq!(parse_desktop_tag("desktop-v0.01.4"), None);
+        assert_eq!(parse_desktop_tag("desktop-v0.1.4-beta"), None);
+        assert_eq!(parse_desktop_tag("android-v0.1.4"), None);
+        assert_eq!(parse_desktop_tag("desktop-v0.1"), None);
 
         assert!(is_release_url(
             "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.1.4"
@@ -323,6 +821,73 @@ mod tests {
                 .unwrap_err()
                 .code,
             "invalid_item"
+        );
+    }
+
+    #[test]
+    fn asset_redirect_allowlist_permits_only_bounded_https_github_hosts() {
+        assert!(is_allowed_asset_redirect(
+            "https",
+            Some("objects.githubusercontent.com"),
+            0
+        ));
+        assert!(is_allowed_asset_redirect(
+            "https",
+            Some("release-assets.githubusercontent.com"),
+            1
+        ));
+        assert!(!is_allowed_asset_redirect(
+            "https",
+            Some("objects.githubusercontent.com"),
+            2
+        ));
+        assert!(!is_allowed_asset_redirect(
+            "http",
+            Some("objects.githubusercontent.com"),
+            0
+        ));
+        assert!(!is_allowed_asset_redirect("https", Some("evil.example"), 0));
+        assert!(!is_allowed_asset_redirect("https", None, 0));
+    }
+
+    #[test]
+    fn staging_deletes_unverified_file_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir
+            .path()
+            .join("Open-Secret-Manager-0.4.0-macos-arm64.dmg.part");
+        fs::write(&part, b"tampered-installer").unwrap();
+        assert!(part.exists());
+
+        let meta = VerifiedMetadataBundle {
+            verified: VerifiedDesktopUpdate {
+                version: "0.4.0".into(),
+                tag: "desktop-v0.4.0".into(),
+                commit: "b486b9ce917e7b35f5a433a0a9fdbb19877fd10b".into(),
+                released_at: "2026-12-12T03:00:00Z".into(),
+                release_url: release_url(Version(0, 4, 0)),
+                artifact_name: "Open-Secret-Manager-0.4.0-macos-arm64.dmg".into(),
+                artifact_sha256: "27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4"
+                    .into(),
+                artifact_size: 18,
+                manifest_key_id: "0000000000000000".into(),
+                rekor_log_index: 1,
+                rekor_integrated_time: 1_797_043_812,
+            },
+            manifest_bytes: b"{}".to_vec(),
+            sig_bytes: b"{}".to_vec(),
+            sigstore_bytes: b"{}".to_vec(),
+            target: DesktopTarget::MacosArm64,
+        };
+
+        let policy = TrustPolicy::production();
+        let err =
+            stage_and_verify_installer(dir.path(), "0.3.1", &meta, &part, [0xAA; 32], &policy)
+                .unwrap_err();
+        assert_eq!(err.code, "update_check_failed");
+        assert!(
+            !part.exists(),
+            "failed verification must delete the partial download immediately"
         );
     }
 

@@ -20,8 +20,18 @@ class FingerprintPrompts(
     /** A prompt is shown: another would cancel it. */
     private var prompting = false
 
-    private fun prompt(title: String, subtitle: String?, negative: String, cipher: javax.crypto.Cipher, onCipher: (javax.crypto.Cipher) -> Unit) {
-        if (prompting) return
+    private fun prompt(
+        title: String,
+        subtitle: String?,
+        negative: String,
+        cipher: javax.crypto.Cipher,
+        onAborted: (() -> Unit)? = null,
+        onCipher: (javax.crypto.Cipher) -> Unit,
+    ) {
+        if (prompting) {
+            onAborted?.invoke()
+            return
+        }
         prompting = true
         BiometricPrompt(
             activity,
@@ -29,11 +39,17 @@ class FingerprintPrompts(
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     prompting = false
-                    result.cryptoObject?.cipher?.let(onCipher)
+                    val ready = result.cryptoObject?.cipher
+                    if (ready != null) {
+                        onCipher(ready)
+                    } else {
+                        onAborted?.invoke()
+                    }
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     prompting = false
+                    onAborted?.invoke()
                     when (errorCode) {
                         // The owner chose the password, or turned away: the
                         // screen's own button stays.
@@ -60,11 +76,32 @@ class FingerprintPrompts(
             session.notify(trText("Unlock with the password once: the fingerprints on this phone changed"))
             return
         }
-        prompt(trText("Unlock the vault"), asker, trText("Use the password"), cipher) { session.unlock(biometric.read(it), onUnlocked) }
+        prompt(trText("Unlock the vault"), asker, trText("Use the password"), cipher) {
+            when (val secret = biometric.readSecret(it)) {
+                is BiometricSecret.WrappingKey -> session.unlockWithKey(secret.key, onUnlocked)
+                is BiometricSecret.LegacyPassword -> session.unlock(secret.password, onUnlocked)
+            }
+        }
     }
 
-    /** After an unlock with [password]: keeps it for the next unlock, once a fingerprint allows. */
-    fun keep(password: String) {
-        prompt(trText("Unlock with a fingerprint next time"), null, trText("Not now"), biometric.cipherToStore()) { biometric.store(it, password) }
+    /** After an unlock with a password: seals the derived 32-byte wrapping key for fast next unlocks. */
+    fun keep(wrappingKey: ByteArray) {
+        if (prompting) {
+            wrappingKey.fill(0)
+            return
+        }
+        val cipher = try {
+            biometric.cipherToStore()
+        } catch (error: Exception) {
+            wrappingKey.fill(0)
+            throw error
+        }
+        prompt(
+            title = trText("Unlock with a fingerprint next time"),
+            subtitle = null,
+            negative = trText("Not now"),
+            cipher = cipher,
+            onAborted = { wrappingKey.fill(0) },
+        ) { biometric.storeKey(it, wrappingKey) }
     }
 }

@@ -492,6 +492,15 @@ class VaultSession(private val context: Context, private val folder: File) {
         refresh()
     }
 
+    private suspend fun finishUnlock(onUnlocked: (suspend () -> Unit)? = null) {
+        // Show unlocked items immediately without blocking UI transition on passwordHealth().
+        refresh(checkHealth = false)
+        online { runCatching { it.goOnline() } }
+        if (onUnlocked != null) withContext(Dispatchers.Main) { onUnlocked() }
+        // Compute weak/reused password badges in a follow-up turn once unlocked.
+        enqueueCall { runCatching { refresh(checkHealth = true) } }
+    }
+
     /**
      * Unlocks with [password]; then, on the main thread, [onUnlocked]. It
      * takes part again if it had stopped, in [network]'s turn.
@@ -501,9 +510,41 @@ class VaultSession(private val context: Context, private val folder: File) {
             opened.unlock(password)
             runCatching { EarlierAppLogins.moveInto(context, opened) }
         }
-        refresh()
-        online { runCatching { it.goOnline() } }
-        if (onUnlocked != null) withContext(Dispatchers.Main) { onUnlocked() }
+        finishUnlock(onUnlocked?.let { cb -> { cb() } })
+    }
+
+    /**
+     * Unlocks with [password] (running Argon2id once) and hands the derived
+     * 32-byte wrapping key to [onUnlocked] on the main thread so it can be
+     * sealed in Android Keystore for instant subsequent biometric unlocks.
+     */
+    fun unlockForBiometric(password: String, onUnlocked: (ByteArray) -> Unit) = run("Unlocking…", invalidatesHealth = true) {
+        val opened = device ?: return@run
+        val wrappingKey = opened.unlockForBiometric(password)
+        runCatching { EarlierAppLogins.moveInto(context, opened) }
+        try {
+            finishUnlock { onUnlocked(wrappingKey) }
+        } catch (error: Throwable) {
+            wrappingKey.fill(0)
+            throw error
+        }
+    }
+
+    /**
+     * Unlocks with a 32-byte wrapping key decrypted from Android Keystore
+     * after strong biometric verification, skipping Argon2id while wiping
+     * [wrappingKey] immediately after use.
+     */
+    fun unlockWithKey(wrappingKey: ByteArray, onUnlocked: (() -> Unit)? = null) = run("Unlocking…", invalidatesHealth = true) {
+        try {
+            device?.let { opened ->
+                opened.unlockWithKey(wrappingKey)
+                runCatching { EarlierAppLogins.moveInto(context, opened) }
+            }
+        } finally {
+            wrappingKey.fill(0)
+        }
+        finishUnlock(onUnlocked?.let { cb -> { cb() } })
     }
 
     /**
@@ -1701,6 +1742,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         is MobileException.Storage -> trText("Something went wrong on this phone · {detail}", "detail" to error.reason)
         is MobileException.KeystoreUnavailable -> trText("This phone's keystore did not answer · try again")
         is MobileException.KeystoreLost -> trText("This phone no longer holds its network key · remove it on your computer and join again")
+        is MobileException.UpdateVerificationFailed -> error.reason
     }
 }
 

@@ -60,6 +60,11 @@ pub struct Settings {
     /// only when turned off so existing frozen settings files stay unchanged.
     #[serde(skip_serializing_if = "is_true")]
     pub copy_totp_on_fill: bool,
+    /// Opt-in periodic update check (ADR-0003). Default `false` so unsolicited
+    /// outbound requests stay off unless the owner explicitly turns this on;
+    /// written only when turned on so frozen settings files stay unchanged.
+    #[serde(skip_serializing_if = "is_false")]
+    pub check_updates_periodically: bool,
 }
 
 impl Default for Settings {
@@ -68,6 +73,7 @@ impl Default for Settings {
             auto_lock_minutes: DEFAULT_AUTO_LOCK,
             generator: GeneratorChoice::default(),
             copy_totp_on_fill: true,
+            check_updates_periodically: false,
         }
     }
 }
@@ -183,6 +189,9 @@ pub fn read(vault: &Path) -> Settings {
         copy_totp_on_fill: part("copyTotpOnFill")
             .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
             .unwrap_or(true),
+        check_updates_periodically: part("checkUpdatesPeriodically")
+            .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
+            .unwrap_or(false),
     }
 }
 
@@ -321,6 +330,41 @@ pub(crate) fn set_copy_totp_on_fill_at(
     Ok(settings)
 }
 
+/// Sets whether this computer may check GitHub Releases once every 24 hours for
+/// a newer desktop release (ADR-0003). Default `false`; never downloads or
+/// installs anything automatically. Requires the vault to be unlocked.
+#[tauri::command]
+pub async fn set_check_updates_periodically(
+    enabled: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<Settings, CommandError> {
+    if !state
+        .vault
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(osm_vault_core::Vault::is_unlocked)
+    {
+        return Err(CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        });
+    }
+    set_check_updates_periodically_at(&state.path, enabled)
+}
+
+pub(crate) fn set_check_updates_periodically_at(
+    vault: &Path,
+    enabled: bool,
+) -> Result<Settings, CommandError> {
+    let settings = Settings {
+        check_updates_periodically: enabled,
+        ..read(vault)
+    };
+    write(vault, &settings)?;
+    Ok(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +417,7 @@ mod tests {
                 auto_lock_minutes: 15,
                 generator: digits.clone(),
                 copy_totp_on_fill: true,
+                check_updates_periodically: false,
             }
         );
         // Each setter keeps what the other set.
@@ -383,6 +428,10 @@ mod tests {
         assert!(!read(&vault).copy_totp_on_fill);
         assert_eq!(read(&vault).generator, digits);
         assert_eq!(read(&vault).auto_lock_minutes, 60);
+        set_check_updates_periodically_at(&vault, true).unwrap();
+        assert!(read(&vault).check_updates_periodically);
+        set_check_updates_periodically_at(&vault, false).unwrap();
+        assert!(!read(&vault).check_updates_periodically);
 
         // Passphrase settings persist and reject invalid bounds.
         let phrase = GeneratorChoice {
@@ -452,6 +501,7 @@ mod tests {
                 auto_lock_minutes: 15,
                 generator: GeneratorChoice::default(),
                 copy_totp_on_fill: true,
+                check_updates_periodically: false,
             }
         );
     }
