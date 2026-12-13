@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Open Secret Manager",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "identifier": "org.opensecretmanager.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
