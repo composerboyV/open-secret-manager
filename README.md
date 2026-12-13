@@ -18,11 +18,14 @@
 [![Firefox Add-ons](https://img.shields.io/amo/v/open-secret-manager?label=Firefox%20Add-ons&logo=firefoxbrowser&logoColor=white)](https://addons.mozilla.org/addon/open-secret-manager/)
 
 Open Secret Manager is an owner-controlled, peer-to-peer password manager for
-computers and phones. Every device keeps its own encrypted vault. There is no
-account, hosted synchronisation service, or telemetry. Devices that cannot
-reach each other directly can go through a relay the owner runs themselves
-(`osm-relay`), which passes their end-to-end TLS along and can read nothing
-of it ([reaching devices](docs/reaching-devices.md)).
+computers, phones, and browsers. Every device keeps its own encrypted vault.
+There is no account, hosted synchronisation service, or telemetry. Devices sync
+end to end over pinned TLS 1.3 with hybrid post-quantum key exchange
+(`X25519MLKEM768`, RFC 10024) and hybrid post-quantum epoch-key envelopes
+(`OSK2`: `X25519 + ML-KEM-768`), directly on a local network, over your own
+VPN, or through a relay you run yourself (`osm-relay`), which passes the
+encrypted connections along and can read nothing of them
+([reaching devices](docs/reaching-devices.md)).
 
 **Status.** A young project. Its maintainer uses it on their own computer
 and phone, but nobody outside the project has reviewed its design or code
@@ -31,101 +34,133 @@ of your passwords elsewhere too. To report a weakness, see
 [SECURITY.md](SECURITY.md).
 
 <p>
-  <img src="docs/images/desktop-vault.png" alt="The desktop app: the vault's items, and one login" width="610">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" alt="The Android app: a login" width="175">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/desktop-vault-light.png">
+    <img src="docs/images/desktop-vault.png" alt="The desktop app: the vault's items, tags, password health, and one login" width="610">
+  </picture>
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" alt="The Android app: a login with live one-time code, custom fields, and tags" width="175">
 </p>
 
-The desktop window on its sample data, and the Android app. A page's
-request [waits in the window](docs/images/desktop-passkey.png) until you
-choose; [the Devices panel](docs/images/desktop-devices.png) lists your
-devices and invites new ones. What the apps keep and send:
-[PRIVACY.md](PRIVACY.md).
+The desktop window on its sample data (Warm Paper light &amp; Warm Obsidian dark
+themes), and the Android app. A page's [login](docs/images/desktop-login.png),
+[card](docs/images/desktop-card.png), or [passkey](docs/images/desktop-passkey.png)
+request waits in the window until you choose;
+[the Devices view](docs/images/desktop-devices.png) lists your devices, invites
+new ones, and shows post-quantum hybrid key epoch status. What the apps keep
+and send: [PRIVACY.md](PRIVACY.md).
+
+## Highlights
+
+- **Encrypted local vault &amp; portable formats:** logins, passkeys (WebAuthn),
+  RFC 6238 TOTP codes (SHA-1/256/512 + QR scan), payment cards, structured
+  identities, secure notes, write-only custom fields, tags, on-device password
+  health, and password/passphrase generation. Imports from **Bitwarden JSON,
+  Proton Pass JSON/CSV, FIDO CXF 1.0 JSON, 1Password CSV, KeePassXC CSV, Chrome
+  CSV, and Firefox CSV**, with portable **FIDO CXF 1.0 JSON export** across
+  Desktop, Android, and iOS.
+- **Hybrid post-quantum cryptography:** pure-Rust formally verified Cryspen
+  `libcrux-ml-kem` (`X25519MLKEM768` TLS 1.3 + `OSK2` `X25519 + ML-KEM-768`
+  epoch-key envelopes with anti-downgrade) and `libcrux-ml-dsa` (**Ed25519 +
+  FIPS 204 ML-DSA-65** offline release-manifest signatures).
+- **2-of-2 verified updates without silent self-patching ([ADR 0003](docs/adr/0003-verified-update-delivery.md)):**
+  explicit **Check for updates** in Settings (plus an opt-in 24-hour check,
+  default OFF) verifies both the offline hybrid `Ed25519 + ML-DSA-65` manifest
+  signature and GitHub Actions Sigstore SLSA v1/Rekor build provenance before
+  locking the vault and handing off to the OS installer or F-Droid/Obtainium.
+- **Three browser extension modes ([ADR 0002](docs/adr/0002-browser-extension-without-desktop.md)):**
+  1. *Desktop app (recommended default)* — no vault or keys in the browser;
+     explicit approval in the desktop app over a local Unix socket or Windows
+     named pipe.
+  2. *Phone-backed remote fill (no desktop app)* — pairs the extension directly
+     with your Android or iOS phone over `osm-relay --ws-listen` + WASM
+     `X25519MLKEM768` pinned mTLS 1.3; approvals stay on your phone.
+  3. *Opt-in hardened standalone WASM vault (Tier 2)* — strictly local encrypted
+     vault in `chrome.storage.local` with Zero Standing Key popup autofill,
+     optional WebAuthn PRF unlock, and unlocked-only non-voting Raft learner
+     sync over `osm-relay --ws-listen` (with explicit browser-boundary
+     disclosure).
+- **Accessible cross-platform UI:** unified Warm Paper (light) &amp; Warm
+  Obsidian (dark) themes with WCAG 2.1 AA contrast and full English / Korean
+  localization across Desktop, Browser Extension, Android, and iOS.
 
 ## Getting it
 
-A vault is made on a computer; phones join it from there.
+A vault is made on a computer (or locally in the opt-in standalone browser
+extension); phones join a computer's vault from there.
 New here? [Getting started](docs/getting-started.md) goes from nothing to a
 computer, a browser, and a phone sharing one vault.
 
 | Where | How |
 | --- | --- |
-| macOS 14 or later, Apple Silicon | `brew install --cask tksuns12/tap/open-secret-manager` (update with `brew upgrade --cask open-secret-manager`), or the disk image from [Releases](https://github.com/tksuns12/open-secret-manager/releases). It is not notarized, so macOS refuses to open it the first time; choose **Open Anyway** in System Settings › Privacy & Security. [Check the download](docs/release.md#how-to-verify-a-download) first. |
-| Linux, x86_64 | The `.deb` from Releases. Built in a container, not yet tried on a Linux desktop. |
-| Android 9 or later, 64-bit ARM | [F-Droid](https://f-droid.org/packages/org.opensecretmanager.app/) once it is accepted there, or the APK from Releases. Both are the same APK, signed with the project's key ([its certificate](docs/release.md#supported-configurations)): F-Droid builds the app from source itself and publishes the signed APK only if its build is the same, file for file. |
-| iOS 17 or later | No download: build it with Xcode and sign it with an Apple developer team of your own ([how](docs/phone-trial.md#getting-the-app-onto-the-phone)). |
-| Browsers: Chromium-based, Firefox 128 or later | The extension, which needs the desktop app: for Chromium-based browsers from the [Chrome Web Store](https://chromewebstore.google.com/detail/pnjdoenkfffomcidikbkcegcpgipdjog) (needs version 0.1.1 or later of the desktop app); for Firefox from [Firefox's add-ons site](https://addons.mozilla.org/addon/open-secret-manager/), or built and loaded as [its README](apps/browser-extension/README.md#building-and-loading) says. |
-| Windows 10 or later, x86_64 | The `-windows-x64-setup.exe` from Releases: an installer for the signed-in user, which needs no administrator. It is not signed, so Windows SmartScreen warns the first time; choose **More info**, then **Run anyway**. [Check the download](docs/release.md#how-to-verify-a-download) first. Tried by the project's owner on one Windows computer, [as far as docs/release.md says](docs/release.md#supported-configurations). |
+| macOS 14 or later, Apple Silicon | `brew install --cask tksuns12/tap/open-secret-manager` (update with `brew upgrade --cask open-secret-manager`), or the disk image from [Releases](https://github.com/tksuns12/open-secret-manager/releases). It is not notarized, so macOS refuses to open it the first time; choose **Open Anyway** in System Settings › Privacy & Security. [Verify checksums, Sigstore provenance, and 2-of-2 manifest](docs/release.md#how-to-verify-a-download) first. |
+| Windows 10 or later, x86_64 | The `-windows-x64-setup.exe` NSIS user installer from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (WinGet manifests in `packaging/winget/`): needs no administrator and is not signed, so Windows SmartScreen warns the first time; choose **More info**, then **Run anyway**. [Verify the download](docs/release.md#how-to-verify-a-download) first. Tried by the project's owner on one Windows computer, [as far as docs/release.md says](docs/release.md#supported-configurations). |
+| Linux, x86_64 | The `.deb` from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (with Sigstore SLSA v1 bundle and 2-of-2 signed manifest). Built on Ubuntu 22.04, not yet tried on a Linux desktop. |
+| Android 9 or later, 64-bit ARM | The signed APK from [Releases](https://github.com/tksuns12/open-secret-manager/releases) (verified byte-for-byte reproducible against CI's `apk-contents.sha256.sigstore.json`), or [F-Droid](https://f-droid.org/packages/org.opensecretmanager.app/) once `fdroiddata!57672` reopens after `2026-12-30`. Both ship the exact same APK signed with [the project's certificate](docs/release.md#supported-configurations). Passkeys &amp; Credential Manager passwords require Android 14+. |
+| iOS 17 or later | No binary release: build it with Xcode and sign it with an Apple developer team of your own ([how](docs/phone-trial.md#getting-the-app-onto-the-phone)). |
+| Browsers: Chromium-based, Firefox 128 or later | [Chrome Web Store](https://chromewebstore.google.com/detail/pnjdoenkfffomcidikbkcegcpgipdjog) or [Firefox Add-ons](https://addons.mozilla.org/addon/open-secret-manager/), or build from source ([its README](apps/browser-extension/README.md#building-and-loading)). Works with the desktop app (default), paired remotely with your phone, or in opt-in standalone WASM mode. |
 
 The project does not join app stores' or platform vendors' paid programs,
-so nothing it publishes depends on one: no Apple notarization, no App
-Store, no Google Play. The Android app reaches people through F-Droid,
-which builds it from this repository.
+so nothing it publishes depends on one: no Apple notarization, no Windows
+Authenticode certificate, no App Store, no Google Play.
 
 ## How it is built
 
 The repository is deliberately split at the security boundary:
 
-- `crates/vault-core` owns the encrypted local vault, unlock state, revisions,
-  imports (which the desktop app offers for Bitwarden, Chrome, and Firefox
-  exports), backups, recovery, password generation, and TOTP.
+- `crates/vault-core` owns the encrypted local vault (`vault.sqlite3` and
+  zero-SQLite `StandaloneVault`), unlock state, signed revisions, passkeys,
+  structured cards &amp; identities, custom fields, tags, on-device password
+  health, imports (Bitwarden JSON, Proton Pass JSON/CSV, FIDO CXF 1.0 JSON,
+  1Password/KeePassXC/Chrome/Firefox CSV), portable FIDO CXF 1.0 export,
+  backups, recovery, password/passphrase generation, and RFC 6238 TOTP.
 - `crates/vault-sync` owns authenticated ciphertext transport primitives,
-  invitations, locked receipt, and epoch key envelopes. It never receives a
-  plaintext record. Direct TLS sockets and the OpenRaft adapter are explicit
-  integration work, not hidden behind this crate.
-- `crates/vault-peer` owns owner-confirmed pairing and the revision sync
-  protocol as sans-IO steps over bounded frames, carried over TLS 1.3 with
-  both device certificates pinned, couples each vault to the control
-  plane (enrollment, removal with key rotation, reconciliation), and carries
-  the control plane's own messages and sync between any two members over
-  the same pinned TLS. The `osm-peer` binary is a development CLI that runs
-  one device of a vault as a process, and `osm-relay` is the relay the owner
-  may run, which joins two devices' connections without holding a key of
-  either.
-- `crates/vault-membership` is the membership control plane on OpenRaft:
-  signed enrollment and removal requests decided by a Raft majority, with
-  SQLite-backed log and state. It also decides key epochs: a removal
-  carries the next epoch key sealed to every remaining device, active only
-  once the removal completes. Tests run it in-process, over TLS between
-  listeners in one process, between separate device processes, and in the
-  desktop shell.
-- `crates/origin` is the one rule for which page a login may be filled
-  into: HTTPS, the exact host, and the exact port.
-- `crates/browser-link` defines what the browser extension, the native
-  messaging host, and the desktop session say to each other. It cannot open
-  a vault.
-- `crates/vault-browser` is the desktop session's end of a browser fill: a
-  request waits there until the owner picks a login for the page's exact
-  origin or turns it down. The `osm-fill` binary is a development stand-in
-  for the app.
-- `apps/desktop` is a Tauri 2/React shell. Its native commands are the only
-  route from the interface to the Rust core. While it is open it also
-  listens for the native messaging host, shows each request from a browser
-  for the owner to decide, and connects a browser by writing the host's
-  manifest into that browser's folder. Its `session` crate is what it needs
-  from macOS directly: notice of sleep, a screen lock, or a user switch, on
-  which the app locks, and a clipboard entry that stays on this Mac and out
-  of clipboard history.
-- `apps/native-host` is the process a browser starts for the extension. It
-  holds no vault and no key: it checks each request and passes it to the
-  desktop session over a socket only the owner's account can reach.
-- `apps/browser-extension` is one WebExtension source tree that builds for
-  Chromium and for Firefox. On a press of its toolbar button it asks the
-  app for a login for the page's origin and fills the one the owner chooses
-  there. It has no access to pages otherwise and stores nothing. Its tests
-  run it in headless Chromium and in headless Firefox.
-- `crates/mobile` is the interface the phone apps use, through Kotlin and
-  Swift bindings that UniFFI generates: one device of a vault, which joins
-  from another device without a vote, unlocks, shows and copies what the
-  vault holds, writes logins, cards and notes, fills logins and saves those
-  another app's form sent, and syncs while the app is open.
-- `apps/mobile` holds the Android and iOS apps, which join a vault from a
-  computer, unlock with their password or a fingerprint or face, show and
-  copy what the vault holds, create and edit logins, cards and notes, fill logins
-  into other apps and into pages once the owner unlocks and chooses one,
-  save a login another app or a page sent once the owner unlocks and
-  chooses where, change their own password, and sync while open.
-  `scripts/test-mobile.sh` runs their tests on an emulator and in
-  simulators; see `apps/mobile/README.md`.
+  one-use invitation tokens, locked receipt, and epoch key envelopes (`OSK1`
+  classical HPKE and `OSK2` hybrid `X25519 + ML-KEM-768` HPKE PSK mode). It
+  never receives a plaintext record.
+- `crates/vault-peer` owns Pairing Wire v3 (binding each device's ML-KEM-768
+  key and six-digit SAS), Sync v2, and the members' channel over pinned TLS 1.3
+  with `X25519MLKEM768` hybrid post-quantum key exchange, couples each vault to
+  the control plane, and includes `osm-peer` (development CLI) and `osm-relay`
+  (owner-run TCP + optional `--ws-listen` WebSocket relay for remote browser
+  modes, holding no vault or device key).
+- `crates/vault-membership` is the membership control plane on OpenRaft 0.9:
+  signed enrollment, `RegisterPqKey`, membership-preserving `RotateKey`, and
+  removal requests decided by a Raft majority with SQLite-backed log/state and
+  mandatory `OSK2` anti-downgrade enforcement.
+- `crates/peer-tls`, `crates/wasm-bridge`, and `crates/wasm-vault` implement
+  pure-Rust `#![forbid(unsafe_code)]` sans-IO `X25519MLKEM768` pinned mTLS 1.3
+  for browsers, the Track 1 phone-backed remote fill WASM transport (4 MiB
+  fixed linear memory), and the Track 2 opt-in standalone WASM vault +
+  non-voting Raft learner (80 MiB fixed linear memory, zero SQLite).
+- `crates/update-verify` is the pure-Rust `#![forbid(unsafe_code)]` sans-IO
+  2-of-2 update verifier pinning the Sigstore Public Good root (Fulcio + Rekor
+  v1/v2) and the project's offline hybrid `Ed25519 + FIPS 204 ML-DSA-65`
+  release keys, plus the offline `osm-release-sign` signing CLI.
+- `crates/origin` enforces the one rule for login autofill: HTTPS, exact host,
+  and exact port (passkeys follow the public-suffix rule in `vault-core`).
+- `crates/browser-link`, `apps/native-host`, and `crates/vault-browser` carry
+  browser fill, sign-up/change-password (`signup_request` v2), non-intrusive
+  login capture (`save_request` v3), card, identity, and passkey requests over
+  a user-owned Unix socket or authenticated Windows named pipe
+  ([ADR 0001](docs/adr/0001-windows-browser-link.md))—and remotely from a
+  phone (`serve_remote`).
+- `apps/desktop` is a Tauri 2 / React desktop app (macOS, Windows, Linux). Its
+  native commands own the vault, devices/sync, imports/exports, backups, opt-in
+  biometric unlock (Touch ID / Windows Hello), browser approval prompts, and
+  2-of-2 verified update checks with lock-before-handoff. Its `session` crate
+  isolates OS-specific sleep/screen-lock locking, concealed clipboard handling,
+  and biometric prompts across macOS, Linux (logind/Wayland), and Windows.
+- `apps/browser-extension` is a single TypeScript + WebAssembly WebExtension
+  source tree for Chromium and Firefox supporting Desktop mode (default),
+  Phone-backed remote mode, and opt-in Tier 2 standalone WASM mode, tested in
+  headless Chromium and Firefox.
+- `crates/mobile` and `apps/mobile` provide the UniFFI Rust interface and
+  native Android (Kotlin/Compose) and iOS (SwiftUI) apps: non-voting vault
+  membership, hardware-keystore fast biometric unlock, AutoFill &amp;
+  Credential Manager / Passkeys, standalone generator, FIDO CXF import/export,
+  Remote browser approval, and (on Android) opt-in 2-of-2 verified update
+  checks. `scripts/test-mobile.sh` runs their tests on an Android emulator and
+  in iOS simulators; see [apps/mobile/README.md](apps/mobile/README.md).
 
 The prototype is intentionally offline-first. Local vault use does not depend
 on a peer or a network. Devices pair by invitation and a six-digit code the
@@ -224,13 +259,16 @@ review gates that remain for a public stable release.
 
 ## Security boundary
 
-The delivered core protects vault records at rest and authenticates the bounded
-sync envelopes it handles. It does not yet claim a complete network path, and
-it does not protect a device while its vault is unlocked, a compromised owner
-device, a malicious enrolled consensus participant, or secrets that were
-already displayed or copied. Raft-style membership control handles crashes and
-partitions; it is not Byzantine fault tolerance. A public stable release must
-complete an independent security review.
+Open Secret Manager protects vault records at rest (Argon2id +
+XChaCha20-Poly1305) and in transit (pinned TLS 1.3 with `X25519MLKEM768` +
+`OSK2` hybrid post-quantum epoch-key envelopes). It does **not** protect a
+device while its vault is unlocked, a compromised owner device or browser
+process, a malicious enrolled consensus participant, or secrets that were
+already displayed or copied. Raft-style membership control tolerates crashes
+and partitions; it is not Byzantine fault tolerance. Opt-in Tier 2 standalone
+browser storage trades native OS isolation for browser-extension storage
+boundaries ([ADR 0002](docs/adr/0002-browser-extension-without-desktop.md)).
+A public stable release requires an independent third-party security review.
 
 ## Contributing
 

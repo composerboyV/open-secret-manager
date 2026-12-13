@@ -1,19 +1,18 @@
-<p>Open Secret Manager is a password manager in which every device keeps its own encrypted vault and the devices sync with each other directly. There is no account, no server to sync through, and no telemetry.</p>
+<p>Open Secret Manager is an owner-controlled, peer-to-peer password manager in which every device keeps its own encrypted vault and devices sync directly end to end. There is no account, no hosted sync server, and no telemetry.</p>
 
-<p><b>It needs a computer.</b> A vault is made on a computer with the desktop app (macOS; the Linux package is not yet tried on a Linux desktop), from the project's page. The phone joins it from there: scan the QR code the computer shows, compare a six-digit code on both screens, and give the phone a password of its own.</p>
+<p><b>It pairs with a computer.</b> A vault is created on a computer with the desktop app (macOS, Windows, and a Linux .deb package not yet tried on a Linux desktop) from the project's GitHub Releases page. The phone joins from there: scan the QR code the computer shows, compare a six-digit code on both screens, and set a password for the phone.</p>
 
-<p>On the phone:</p>
+<p>On Android:</p>
 <ul>
-<li>Unlock with the phone's password, or with a fingerprint or the face if you turn that on. The vault locks when you leave the app, at once or after a time you choose.</li>
-<li>See and copy what the vault holds, and create and edit logins, notes, and cards.</li>
-<li>Fill logins, one-time codes, and cards into other apps and into pages in browsers, through Android's autofill, only after you unlock and choose. A page is offered only the logins saved for its exact address (HTTPS, the same host and port); an app only the logins you chose for it.</li>
-<li>Save a login that an app or a page sent, where you choose.</li>
-<li>Passkeys, on Android 14 and later.</li>
-<li>Sync with your other devices while the app is open, and now and then while it is closed, unless you turn that off (without unlocking: what arrives waits, encrypted, for the next unlock). On the local network, over your own VPN, or through a relay you run yourself, always end to end, with each device's certificate pinned.</li>
+<li>Unlock with the phone's password, or instantaneously with a fingerprint or face (hardware Keystore-protected vault wrapping key). Locks automatically when you leave the app or after a timeout you choose.</li>
+<li>Store, search, tag, and edit logins, passkeys, one-time codes (TOTP + QR scanner), payment cards, structured identities, secure notes, and custom fields, with a built-in password &amp; passphrase generator.</li>
+<li>Fill logins, generated sign-up passwords, one-time codes, cards, and non-secret identity fields through Android Autofill only after you unlock and choose. A page is offered only logins saved for its exact HTTPS origin; an app only the logins you chose for it.</li>
+<li>Passkeys and Credential Manager passwords on Android 14 and later, with zero data leaked while locked.</li>
+<li>Pair the Open Secret Manager browser extension directly with your phone (via an owner-run relay) to approve desktop browser autofill without installing the desktop app.</li>
+<li>Import and export portable FIDO CXF 1.0 JSON vaults, choose Warm Paper (light), Warm Obsidian (dark), or System themes, and optionally check for 2-of-2 cryptographically verified updates (hybrid Ed25519 + ML-DSA-65 + Sigstore provenance; off by default, never installs silently).</li>
+<li>Sync end to end with your devices over pinned TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768) and hybrid epoch-key envelopes (OSK2), on your local network, VPN, or self-hosted relay—including optional background sync while closed without unlocking.</li>
 </ul>
 
-<p>Permissions: the camera, only to scan an invitation's QR code (you can paste the invitation instead); the network, to reach your own devices; fingerprint or face, only if you turn it on. An accessibility service, off until you turn it on in Android's settings, fills the other field of a login on a page that told autofill of one field only.</p>
+<p>Permissions: camera only to scan invitation or 2FA QR codes (you can paste codes instead); network to reach your own devices (and GitHub Releases only if you press Check for updates or opt into periodic checks); biometrics only if enabled. An optional accessibility service, off by default, fills the second field of a login when a page reports only one field to autofill.</p>
 
-<p><b>Status.</b> This is a young project, and nobody outside it has reviewed its design or code yet: keep a copy of your passwords elsewhere too. The threat model, the storage and sync formats, and the evidence for each part are in the repository.</p>
-
-<p>The app is in English.</p>
+<p><b>Status.</b> This is a young project and has not yet undergone an independent third-party security review: keep an offline backup of your recovery key and vault. Available in English and Korean.</p>
