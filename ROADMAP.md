@@ -13,7 +13,9 @@ surface. The project explicitly does **not** intend to:
 
 - Run a hosted cloud sync service, user accounts, telemetry, or analytics.
 - Introduce an in-app silent automatic updater (updates remain explicit via
-  Homebrew, WinGet, F-Droid, or user-initiated release verification).
+  Homebrew, WinGet, F-Droid, or the opt-in 2-of-2 verified update check in
+  [`docs/adr/0003-verified-update-delivery.md`](docs/adr/0003-verified-update-delivery.md)
+  where the user initiates any download and install).
 - Depend on paid platform vendor programs or closed app stores (no paid Apple
   App Store, Google Play, or paid OS notarization lock-in).
 - Expose stored secrets (passwords, TOTP seeds, card numbers/CVVs, identity
@@ -28,33 +30,45 @@ surface. The project explicitly does **not** intend to:
    the cryptographic design, hybrid post-quantum key exchange (`X25519MLKEM768`
    transport and `OSK2` epoch-key envelopes via Cryspen `libcrux-ml-kem`),
    vault/backup/wire formats, membership control plane, browser
-   native-messaging link, and mobile autofill/passkey boundaries
+   native-messaging link, WASM post-quantum mTLS remote/standalone extension
+   modes ([`docs/adr/0002-browser-extension-without-desktop.md`](docs/adr/0002-browser-extension-without-desktop.md)),
+   2-of-2 hybrid `Ed25519 + ML-DSA-65` + Sigstore update verification
+   ([`docs/adr/0003-verified-update-delivery.md`](docs/adr/0003-verified-update-delivery.md)),
+   and mobile autofill/passkey boundaries
    ([`docs/review-packet.md`](docs/review-packet.md); actively seeking
    independent reviewers and audit support after initial grant inquiries).
-2. **Post-quantum vault migration UX & verification:** Add in-app post-quantum
-   status visibility and membership-preserving epoch-key rotation (`RotateKey`)
-   controls for vaults upgraded from `0.2.1`, verify `0.3.0` reproducible
-   Android builds (`scripts/reproduce-android.sh`), external RFC 10024
-   `X25519MLKEM768` TLS interop, and mobile Pairing Wire v3 E2E suites.
-3. **OpenSSF Best Practices Silver & supply-chain hardening:** Maintain
-   OpenSSF Best Practices Silver (`#17545`, currently 98% Silver / 100%
-   Passing), GitHub Immutable Releases, and Sigstore SLSA v1 build provenance
-   across desktop releases, keep dependencies current (`cargo audit --deny
-   warnings`, Dependabot), and track upstream fixes for transitive advisories
-   (`curve25519-dalek` via `ed25519-dalek`, Gradle verification metadata).
-4. **Physical-device verification of remaining platform edges:** Verify live
-   interactive Windows Hello and session sleep/lock on a physical Windows
-   desktop, live Touch ID on a packaged macOS `.app`, physical Linux desktop
-   session locking/clipboard hints (Wayland + X11), live Safari/app WebAuthn
-   passkeys on a physical iPhone, and physical-device `0.2.1 -> 0.3.0` upgrade
-   and FIDO CXF 1.0 import/export flows on Android and iOS.
+2. **Self-hosted `osm-relay` deployment kit & WAN verification:** Ship
+   turnkey container and reverse-proxy deployment templates (Docker,
+   Compose + Caddy automatic WSS, and Fly.io) for `osm-relay` with WebSocket
+   relaying (`--features relay-ws`) so users can stand up a personal relay for
+   phones and remote browsers in minutes, and run real-network WAN testing for
+   version 2 relay invitations scanned by physical phone cameras.
+3. **OpenSSF Best Practices Silver (100%) & supply-chain hardening:** Close
+   the final Silver criterion (`access_continuity` in `#17545`, currently 98%
+   Silver / 100% Passing; PR DCO enforcement, 2-of-2 hybrid PQ + Sigstore SLSA
+   v1 release signing, byte-for-byte reproducible Android CI attestation, and
+   12-target `libFuzzer` are already live), adopt cryptographically signed git
+   release tags (`version_tags_signed`), keep dependencies current (`cargo
+   audit --deny warnings`, Dependabot), and track upstream fixes for transitive
+   advisories (`curve25519-dalek` via `ed25519-dalek`, Gradle verification
+   metadata).
+4. **Physical-device verification & iOS parity:** Verify live interactive
+   Windows Hello and session sleep/lock on a physical Windows desktop, live
+   Touch ID on a packaged macOS `.app`, physical Linux desktop session
+   locking/clipboard hints (Wayland + X11), external RFC 10024
+   `X25519MLKEM768` TLS interop, and live Safari/app WebAuthn passkeys on a
+   physical iPhone alongside bringing iOS to full parity with Android `0.5.1`
+   (including opt-in 2-of-2 verified update checks and mobile Pairing Wire v3
+   E2E).
 5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
    initial publication (`#493509`, validation passed, awaiting moderator merge)
-   and follow immediately with the `0.3.0` update manifests; reopen F-Droid
-   inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed, paused for
-   F-Droid's 3-month active development rule) after `2026-12-30` with `0.3.0+`;
-   and publish browser extension `0.1.5` (en/ko i18n + WCAG 2.1 AA) alongside
-   Homebrew Cask `0.3.0`.
+   and submit the `0.4.1` update manifests
+   (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.4.1/`); reopen
+   F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
+   paused for F-Droid's 3-month active development rule) after `2026-12-30`
+   with `0.5.1+`; and expand Linux packaging (`.AppImage` / Flatpak alongside
+   the `.deb`). Homebrew Cask (`0.4.1`) and Browser Extension (`0.3.0` on
+   Chrome Web Store and Firefox Add-ons) are already live.
 
 ## Medium to long term (6–12+ months)
 
@@ -73,6 +87,7 @@ surface. The project explicitly does **not** intend to:
    (`bus_factor >= 2`, `two_person_review >= 50%`), add per-file SPDX
    license/copyright headers where appropriate, and raise automated statement
    and branch coverage toward OpenSSF Gold targets.
-4. **Multi-device usability & self-hosted relay operations:** Improve hosted
-   `osm-relay` deployment documentation/containers and real-network WAN testing
-   for version 2 relay invitations scanned by physical phone cameras.
+4. **Additional vault capabilities within the strict security boundary:**
+   Evaluate multi-vault workspaces and bounded encrypted file attachments while
+   preserving the zero-plaintext UI, write-only secret, and Raft membership
+   invariants in [`docs/threat-model.md`](docs/threat-model.md).

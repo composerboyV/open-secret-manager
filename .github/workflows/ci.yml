@@ -13,6 +13,30 @@ permissions:
   contents: read
 
 jobs:
+  dco:
+    name: Developer Certificate of Origin (DCO)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Signed-off-by trailers on PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for sha in $(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}"); do
+            if ! git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha" | grep -Eq '.+<.+@.+>'; then
+              echo "::error::Commit $sha is missing a Signed-off-by trailer (run 'git commit -s'; see CONTRIBUTING.md)."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   linux:
     name: Linux (format, clippy, Rust, extension, policy)
     runs-on: ubuntu-22.04

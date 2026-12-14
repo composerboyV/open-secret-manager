@@ -9,7 +9,10 @@ Two things differ from the password managers you may know, and the rest of
 this page follows from them:
 
 - **A vault is made on a computer**, and a phone joins it from there. A phone
-  cannot make a vault of its own.
+  cannot make a vault of its own. (If you explicitly opt into the browser
+  extension's standalone vault mode without the desktop app, the extension can
+  also hold its own local encrypted vault, though phones still pair from a
+  computer.)
 - **Devices sync only when one can reach the other**: on the same Wi-Fi
   network, over a VPN you run, or through a relay you run
   ([how devices reach each other, and how to run a relay](reaching-devices.md)). A phone that is away from home
@@ -24,11 +27,21 @@ See the [status in the README](../README.md).
 ## 1. Install the desktop app
 
 Take the app for your computer from
-[Releases](https://github.com/tksuns12/open-secret-manager/releases); the
-[README](../README.md#getting-it) lists what is supported (macOS 14 or later
-on Apple Silicon, and a Linux `.deb` that has not yet been tried on a Linux
-desktop; Windows 10 or later has an installer, which is not signed, so
-Windows SmartScreen warns the first time you run it).
+[Releases](https://github.com/tksuns12/open-secret-manager/releases) — or on
+Apple Silicon macOS via Homebrew:
+
+```sh
+brew install --cask tksuns12/tap/open-secret-manager
+```
+
+The [README](../README.md#getting-it) lists what is supported (macOS 14 or
+later on Apple Silicon, and a Linux `.deb` that has not yet been tried on a
+Linux desktop; Windows 10 or later has an installer, which is not signed, so
+Windows SmartScreen warns the first time you run it). Every release includes
+both an offline hybrid post-quantum maintainer signature (`Ed25519 + ML-DSA-65`)
+and a GitHub Sigstore SLSA v1 attestation — see
+[how to verify a download](release.md#how-to-verify-a-download), or use the
+opt-in **Check for updates** control inside **Settings › Updates**.
 
 The app is not notarized by Apple, as the project joins no vendor's paid
 program. On a Mac, the first time you open it
@@ -75,9 +88,25 @@ import is done.
 
 ## 4. Connect your browser
 
-The extension fills a login into the page you are on, when you press it,
-through the desktop app, which has to be running. It does not save new
-logins: add those in the app, or on a phone.
+The extension works in three modes, with **Desktop-linked** as the default and
+strongest setup:
+
+- **Desktop-linked (recommended):** fills logins, cards, identities, TOTP
+  codes, and passkeys on demand through the running desktop app over local
+  native messaging. When you sign in or create an account on a site, it also
+  offers a non-intrusive save prompt and inline password generator options —
+  nothing is written to the vault until you confirm.
+- **Remote phone or desktop fill:** on a computer where you cannot install the
+  desktop app, pair the extension with your phone or home computer through your
+  own `osm-relay` over post-quantum mTLS WebSocket (`wss://`). The browser
+  never stores a vault copy; every fill request goes end-to-end encrypted to
+  your device.
+- **Standalone vault (opt-in):** if you specifically want a browser-only vault
+  without the desktop app, you can enable the local WASM vault in the
+  extension's Options page (Zero Standing Key unlock with optional WebAuthn
+  PRF, and optional read-only sync through your relay).
+
+To connect the default desktop-linked mode:
 
 1. Install it: for Chromium-based browsers from the
    [Chrome Web Store](https://chromewebstore.google.com/detail/pnjdoenkfffomcidikbkcegcpgipdjog),
@@ -85,8 +114,8 @@ logins: add those in the app, or on a phone.
    [Firefox's add-ons site](https://addons.mozilla.org/addon/open-secret-manager/).
 2. In the desktop app, open **Browser** and connect that browser.
 
-The extension's own page, with what it does and does not do, is
-[its README](../apps/browser-extension/README.md).
+The extension's own page, with what each mode does and does not protect against,
+is [its README](../apps/browser-extension/README.md).
 
 ## 5. Add your phone
 
@@ -116,10 +145,14 @@ panel lists the phone. From then on, a change on one reaches the other while
 the phone's app is open, or at once with **Sync now**. On Android the phone
 also syncs now and then while the app is closed.
 
-The phone can show, copy, create and edit logins, cards and notes, and fill
-logins into other apps and pages (on Android, turn that on under **Settings**
-in the app, *Fill logins in other apps*). Identities are shown on the phone,
-and edited on a computer.
+The phone can view, copy, create, and edit **logins, cards, notes, and
+identities** (including custom fields and tags), generate strong passwords or
+passphrases, import/export FIDO CXF 1.0 JSON, fill logins and passkeys into
+other apps and browsers (on Android, turn that on under **Settings** in the
+app, *Fill logins in other apps*), serve remote browser fill requests over your
+relay, and check for verified updates under **Settings › Updates**. On Android,
+fingerprint or face unlock unlocks the vault through Android Keystore without
+re-running full password hashing.
 
 ## 6. Make it safe to lose a device
 

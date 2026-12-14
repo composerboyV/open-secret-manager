@@ -66,9 +66,10 @@ repository, enforced automatically in CI where tooling exists:
 4. Sign off commits with the **Developer Certificate of Origin (DCO)** using
    `git commit -s` (`Signed-off-by: Name <email>`), asserting that you have the
    legal right to submit the contribution under `GPL-3.0-only` as defined at
-   [developercertificate.org](https://developercertificate.org/).
+   [developercertificate.org](https://developercertificate.org/) (enforced
+   automatically on pull requests by CI).
 5. Pull requests targeting `main` must pass all required GitHub Actions checks
-   (Linux CI, macOS CI, Windows CI, and CodeQL across Actions,
+   (DCO, Linux CI, macOS CI, Windows CI, and CodeQL across Actions,
    JavaScript/TypeScript, and Rust).
 6. **Code review checklist:** every change is reviewed for adherence to
    [`docs/threat-model.md`](docs/threat-model.md) invariants, bounded input
