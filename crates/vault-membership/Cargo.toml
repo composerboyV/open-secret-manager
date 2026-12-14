@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 openraft = { version = "0.9.25", default-features = false, features = ["serde", "storage-v2"] }
 osm-vault-sync = { path = "../vault-sync" }
 rusqlite = { version = "0.41.1", default-features = false }

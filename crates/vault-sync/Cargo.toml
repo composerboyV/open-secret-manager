@@ -13,7 +13,7 @@ default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 getrandom = "0.3.4"
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
 libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }

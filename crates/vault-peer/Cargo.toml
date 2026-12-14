@@ -48,7 +48,7 @@ relay-ws = ["dep:tokio-tungstenite", "dep:futures-util"]
 
 [dev-dependencies]
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 openraft = { version = "0.9.25", default-features = false, features = ["serde", "storage-v2"] }
 osm-browser-link = { path = "../browser-link" }
 osm-vault-browser = { path = "../vault-browser" }
