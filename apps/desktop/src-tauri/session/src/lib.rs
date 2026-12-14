@@ -79,6 +79,22 @@ pub fn watch(on_away: impl Fn(Away) + Send + Sync + 'static) -> bool {
     }
 }
 
+/// Whether the calling thread is the OS main thread.
+///
+/// On macOS, AppKit's `NSPasteboard` must only be accessed on the main thread;
+/// callers use this to decide whether to invoke clipboard helpers directly or
+/// dispatch onto the main thread. Returns `false` on non-macOS platforms.
+pub fn is_main_thread() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::is_main_thread()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Whether `path` sits on a read-only mounted filesystem (e.g. a mounted macOS
 /// `.dmg` disk image). Returns `false` when the path does not exist or on
 /// non-macOS systems.

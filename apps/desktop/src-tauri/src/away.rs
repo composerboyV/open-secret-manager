@@ -15,7 +15,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         // Clear clipboard and attempt an immediate non-blocking lock on the
         // notification callback thread so keys are wiped before the OS finishes
         // suspending the process, without ever deadlocking against commands.
-        osm_desktop_session::clear_last_secret();
+        crate::clear_last_secret_on_main_thread(&app);
         let locked_now = lock_try_now(&app.state::<AppState>());
         let app = app.clone();
         tauri::async_runtime::spawn(async move { went_away_after(&app, away, locked_now).await });
@@ -52,8 +52,7 @@ pub(crate) async fn went_away<R: Runtime>(app: &AppHandle<R>, away: Away) {
 }
 
 async fn went_away_after<R: Runtime>(app: &AppHandle<R>, away: Away, already_locked: bool) {
-    osm_desktop_session::clear_last_secret();
-    let locked_more = crate::lock_everything(&app.state::<AppState>()).await;
+    let locked_more = crate::lock_everything_with_app(app).await;
     if already_locked || locked_more {
         let _ = app.emit("vault-locked", away.as_str());
     }

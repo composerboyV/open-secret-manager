@@ -103,6 +103,14 @@ fn is_screen_locked() -> bool {
     })
 }
 
+/// Whether the calling thread is the macOS main thread.
+///
+/// Uses `objc2::MainThreadMarker::new()` (backed by Darwin's `pthread_main_np`,
+/// the same underlying check as `+[NSThread isMainThread]`).
+pub(crate) fn is_main_thread() -> bool {
+    objc2::MainThreadMarker::new().is_some()
+}
+
 /// Returns `true` when `path` exists on a read-only mounted filesystem
 /// (`MNT_RDONLY`, such as a mounted `.dmg` image).
 pub(crate) fn is_read_only_mount(path: &std::path::Path) -> bool {
@@ -578,6 +586,12 @@ mod tests {
             map_la_error(LAError::AuthenticationFailed.0),
             BiometricOutcome::Failed
         );
+    }
+
+    #[test]
+    fn is_main_thread_is_false_on_spawned_background_thread() {
+        let on_main = std::thread::spawn(crate::is_main_thread).join().unwrap();
+        assert!(!on_main);
     }
 
     #[test]

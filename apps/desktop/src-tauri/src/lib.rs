@@ -292,11 +292,85 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+#[cfg(target_os = "macos")]
+static MAIN_THREAD_APP: std::sync::Mutex<Option<tauri::AppHandle<tauri::Wry>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn register_main_thread_app(app: &tauri::AppHandle<tauri::Wry>) {
+    *MAIN_THREAD_APP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(app.clone());
+}
+
+#[cfg(target_os = "macos")]
+fn clear_main_thread_app() {
+    *MAIN_THREAD_APP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Clears the last secret copied by this process, routing onto the macOS main
+/// thread via `app.run_on_main_thread` when called off-thread. When already on
+/// the macOS main thread (such as inside Cocoa's away notification callback or
+/// `RunEvent::Exit`), clears immediately without queueing.
+pub(crate) fn clear_last_secret_on_main_thread<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    {
+        if osm_desktop_session::is_main_thread() {
+            invoke_clear_last_secret(app);
+        } else {
+            let app_for_closure = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                invoke_clear_last_secret(&app_for_closure);
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        invoke_clear_last_secret(app);
+    }
+}
+
+#[cfg(test)]
+fn clear_last_secret_via_registered_app() {}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn clear_last_secret_via_registered_app() {
+    if osm_desktop_session::is_main_thread() {
+        osm_desktop_session::clear_last_secret();
+        return;
+    }
+    let app = MAIN_THREAD_APP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if let Some(app) = app {
+        let _ = app.run_on_main_thread(osm_desktop_session::clear_last_secret);
+    }
+}
+
+#[cfg(all(not(test), not(target_os = "macos")))]
+fn clear_last_secret_via_registered_app() {
+    osm_desktop_session::clear_last_secret();
+}
+
 /// Locks the vault and closes an opened archived copy, which is unlocked
 /// too. Clears any secret last copied to the clipboard and aborts/revokes any
 /// pending pairing. Says whether either was open.
 async fn lock_everything(state: &AppState) -> bool {
-    osm_desktop_session::clear_last_secret();
+    clear_last_secret_via_registered_app();
+    lock_everything_state(state).await
+}
+
+/// Same as [`lock_everything`], using `app` directly to route clipboard
+/// clearing onto the macOS main thread when called off-thread.
+pub(crate) async fn lock_everything_with_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    clear_last_secret_on_main_thread(app);
+    lock_everything_state(&app.state::<AppState>()).await
+}
+
+async fn lock_everything_state(state: &AppState) -> bool {
     if let Ok(mut budget) = state.health_budget.lock() {
         budget.clear_cache();
     }
@@ -447,10 +521,12 @@ fn generate_password(choice: settings::GeneratorChoice) -> Result<String, Comman
 /// Copies a password the generator made, for 30 seconds, as an item's are.
 /// Requires the vault to be unlocked.
 #[tauri::command]
-async fn copy_generated(
+async fn copy_generated<R: tauri::Runtime>(
     value: String,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let value = Zeroizing::new(value);
     if !state
         .vault
         .lock()
@@ -463,17 +539,19 @@ async fn copy_generated(
             message: "vault is locked".into(),
         });
     }
-    copy_for_a_while(&Zeroizing::new(value))
+    copy_for_a_while(&app, value).await
 }
 
 /// Copies a one-time pairing invitation code via the OS secret-clipboard path
 /// (excluded from clipboard history/cloud sync, auto-cleared in 30 seconds,
 /// and cleared immediately on lock). Requires the vault to be unlocked.
 #[tauri::command]
-async fn copy_invitation(
+async fn copy_invitation<R: tauri::Runtime>(
     code: String,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let code = Zeroizing::new(code);
     if !state
         .vault
         .lock()
@@ -486,29 +564,35 @@ async fn copy_invitation(
             message: "vault is locked".into(),
         });
     }
-    copy_for_a_while(&Zeroizing::new(code))
+    copy_for_a_while(&app, code).await
 }
 
 #[tauri::command]
-async fn copy_totp(id: String, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    let vault = state.vault.lock().await;
-    let vault = vault.as_ref().ok_or_else(|| CommandError {
-        code: "locked",
-        message: "vault is locked".into(),
-    })?;
-    let unix_time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| CommandError {
-            code: "clock",
-            message: "system clock is before the Unix epoch".into(),
-        })?
-        .as_secs();
-    let code = Zeroizing::new(
-        vault
-            .item_totp_code(&id, unix_time)
-            .map_err(CommandError::from)?,
-    );
-    copy_for_a_while(&code)
+async fn copy_totp<R: tauri::Runtime>(
+    id: String,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle<R>,
+) -> Result<(), CommandError> {
+    let code = {
+        let vault = state.vault.lock().await;
+        let vault = vault.as_ref().ok_or_else(|| CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        })?;
+        let unix_time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| CommandError {
+                code: "clock",
+                message: "system clock is before the Unix epoch".into(),
+            })?
+            .as_secs();
+        Zeroizing::new(
+            vault
+                .item_totp_code(&id, unix_time)
+                .map_err(CommandError::from)?,
+        )
+    };
+    copy_for_a_while(&app, code).await
 }
 
 /// Returns the current short-lived TOTP code and countdown for an unlocked item.
@@ -537,69 +621,401 @@ async fn current_totp(
 
 /// Copies an item's password, for 30 seconds.
 #[tauri::command]
-async fn copy_password(id: String, state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    let vault = state.vault.lock().await;
-    let vault = vault.as_ref().ok_or_else(|| CommandError {
-        code: "locked",
-        message: "vault is locked".into(),
-    })?;
-    let item = vault.get(&id)?.item;
-    if item.password.is_empty() {
-        return Err(CommandError {
-            code: "no_password",
-            message: "the item has no password".into(),
-        });
-    }
-    copy_for_a_while(&item.password)
+async fn copy_password<R: tauri::Runtime>(
+    id: String,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle<R>,
+) -> Result<(), CommandError> {
+    let password = {
+        let vault = state.vault.lock().await;
+        let vault = vault.as_ref().ok_or_else(|| CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        })?;
+        let mut item = vault.get(&id)?.item;
+        if item.password.is_empty() {
+            return Err(CommandError {
+                code: "no_password",
+                message: "the item has no password".into(),
+            });
+        }
+        Zeroizing::new(std::mem::take(&mut item.password))
+    };
+    copy_for_a_while(&app, password).await
 }
 
 /// Copies the value of one of an item's other fields, for 30 seconds.
 #[tauri::command]
-async fn copy_field(
+async fn copy_field<R: tauri::Runtime>(
     id: String,
     name: String,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let vault = state.vault.lock().await;
-    let vault = vault.as_ref().ok_or_else(|| CommandError {
-        code: "locked",
-        message: "vault is locked".into(),
-    })?;
-    let item = vault.get(&id)?.item;
-    let value = item.custom_fields.get(&name).ok_or_else(|| CommandError {
-        code: "not_found",
-        message: "the item has no such field".into(),
-    })?;
-    copy_for_a_while(value)
+    let value = {
+        let vault = state.vault.lock().await;
+        let vault = vault.as_ref().ok_or_else(|| CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        })?;
+        let mut item = vault.get(&id)?.item;
+        let value = item
+            .custom_fields
+            .remove(&name)
+            .ok_or_else(|| CommandError {
+                code: "not_found",
+                message: "the item has no such field".into(),
+            })?;
+        Zeroizing::new(value)
+    };
+    copy_for_a_while(&app, value).await
+}
+
+/// How long a copied secret stays on the clipboard before automatic clearing.
+#[cfg(any(
+    not(test),
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows"))
+))]
+const CLIPBOARD_CLEAR_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(all(
+    not(test),
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+type CopiedSecret = osm_desktop_session::Copied;
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+type CopiedSecret = isize;
+
+#[cfg(test)]
+struct TestClipboard {
+    state: std::sync::Mutex<TestClipboardState>,
+}
+
+#[cfg(test)]
+type CopyHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+struct TestClipboardState {
+    copied: Vec<String>,
+    cleared_tokens: Vec<isize>,
+    clear_last_calls: usize,
+    next_token: isize,
+    unavailable: bool,
+    clear_delay: Option<std::time::Duration>,
+    on_copy: Option<CopyHook>,
+}
+
+#[cfg(test)]
+impl Default for TestClipboard {
+    fn default() -> Self {
+        Self {
+            state: std::sync::Mutex::new(TestClipboardState {
+                copied: Vec::new(),
+                cleared_tokens: Vec::new(),
+                clear_last_calls: 0,
+                next_token: 1,
+                unavailable: false,
+                clear_delay: None,
+                on_copy: None,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+impl TestClipboard {
+    fn set_on_copy(&self, on_copy: impl Fn(&str) + Send + Sync + 'static) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .on_copy = Some(Arc::new(on_copy));
+    }
+
+    fn with_clear_delay(delay: std::time::Duration) -> Self {
+        let clipboard = Self::default();
+        clipboard
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_delay = Some(delay);
+        clipboard
+    }
+
+    fn unavailable() -> Self {
+        let clipboard = Self::default();
+        clipboard
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unavailable = true;
+        clipboard
+    }
+
+    fn copy(&self, secret: &str) -> Option<isize> {
+        let hook = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .on_copy
+            .clone();
+        if let Some(hook) = hook {
+            hook(secret);
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.unavailable {
+            return None;
+        }
+        state.copied.push(secret.to_owned());
+        let token = state.next_token;
+        state.next_token += 1;
+        Some(token)
+    }
+
+    fn clear_if_unchanged(&self, token: isize) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .cleared_tokens
+            .push(token);
+    }
+
+    fn clear_last(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_last_calls += 1;
+    }
+
+    fn clear_delay(&self) -> Option<std::time::Duration> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_delay
+    }
+
+    fn copied(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .copied
+            .clone()
+    }
+
+    fn cleared_tokens(&self) -> Vec<isize> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .cleared_tokens
+            .clone()
+    }
+
+    fn clear_last_calls(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_last_calls
+    }
+}
+
+#[cfg(all(
+    not(test),
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+fn invoke_copy_secret<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    secret: &str,
+) -> Option<CopiedSecret> {
+    osm_desktop_session::copy_secret(secret)
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+fn invoke_copy_secret<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    secret: &str,
+) -> Option<CopiedSecret> {
+    if let Some(clipboard) = app.try_state::<TestClipboard>() {
+        clipboard.copy(secret)
+    } else {
+        Some(1)
+    }
+}
+
+#[cfg(all(
+    not(test),
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+fn invoke_clear_if_unchanged<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, copied: CopiedSecret) {
+    osm_desktop_session::clear_if_unchanged(copied);
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+fn invoke_clear_if_unchanged<R: tauri::Runtime>(app: &tauri::AppHandle<R>, copied: CopiedSecret) {
+    if let Some(clipboard) = app.try_state::<TestClipboard>() {
+        clipboard.clear_if_unchanged(copied);
+    }
+}
+
+#[cfg(not(test))]
+fn invoke_clear_last_secret<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) {
+    osm_desktop_session::clear_last_secret();
+}
+
+#[cfg(test)]
+fn invoke_clear_last_secret<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(clipboard) = app.try_state::<TestClipboard>() {
+        clipboard.clear_last();
+    }
+}
+
+#[cfg(all(
+    not(test),
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+fn clipboard_clear_delay<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+) -> Option<std::time::Duration> {
+    Some(CLIPBOARD_CLEAR_DELAY)
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+fn clipboard_clear_delay<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<std::time::Duration> {
+    app.try_state::<TestClipboard>()
+        .and_then(|clipboard| clipboard.clear_delay())
+}
+
+#[cfg(target_os = "macos")]
+async fn copy_secret_platform<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    secret: Zeroizing<String>,
+) -> Option<CopiedSecret> {
+    if osm_desktop_session::is_main_thread() {
+        return invoke_copy_secret(app, &secret);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_for_closure = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            let copied = invoke_copy_secret(&app_for_closure, &secret);
+            let _ = tx.send(copied);
+        })
+        .is_err()
+    {
+        return None;
+    }
+    rx.await.ok().flatten()
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+async fn copy_secret_platform<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    secret: Zeroizing<String>,
+) -> Option<CopiedSecret> {
+    invoke_copy_secret(app, &secret)
+}
+
+#[cfg(target_os = "macos")]
+fn clear_if_unchanged_on_main_thread<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    copied: CopiedSecret,
+) {
+    if osm_desktop_session::is_main_thread() {
+        invoke_clear_if_unchanged(app, copied);
+    } else {
+        let app_for_closure = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            invoke_clear_if_unchanged(&app_for_closure, copied);
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_clear_if_unchanged<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    copied: CopiedSecret,
+    delay: std::time::Duration,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        clear_if_unchanged_on_main_thread(&app, copied);
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn schedule_clear_if_unchanged<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    copied: CopiedSecret,
+    delay: std::time::Duration,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            invoke_clear_if_unchanged(&app, copied);
+        })
+        .await;
+    });
 }
 
 /// Puts a secret on the clipboard and takes it off 30 seconds later, unless
 /// something else was put there since. On macOS and Linux the entry asks
 /// clipboard history apps to leave it out (on macOS it also stays on this
-/// Mac), and locking takes it off too.
-fn copy_for_a_while(secret: &str) -> Result<(), CommandError> {
+/// Mac and always dispatches onto the AppKit main thread), and locking takes
+/// it off too.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) async fn copy_for_a_while<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    secret: Zeroizing<String>,
+) -> Result<(), CommandError> {
     let unavailable = || CommandError {
         code: "clipboard",
         message: "operating-system clipboard is unavailable".into(),
     };
-    const WHILE: std::time::Duration = std::time::Duration::from_secs(30);
-    if cfg!(any(
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "windows"
-    )) {
-        let copied = osm_desktop_session::copy_secret(secret).ok_or_else(unavailable)?;
-        std::thread::spawn(move || {
-            std::thread::sleep(WHILE);
-            osm_desktop_session::clear_if_unchanged(copied);
-        });
-        return Ok(());
+    let copied = copy_secret_platform(app, secret)
+        .await
+        .ok_or_else(unavailable)?;
+    if let Some(delay) = clipboard_clear_delay(app) {
+        schedule_clear_if_unchanged(app, copied, delay);
     }
+    Ok(())
+}
+
+/// Puts a secret on the clipboard and takes it off 30 seconds later, unless
+/// something else was put there since.
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+pub(crate) async fn copy_for_a_while<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    secret: Zeroizing<String>,
+) -> Result<(), CommandError> {
+    let unavailable = || CommandError {
+        code: "clipboard",
+        message: "operating-system clipboard is unavailable".into(),
+    };
     let mut clipboard = arboard::Clipboard::new().map_err(|_| unavailable())?;
-    clipboard.set_text(secret).map_err(|_| unavailable())?;
-    let expected = Zeroizing::new(secret.to_owned());
+    clipboard
+        .set_text(secret.as_str())
+        .map_err(|_| unavailable())?;
+    let expected = secret;
     std::thread::spawn(move || {
-        std::thread::sleep(WHILE);
+        std::thread::sleep(CLIPBOARD_CLEAR_DELAY);
         let Ok(mut clipboard) = arboard::Clipboard::new() else {
             return;
         };
@@ -1694,6 +2110,8 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            register_main_thread_app(app.handle());
             network::start(app.handle());
             browser::start(app.handle());
             away::start(app.handle());
@@ -1805,7 +2223,9 @@ pub fn run() {
         .expect("error while building Open Secret Manager")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                tauri::async_runtime::block_on(lock_everything(&app.state::<AppState>()));
+                tauri::async_runtime::block_on(lock_everything_with_app(app));
+                #[cfg(target_os = "macos")]
+                clear_main_thread_app();
             }
         });
 }
@@ -2425,5 +2845,337 @@ mod tests {
             Some("4321")
         );
         assert!(!card_item.custom_fields.contains_key("Bank phone"));
+    }
+
+    fn mock_copy_app(
+        vault: Option<Vault>,
+        path: PathBuf,
+        clipboard: TestClipboard,
+    ) -> tauri::App<tauri::test::MockRuntime> {
+        let network =
+            network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        tauri::test::mock_builder()
+            .manage(clipboard)
+            .manage(AppState {
+                vault: Arc::new(Mutex::new(vault)),
+                archive: Mutex::new(None),
+                browser: browser::Browser::open(&path),
+                path,
+                network,
+                chosen_backup: std::sync::Mutex::new(None),
+                import: Mutex::new(None),
+                rows_seen: rows_seen::Checkpoint::new(std::sync::Arc::new(
+                    rows_seen::MemoryRowsSeen::default(),
+                )),
+                health_budget: std::sync::Mutex::new(HealthBudget::default()),
+                biometric: biometric::BiometricUnlock::disabled_for_tests(),
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn copy_password_checks_lock_empty_and_drops_vault_lock_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let (mut vault, _) = Vault::create(&path, "correct horse battery staple").unwrap();
+
+        let mut with_pw = Item::new("GitHub");
+        with_pw.password = "s3cret-pw!".into();
+        let with_pw_id = with_pw.id.clone();
+        vault.put(with_pw).unwrap();
+
+        let mut without_pw = Item::new("Note");
+        without_pw.kind = ItemKind::SecureNote;
+        let without_pw_id = without_pw.id.clone();
+        vault.put(without_pw).unwrap();
+        vault.lock();
+
+        let app = mock_copy_app(Some(vault), path, TestClipboard::default());
+        let vault_ref = app.state::<AppState>().vault.clone();
+        let dispatch_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let checks = dispatch_checks.clone();
+        app.state::<TestClipboard>().set_on_copy(move |_| {
+            assert!(
+                vault_ref.try_lock().is_ok(),
+                "vault lock must not be held during clipboard dispatch"
+            );
+            checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        // Locked vault is refused without touching clipboard.
+        let err = copy_password(
+            with_pw_id.clone(),
+            app.state::<AppState>(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "locked");
+        assert!(app.state::<TestClipboard>().copied().is_empty());
+
+        // Unlock vault.
+        app.state::<AppState>()
+            .vault
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .unlock("correct horse battery staple")
+            .unwrap();
+
+        // Item with empty password returns `no_password`.
+        let err = copy_password(without_pw_id, app.state::<AppState>(), app.handle().clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "no_password");
+        assert!(app.state::<TestClipboard>().copied().is_empty());
+
+        // Unknown item returns `not_found`.
+        let err = copy_password(
+            "nonexistent-id".into(),
+            app.state::<AppState>(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "not_found");
+
+        // Unlocked item with password succeeds without holding vault lock across dispatch.
+        copy_password(with_pw_id, app.state::<AppState>(), app.handle().clone())
+            .await
+            .unwrap();
+        assert_eq!(app.state::<TestClipboard>().copied(), vec!["s3cret-pw!"]);
+        assert_eq!(dispatch_checks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn copy_field_and_copy_totp_respect_lock_and_drop_vault_lock_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let (mut vault, _) = Vault::create(&path, "correct horse battery staple").unwrap();
+
+        let mut item = Item::new("Bank");
+        item.custom_fields.insert("PIN".into(), "9876".into());
+        item.totp_secret = Some("JBSWY3DPEHPK3PXP".into());
+        let item_id = item.id.clone();
+        vault.put(item).unwrap();
+        vault.lock();
+
+        let app = mock_copy_app(Some(vault), path, TestClipboard::default());
+        let vault_ref = app.state::<AppState>().vault.clone();
+        let dispatch_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let checks = dispatch_checks.clone();
+        app.state::<TestClipboard>().set_on_copy(move |_| {
+            assert!(
+                vault_ref.try_lock().is_ok(),
+                "vault lock must not be held during clipboard dispatch"
+            );
+            checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        // Locked vault refuses both commands.
+        assert_eq!(
+            copy_field(
+                item_id.clone(),
+                "PIN".into(),
+                app.state::<AppState>(),
+                app.handle().clone(),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "locked"
+        );
+        assert_eq!(
+            copy_totp(
+                item_id.clone(),
+                app.state::<AppState>(),
+                app.handle().clone(),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "locked"
+        );
+
+        app.state::<AppState>()
+            .vault
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .unlock("correct horse battery staple")
+            .unwrap();
+
+        // Missing field returns `not_found`.
+        assert_eq!(
+            copy_field(
+                item_id.clone(),
+                "Missing".into(),
+                app.state::<AppState>(),
+                app.handle().clone(),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "not_found"
+        );
+
+        // Existing field and TOTP succeed without holding vault lock across dispatch.
+        copy_field(
+            item_id.clone(),
+            "PIN".into(),
+            app.state::<AppState>(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap();
+        copy_totp(item_id, app.state::<AppState>(), app.handle().clone())
+            .await
+            .unwrap();
+
+        let copied = app.state::<TestClipboard>().copied();
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[0], "9876");
+        assert_eq!(copied[1].len(), 6);
+        assert!(copied[1].bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(dispatch_checks.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn copy_generated_and_copy_invitation_require_unlock_and_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let (mut vault, _) = Vault::create(&path, "correct horse battery staple").unwrap();
+        vault.lock();
+
+        let app = mock_copy_app(Some(vault), path, TestClipboard::default());
+        let vault_ref = app.state::<AppState>().vault.clone();
+        let dispatch_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let checks = dispatch_checks.clone();
+        app.state::<TestClipboard>().set_on_copy(move |_| {
+            assert!(
+                vault_ref.try_lock().is_ok(),
+                "vault lock must not be held during clipboard dispatch"
+            );
+            checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        assert_eq!(
+            copy_generated(
+                "Gen#Pass!99".into(),
+                app.state::<AppState>(),
+                app.handle().clone(),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "locked"
+        );
+        assert_eq!(
+            copy_invitation(
+                "INVITE-CODE-42".into(),
+                app.state::<AppState>(),
+                app.handle().clone(),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "locked"
+        );
+        assert!(app.state::<TestClipboard>().copied().is_empty());
+
+        app.state::<AppState>()
+            .vault
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .unlock("correct horse battery staple")
+            .unwrap();
+
+        copy_generated(
+            "Gen#Pass!99".into(),
+            app.state::<AppState>(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap();
+        copy_invitation(
+            "INVITE-CODE-42".into(),
+            app.state::<AppState>(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            app.state::<TestClipboard>().copied(),
+            vec!["Gen#Pass!99", "INVITE-CODE-42"]
+        );
+        assert_eq!(dispatch_checks.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn copy_for_a_while_handles_unavailable_auto_clears_and_away_clears_last_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let (vault, _) = Vault::create(&path, "correct horse battery staple").unwrap();
+
+        // Unavailable clipboard returns `clipboard` error.
+        let unavailable_app =
+            mock_copy_app(Some(vault), path.clone(), TestClipboard::unavailable());
+        assert_eq!(
+            copy_generated(
+                "unwritable".into(),
+                unavailable_app.state::<AppState>(),
+                unavailable_app.handle().clone(),
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "clipboard"
+        );
+
+        // Auto-clear timer dispatches `clear_if_unchanged`, and `away::went_away`
+        // dispatches `clear_last_secret`.
+        let mut vault = Vault::open(&path).unwrap();
+        vault.unlock("correct horse battery staple").unwrap();
+        let app = mock_copy_app(
+            Some(vault),
+            path,
+            TestClipboard::with_clear_delay(std::time::Duration::from_millis(20)),
+        );
+        copy_generated(
+            "ephemeral-secret".into(),
+            app.state::<AppState>(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            app.state::<TestClipboard>().copied(),
+            vec!["ephemeral-secret"]
+        );
+
+        for _ in 0..50 {
+            if !app.state::<TestClipboard>().cleared_tokens().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(app.state::<TestClipboard>().cleared_tokens(), vec![1]);
+
+        away::went_away(app.handle(), osm_desktop_session::Away::ScreenLocked).await;
+        assert_eq!(app.state::<TestClipboard>().clear_last_calls(), 1);
+        assert!(!app
+            .state::<AppState>()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
     }
 }

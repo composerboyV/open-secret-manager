@@ -997,19 +997,11 @@ fn totp_for_fill(vault: &Vault, item_id: &str, vault_path: &Path) -> Option<Zero
 
 /// Copies a login's current one-time code to the concealed 30-second clipboard
 /// if auto-copy is enabled and the item has one. Never fails the login fill.
-fn maybe_copy_totp(vault: &Vault, item_id: &str, vault_path: &Path) -> bool {
-    let Some(code) = totp_for_fill(vault, item_id, vault_path) else {
+async fn maybe_copy_totp<R: Runtime>(app: &AppHandle<R>, code: Option<Zeroizing<String>>) -> bool {
+    let Some(code) = code else {
         return false;
     };
-    #[cfg(test)]
-    {
-        let _ = code;
-        true
-    }
-    #[cfg(not(test))]
-    {
-        crate::copy_for_a_while(&code).is_ok()
-    }
+    crate::copy_for_a_while(app, code).await.is_ok()
 }
 
 /// The owner chose a login for the waiting request. `session` is the one
@@ -1028,7 +1020,7 @@ pub async fn approve_fill<R: Runtime>(
         code: "locked",
         message: "the vault locked before the login was sent".into(),
     };
-    let totp_copied = {
+    let totp_code = {
         let vault = state.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
@@ -1046,8 +1038,9 @@ pub async fn approve_fill<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        maybe_copy_totp(vault, &item_id, &state.path)
+        totp_for_fill(vault, &item_id, &state.path)
     };
+    let totp_copied = maybe_copy_totp(&app, totp_code).await;
     step_back(&app, &request_id);
     Ok(totp_copied)
 }
@@ -1068,7 +1061,7 @@ pub async fn approve_fill_other<R: Runtime>(
         code: "locked",
         message: "the vault locked before the login was sent".into(),
     };
-    let totp_copied = {
+    let totp_code = {
         let vault = state.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
@@ -1085,8 +1078,9 @@ pub async fn approve_fill_other<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        maybe_copy_totp(vault, &item_id, &state.path)
+        totp_for_fill(vault, &item_id, &state.path)
     };
+    let totp_copied = maybe_copy_totp(&app, totp_code).await;
     step_back(&app, &request_id);
     Ok(totp_copied)
 }
