@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Canonical release manifest (`release-manifest.json`) and offline Ed25519
 //! signature (`release-manifest.json.sig`) verification and signing.
 
@@ -401,4 +402,196 @@ fn is_utc_rfc3339(ts: &str) -> bool {
         return false;
     };
     (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23 && min <= 59 && sec <= 59
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_desktop_manifest() -> ReleaseManifest {
+        ReleaseManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            platform: Platform::Desktop,
+            version: "0.5.0".into(),
+            tag: "desktop-v0.5.0".into(),
+            commit: "a".repeat(40),
+            released_at: "2026-12-14T12:00:00Z".into(),
+            android_signing_cert_sha256: None,
+            artifacts: vec![ManifestArtifact {
+                name: "Open-Secret-Manager-0.5.0-macos-arm64.dmg".into(),
+                target: "macos-arm64".into(),
+                sha256: "b".repeat(64),
+                size: 1024,
+            }],
+        }
+    }
+
+    #[test]
+    fn manifest_validation_rejects_every_malformed_field() {
+        let base = sample_desktop_manifest();
+        assert!(base.validate().is_ok());
+        assert!(base.artifact_by_target("macos-arm64").is_some());
+        assert!(base.artifact_by_target("missing").is_none());
+
+        let mut bad = base.clone();
+        bad.schema_version = 99;
+        assert!(bad.validate().is_err());
+
+        let mut bad = base.clone();
+        bad.tag = "desktop-v0.9.9".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = base.clone();
+        bad.commit = "A".repeat(40); // uppercase refused
+        assert!(bad.validate().is_err());
+
+        let mut bad = base.clone();
+        bad.released_at = "2026-13-01T00:00:00Z".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = base.clone();
+        bad.android_signing_cert_sha256 = Some("c".repeat(64));
+        assert!(bad.validate().is_err());
+
+        let mut android = base.clone();
+        android.platform = Platform::Android;
+        android.tag = "android-v0.5.0".into();
+        android.android_signing_cert_sha256 = None;
+        assert!(android.validate().is_err());
+        android.android_signing_cert_sha256 = Some("not-hex".into());
+        assert!(android.validate().is_err());
+        android.android_signing_cert_sha256 = Some("c".repeat(64));
+        assert!(android.validate().is_ok());
+
+        let mut bad = base.clone();
+        bad.artifacts.clear();
+        assert!(bad.validate().is_err());
+
+        for unsafe_name in [
+            "",
+            "../evil.dmg",
+            ".hidden",
+            "sub/file.dmg",
+            &"a".repeat(129),
+        ] {
+            let mut bad = base.clone();
+            bad.artifacts[0].name = unsafe_name.into();
+            assert!(
+                bad.validate().is_err(),
+                "expected failure for {unsafe_name}"
+            );
+        }
+
+        for bad_target in ["", "MacOS", "bad_target", &"a".repeat(49)] {
+            let mut bad = base.clone();
+            bad.artifacts[0].target = bad_target.into();
+            assert!(bad.validate().is_err(), "expected failure for {bad_target}");
+        }
+
+        let mut bad = base.clone();
+        bad.artifacts[0].sha256 = "short".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = base.clone();
+        bad.artifacts[0].size = 0;
+        assert!(bad.validate().is_err());
+
+        let mut bad = base.clone();
+        bad.artifacts.push(bad.artifacts[0].clone());
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn signature_verification_rejects_bad_envelopes_and_bounds() {
+        let manifest_bytes = serde_json::to_vec(&sample_desktop_manifest()).unwrap();
+        let dummy_key = PinnedManifestKey {
+            ed25519: [0x11; 32],
+            ml_dsa_65: [0x22; ML_DSA_65_PUBKEY_LEN],
+        };
+        let key_id = manifest_key_id(&dummy_key);
+        let pinned = [dummy_key];
+        assert!(matches!(
+            verify_manifest_signature(&manifest_bytes, b"{}", &[]),
+            Err(VerifyError::NoPinnedManifestKeys)
+        ));
+        assert!(verify_manifest_signature(&[], b"{}", &pinned).is_err());
+        assert!(verify_manifest_signature(&manifest_bytes, &[], &pinned).is_err());
+        assert!(parse_manifest(&[]).is_err());
+        assert!(parse_manifest(&vec![b' '; MAX_MANIFEST_BYTES + 1]).is_err());
+
+        let bad_schema = serde_json::json!({
+            "schemaVersion": 2,
+            "algorithm": SIGNATURE_ALGORITHM,
+            "keyId": key_id,
+            "ed25519Signature": Base64::encode_string(&[0u8; 64]),
+            "mlDsa65Signature": Base64::encode_string(&[0u8; ML_DSA_65_SIG_LEN]),
+        });
+        assert!(verify_manifest_signature(
+            &manifest_bytes,
+            &serde_json::to_vec(&bad_schema).unwrap(),
+            &pinned,
+        )
+        .is_err());
+
+        let bad_alg = serde_json::json!({
+            "schemaVersion": 1,
+            "algorithm": "ed25519",
+            "keyId": key_id,
+            "ed25519Signature": Base64::encode_string(&[0u8; 64]),
+            "mlDsa65Signature": Base64::encode_string(&[0u8; ML_DSA_65_SIG_LEN]),
+        });
+        assert!(verify_manifest_signature(
+            &manifest_bytes,
+            &serde_json::to_vec(&bad_alg).unwrap(),
+            &pinned,
+        )
+        .is_err());
+
+        let bad_ed_len = serde_json::json!({
+            "schemaVersion": 1,
+            "algorithm": SIGNATURE_ALGORITHM,
+            "keyId": key_id,
+            "ed25519Signature": Base64::encode_string(&[0u8; 32]),
+            "mlDsa65Signature": Base64::encode_string(&[0u8; ML_DSA_65_SIG_LEN]),
+        });
+        assert!(verify_manifest_signature(
+            &manifest_bytes,
+            &serde_json::to_vec(&bad_ed_len).unwrap(),
+            &pinned,
+        )
+        .is_err());
+
+        let unknown_key = serde_json::json!({
+            "schemaVersion": 1,
+            "algorithm": SIGNATURE_ALGORITHM,
+            "keyId": "0000000000000000",
+            "ed25519Signature": Base64::encode_string(&[0u8; 64]),
+            "mlDsa65Signature": Base64::encode_string(&[0u8; ML_DSA_65_SIG_LEN]),
+        });
+        assert!(matches!(
+            verify_manifest_signature(
+                &manifest_bytes,
+                &serde_json::to_vec(&unknown_key).unwrap(),
+                &pinned,
+            ),
+            Err(VerifyError::UnknownManifestKey)
+        ));
+    }
+
+    #[test]
+    fn rfc3339_validator_checks_exact_shape_and_ranges() {
+        assert!(is_utc_rfc3339("2026-12-14T23:59:59Z"));
+        for bad in [
+            "2026-12-14T23:59:59+00:00",
+            "2026/12/14T23:59:59Z",
+            "2026-00-14T23:59:59Z",
+            "2026-12-32T23:59:59Z",
+            "2026-12-14T24:00:00Z",
+            "2026-12-14T23:60:00Z",
+            "2026-12-14T23:59:60Z",
+            "abcd-12-14T00:00:00Z",
+        ] {
+            assert!(!is_utc_rfc3339(bad), "expected false for {bad}");
+        }
+    }
 }

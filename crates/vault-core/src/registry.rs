@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Cryptographically isolated multi-vault workspace registry (ADR-0005).
 //!
 //! Layout inside `<data_dir>`:
@@ -594,5 +595,71 @@ mod tests {
         fs::write(&outside, fs::read(reg.registry_path()).unwrap()).unwrap();
         symlink(&outside, sym_dir.path().join(REGISTRY_FILE_NAME)).unwrap();
         assert!(VaultRegistry::load(sym_dir.path()).is_err());
+    }
+
+    #[test]
+    fn load_and_mutations_refuse_corrupt_oversized_duplicate_and_missing_slots() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(REGISTRY_FILE_NAME);
+
+        // Oversized vaults.json rejected.
+        fs::write(&path, vec![b' '; (MAX_REGISTRY_BYTES as usize) + 1]).unwrap();
+        assert!(VaultRegistry::load(dir.path()).is_err());
+
+        // Unsupported schemaVersion rejected.
+        fs::write(&path, r#"{"schemaVersion":99,"slots":[]}"#).unwrap();
+        assert!(VaultRegistry::load(dir.path()).is_err());
+
+        // Empty slots array rejected.
+        fs::write(&path, r#"{"schemaVersion":1,"slots":[]}"#).unwrap();
+        assert!(VaultRegistry::load(dir.path()).is_err());
+
+        // Duplicate slotId rejected.
+        fs::write(
+            &path,
+            r#"{"schemaVersion":1,"slots":[
+                {"slotId":"default","name":"Personal","badgeColor":"cobalt","createdAt":1,"order":0},
+                {"slotId":"default","name":"Dup","badgeColor":"amber","createdAt":2,"order":1}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(VaultRegistry::load(dir.path()).is_err());
+
+        // More than MAX_VAULT_SLOTS rejected.
+        let too_many: Vec<VaultSlotMeta> = (0..=MAX_VAULT_SLOTS)
+            .map(|i| VaultSlotMeta {
+                slot_id: format!("{i:016x}"),
+                name: format!("V{i}"),
+                badge_color: "cobalt".into(),
+                created_at: 1,
+                order: i as u32,
+            })
+            .collect();
+        fs::write(
+            &path,
+            serde_json::to_vec(&VaultRegistryFile {
+                schema_version: 1,
+                slots: too_many,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(VaultRegistry::load(dir.path()).is_err());
+
+        // Reorder/update/remove error branches on valid 2-slot registry.
+        fs::remove_file(&path).unwrap();
+        let mut reg = VaultRegistry::load(dir.path()).unwrap();
+        let work = reg.create_slot("Work", None).unwrap();
+        assert!(reg.reorder_slots(&[DEFAULT_SLOT_ID.to_owned()]).is_err());
+        assert!(reg
+            .reorder_slots(&[DEFAULT_SLOT_ID.to_owned(), DEFAULT_SLOT_ID.to_owned()])
+            .is_err());
+        assert!(reg
+            .reorder_slots(&[DEFAULT_SLOT_ID.to_owned(), "0000000000000000".to_owned()])
+            .is_err());
+        assert!(reg.update_slot("0000000000000000", "Nope", None).is_err());
+        assert!(reg.remove_slot("0000000000000000").is_err());
+        assert!(reg.slot_dir("../bad").is_err());
+        assert_eq!(reg.get(&work.slot_id).unwrap().name, "Work");
     }
 }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use std::{collections::BTreeMap, fs, io::Cursor};
 
 use tempfile::tempdir;
@@ -1430,4 +1431,91 @@ fn cross_vault_copy_and_move_reencrypt_attachments_and_preserve_secrets() {
         .move_item_to(&m_rev.item_id, &m_r2.revision, &mut vault_a)
         .is_err());
     missing_item.title.clear(); // silence unused mut warning if any
+}
+
+#[test]
+fn backup_v5_rejects_truncation_trailing_garbage_header_and_frame_tamper() {
+    let dir = tempdir().unwrap();
+    let vault_path = dir.path().join("vault.sqlite3");
+    let (mut vault, recovery) = Vault::create(&vault_path, "backup-v5-test-password").unwrap();
+
+    let item = Item::new("Backup V5 Item");
+    let created = vault.put(item).unwrap();
+    vault
+        .attach_bytes(
+            &created.item_id,
+            &created.revision,
+            "doc.txt",
+            Some("text/plain"),
+            b"backup v5 tamper test bytes",
+        )
+        .unwrap();
+
+    let backup_path = dir.path().join("valid.osmbackup");
+    vault.export_backup(&backup_path).unwrap();
+    let valid_bytes = std::fs::read(&backup_path).unwrap();
+    assert!(valid_bytes.starts_with(b"OSM-BACKUP5\0"));
+    assert_eq!(vault.check_backup(&backup_path).unwrap().attachments, 1);
+
+    // Wrong recovery key is refused.
+    let other_dir = tempdir().unwrap();
+    let (_, other_recovery) = Vault::create(
+        other_dir.path().join("other.sqlite3"),
+        "other-password-1234",
+    )
+    .unwrap();
+    assert!(Vault::restore_backup(
+        &backup_path,
+        dir.path().join("wrong-key.sqlite3"),
+        &other_recovery,
+        "new-password-1234",
+    )
+    .is_err());
+
+    // Header magic, version, truncated header, truncated frame, trailing garbage, and frame tamper all fail closed.
+    let mut bad_magic = valid_bytes.clone();
+    bad_magic[0] ^= 0xFF;
+    let mut bad_version = valid_bytes.clone();
+    bad_version[15] = 99;
+    let mut header_tamper = valid_bytes.clone();
+    header_tamper[30] ^= 0x01;
+    let mut frame_tamper = valid_bytes.clone();
+    let mid = 152 + 20;
+    frame_tamper[mid] ^= 0x01;
+    let mut footer_tamper = valid_bytes.clone();
+    let last = footer_tamper.len() - 2;
+    footer_tamper[last] ^= 0x01;
+    let mut trailing = valid_bytes.clone();
+    trailing.push(0x00);
+
+    for (idx, mutated) in [
+        bad_magic,
+        bad_version,
+        header_tamper,
+        frame_tamper,
+        footer_tamper,
+        trailing,
+        valid_bytes[..100].to_vec(),
+        valid_bytes[..154].to_vec(),
+        valid_bytes[..valid_bytes.len() - 10].to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = dir.path().join(format!("bad-{idx}.osmbackup"));
+        std::fs::write(&p, mutated).unwrap();
+        assert!(
+            vault.check_backup(&p).is_err(),
+            "check_backup unexpectedly accepted case {idx}"
+        );
+        let dest = dir.path().join(format!("restored-{idx}.sqlite3"));
+        assert!(
+            Vault::restore_backup(&p, &dest, &recovery, "new-password-1234").is_err(),
+            "restore_backup unexpectedly accepted case {idx}"
+        );
+        assert!(
+            !dest.exists(),
+            "failed restore {idx} left vault file behind"
+        );
+    }
 }

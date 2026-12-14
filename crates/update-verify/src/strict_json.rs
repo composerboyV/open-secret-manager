@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Strict JSON deserialization that rejects duplicate object keys at every
 //! nesting depth and enforces a bounded recursion depth.
 
@@ -130,4 +131,57 @@ pub fn parse_strict_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String>
     let StrictValue(value) = StrictValue::deserialize(&mut de).map_err(|e| e.to_string())?;
     de.end().map_err(|e| e.to_string())?;
     serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_json_primitives_and_nested_containers() {
+        let input = br#"{
+            "flag": true,
+            "neg": -42,
+            "pos": 42,
+            "flt": 3.5,
+            "empty": null,
+            "plain": "hello",
+            "escaped": "line1\n\"quoted\"\u0021",
+            "arr": [false, -1, 0, 1.25, null, "x", {"inner": "ok"}]
+        }"#;
+        let val: Value = parse_strict_json(input).expect("valid strict JSON");
+        assert_eq!(val["flag"], Value::Bool(true));
+        assert_eq!(val["neg"], serde_json::json!(-42));
+        assert_eq!(val["pos"], serde_json::json!(42));
+        assert_eq!(val["flt"], serde_json::json!(3.5));
+        assert_eq!(val["empty"], Value::Null);
+        assert_eq!(val["escaped"], Value::String("line1\n\"quoted\"!".into()));
+        assert_eq!(val["arr"][6]["inner"], Value::String("ok".into()));
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_trailing_bytes_bad_utf8_and_excessive_depth() {
+        assert!(parse_strict_json::<Value>(br#"{"a":1,"a":2}"#).is_err());
+        assert!(parse_strict_json::<Value>(br#"{"outer":[{"x":1,"x":2}]}"#).is_err());
+        assert!(parse_strict_json::<Value>(br#"{"a":1} trailing"#).is_err());
+        assert!(parse_strict_json::<Value>(&[0xff, 0xfe]).is_err());
+
+        // Nesting depth > MAX_JSON_DEPTH (32) rejected for both arrays and objects.
+        let deep_arr = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH + 2),
+            "]".repeat(MAX_JSON_DEPTH + 2)
+        );
+        assert!(parse_strict_json::<Value>(deep_arr.as_bytes()).is_err());
+
+        let mut deep_obj = String::new();
+        for _ in 0..=(MAX_JSON_DEPTH + 1) {
+            deep_obj.push_str(r#"{"a":"#);
+        }
+        deep_obj.push('1');
+        for _ in 0..=(MAX_JSON_DEPTH + 1) {
+            deep_obj.push('}');
+        }
+        assert!(parse_strict_json::<Value>(deep_obj.as_bytes()).is_err());
+    }
 }
