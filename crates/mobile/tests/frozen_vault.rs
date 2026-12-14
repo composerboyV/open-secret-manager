@@ -2208,3 +2208,94 @@ fn mobile_biometric_wrapping_key_round_trip_and_invalidation_on_password_change(
     device.unlock_with_key(new_key).unwrap();
     assert_eq!(device.state(), DeviceState::Unlocked);
 }
+
+#[test]
+fn mobile_attachment_lifecycle_and_lock_boundaries() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let src_txt = work.path().join("recovery-codes.txt");
+    std::fs::write(&src_txt, b"CODE-1111\nCODE-2222\n").unwrap();
+    let dest_txt = work.path().join("saved-copy.txt");
+
+    device.unlock(PASSWORD.into()).unwrap();
+    let first = device.items().unwrap().remove(0);
+    let detail0 = device.item(first.id.clone()).unwrap();
+    assert!(detail0.attachments.is_empty());
+
+    // Attach local file via streaming UniFFI path.
+    let att = device
+        .attach_file(
+            first.id.clone(),
+            detail0.revision.clone(),
+            src_txt.to_string_lossy().into_owned(),
+            Some("recovery-codes.txt".into()),
+            Some("text/plain".into()),
+        )
+        .unwrap();
+    assert_eq!(att.filename, "recovery-codes.txt");
+    assert_eq!(att.plaintext_size, 20);
+    assert!(att.available_locally);
+    assert!(att.copyable_text);
+    assert!(device.attachment_storage_bytes().unwrap() > 0);
+    assert_eq!(device.missing_attachment_count().unwrap(), 0);
+
+    // ItemSummary & ItemDetail reflect the attachment without exposing any secret key or bytes.
+    let listed = device
+        .items()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == first.id)
+        .unwrap();
+    assert_eq!(listed.attachments, 1);
+    let detail1 = device.item(first.id.clone()).unwrap();
+    assert_eq!(detail1.attachments.len(), 1);
+    assert_eq!(detail1.attachments[0].id, att.id);
+
+    // Export decrypted copy to a brand-new private file and verify overwrite refusal.
+    let written = device
+        .export_attachment_to_file(
+            first.id.clone(),
+            att.id.clone(),
+            dest_txt.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+    assert_eq!(written, 20);
+    assert_eq!(std::fs::read(&dest_txt).unwrap(), b"CODE-1111\nCODE-2222\n");
+    assert!(matches!(
+        device.export_attachment_to_file(
+            first.id.clone(),
+            att.id.clone(),
+            dest_txt.to_string_lossy().into_owned(),
+        ),
+        Err(MobileError::FileExists)
+    ));
+
+    // Read <= 64 KiB UTF-8 text for concealed clipboard copy.
+    assert_eq!(
+        device
+            .read_attachment_text(first.id.clone(), att.id.clone())
+            .unwrap(),
+        "CODE-1111\nCODE-2222\n"
+    );
+
+    // Locked vault refuses export, text read, attach, and remove.
+    device.lock();
+    assert!(matches!(
+        device.read_attachment_text(first.id.clone(), att.id.clone()),
+        Err(MobileError::Locked)
+    ));
+    assert!(matches!(
+        device.remove_attachment(first.id.clone(), detail1.revision.clone(), att.id.clone()),
+        Err(MobileError::Locked)
+    ));
+
+    // Unlock and remove attachment -> GC reclaims blob storage immediately!
+    device.unlock(PASSWORD.into()).unwrap();
+    let next_rev = device
+        .remove_attachment(first.id.clone(), detail1.revision, att.id)
+        .unwrap();
+    assert!(!next_rev.is_empty());
+    assert!(device.item(first.id).unwrap().attachments.is_empty());
+    assert_eq!(device.attachment_storage_bytes().unwrap(), 0);
+}

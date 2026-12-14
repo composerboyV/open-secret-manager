@@ -90,6 +90,7 @@ const loginDetail = JSON.parse(vault.get_item_detail_json(loginRev.item_id));
 assert.equal(loginDetail.hasPassword, true);
 assert.equal(loginDetail.hasTotp, true);
 assert.equal("password" in loginDetail, false);
+assert.deepEqual(loginDetail.attachments, []);
 assert.deepEqual(loginDetail.customFieldNames, ["PIN"]);
 assert.equal(vault.reveal_secret(loginRev.item_id, "PIN"), "918273");
 

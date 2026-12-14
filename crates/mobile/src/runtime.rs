@@ -40,9 +40,9 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    BrowserPairingPrompt, BrowserPairingStart, CardDetail, CardFill, CxfExportSummary,
-    CxfImportSummary, DeletedEntry, DeviceState, DraftGuard, HistoryEntry, IdentityDetail,
-    IdentityFill, ImportWarning, IosPasskeyAssertion, IosPasskeyAssertionRequest,
+    AttachmentSummary, BrowserPairingPrompt, BrowserPairingStart, CardDetail, CardFill,
+    CxfExportSummary, CxfImportSummary, DeletedEntry, DeviceState, DraftGuard, HistoryEntry,
+    IdentityDetail, IdentityFill, ImportWarning, IosPasskeyAssertion, IosPasskeyAssertionRequest,
     IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary,
     MobileError, OneTimeCode, PairedBrowserInfo, PasskeyCaller, PasskeyChoice, PasskeyCreation,
     PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, RemoteBrowserKind,
@@ -490,6 +490,11 @@ impl Runtime {
         let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
         let found = vault.get(id)?;
         let item = &found.item;
+        let attachments = vault
+            .attachment_summaries(id)?
+            .into_iter()
+            .map(AttachmentSummary::from)
+            .collect();
         Ok(ItemDetail {
             id: item.id.clone(),
             title: item.title.clone(),
@@ -520,6 +525,7 @@ impl Runtime {
                 .iter()
                 .map(|passkey| passkey.summary().into())
                 .collect(),
+            attachments,
             conflict: found.conflict,
             revision: found.revision.clone(),
         })
@@ -803,6 +809,83 @@ impl Runtime {
             passkeys: u32::try_from(summary.passkeys).unwrap_or(u32::MAX),
             skipped_passkeys: u32::try_from(summary.skipped_passkeys).unwrap_or(u32::MAX),
         })
+    }
+
+    pub(crate) async fn attach_file(
+        self: &Arc<Self>,
+        item_id: &str,
+        expected_revision: &str,
+        source_path: &std::path::Path,
+        filename: Option<&str>,
+        mime_type: Option<&str>,
+    ) -> Result<AttachmentSummary, MobileError> {
+        let summary = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            let (desc, _) =
+                vault.attach_file(item_id, expected_revision, source_path, filename, mime_type)?;
+            AttachmentSummary::from(desc.summary(true, false))
+        };
+        self.sync_soon().await;
+        Ok(summary)
+    }
+
+    pub(crate) async fn remove_attachment(
+        self: &Arc<Self>,
+        item_id: &str,
+        expected_revision: &str,
+        attachment_id: &str,
+    ) -> Result<String, MobileError> {
+        let revision = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            vault
+                .remove_attachment(item_id, expected_revision, attachment_id)?
+                .revision
+        };
+        self.sync_soon().await;
+        Ok(revision)
+    }
+
+    pub(crate) async fn export_attachment_to_file(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+        dest_path: &std::path::Path,
+    ) -> Result<u64, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        vault
+            .export_attachment_to_file(item_id, attachment_id, dest_path)
+            .map_err(|error| match error {
+                osm_vault_core::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                    MobileError::FileExists
+                }
+                other => other.into(),
+            })
+    }
+
+    pub(crate) async fn read_attachment_text(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<String, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let mut text = vault.read_attachment_text(item_id, attachment_id)?;
+        Ok(std::mem::take(&mut *text))
+    }
+
+    pub(crate) async fn attachment_storage_bytes(&self) -> Result<u64, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        Ok(vault.attachment_storage_bytes()?)
+    }
+
+    pub(crate) async fn missing_attachment_count(&self) -> Result<u32, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        Ok(u32::try_from(vault.missing_attachments()?.len()).unwrap_or(u32::MAX))
     }
 
     pub(crate) async fn preview_fido_cxf_file(
@@ -1639,6 +1722,9 @@ impl Runtime {
             let mut peers = self.peers.lock().await;
             MemberEndpoint::new(vault_id, &mut peers, self.addresses.clone())?
         };
+        endpoint.set_blob_store(Some(osm_vault_core::BlobStore::for_vault(
+            &self.directory.join(VAULT_FILE),
+        )));
         let node = start_node(
             self.directory.join(CONTROL_FILE),
             device,
@@ -1717,11 +1803,33 @@ impl Runtime {
     ) {
         while let Some(connection) = incoming.recv().await {
             self.update_status(|status| status.state = SyncState::Syncing);
+            let peer = connection.device();
             let result = connection
                 .run_shared(&self.vault, &control.node.state())
                 .await;
+            let ok = result.is_ok();
             self.finish_sync(&control, result.map(|report| vec![report]));
+            if ok {
+                self.pull_missing_blobs_from_peer(&control, peer).await;
+            }
             self.refresh_relay(&control).await;
+        }
+    }
+
+    async fn pull_missing_blobs_from_peer(&self, control: &Control, device: DeviceId) {
+        let needs_pull = {
+            let vault = self.vault.lock().await;
+            vault
+                .as_ref()
+                .filter(|v| v.is_unlocked())
+                .and_then(|v| v.missing_attachments().ok())
+                .is_some_and(|missing| !missing.is_empty())
+        };
+        if !needs_pull {
+            return;
+        }
+        if let Ok(client) = control.endpoint.connect_blobs(device).await {
+            let _ = client.pull_missing_shared(&self.vault).await;
         }
     }
 
@@ -1908,7 +2016,10 @@ impl Runtime {
                     .await
             };
             match session.await {
-                Ok(report) => reports.push(report),
+                Ok(report) => {
+                    reports.push(report);
+                    self.pull_missing_blobs_from_peer(&control, device).await;
+                }
                 Err(osm_vault_peer::Error::Removed)
                     if control.endpoint.told_removed()
                         || control

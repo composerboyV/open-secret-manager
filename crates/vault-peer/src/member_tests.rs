@@ -2363,3 +2363,141 @@ async fn a_session_handed_an_older_state_judges_against_the_one_applied_since() 
         .iter()
         .any(|held| held.revision == from_r.revision));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pull_only_blob_sync_from_locked_peer_with_resume_relay_and_removal() {
+    use osm_vault_core::{
+        attachment::{ATTACHMENT_CHUNK_SIZE, BLOB_HEADER_LEN, MAX_ENCRYPTED_CHUNK_BYTES},
+        Error as CoreError,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Member::found(&dir).await;
+    let mut b = a.invite(&dir, "b", None).await;
+    let c = a.invite_without_vote(&dir, "c").await;
+    a.host.endpoint.set_blob_store(Some(a.vault.blob_store()));
+    b.host.endpoint.set_blob_store(Some(b.vault.blob_store()));
+
+    // 1. Device A attaches a 3-chunk binary file (600 KiB) and a 0-byte file.
+    let item = a.vault.put(login("Passport", "secret")).unwrap();
+    let big: Vec<u8> = (0..(ATTACHMENT_CHUNK_SIZE * 2 + 80_000))
+        .map(|i| ((i * 29) ^ (i >> 5)) as u8)
+        .collect();
+    let (big_att, r1) = a
+        .vault
+        .attach_bytes(
+            &item.item_id,
+            &item.revision,
+            "passport.pdf",
+            Some("application/pdf"),
+            &big,
+        )
+        .unwrap();
+    let (empty_att, _) = a
+        .vault
+        .attach_bytes(
+            &item.item_id,
+            &r1.revision,
+            "empty.txt",
+            Some("text/plain"),
+            b"",
+        )
+        .unwrap();
+
+    // 2. Sync revisions from A -> B.
+    sync(&mut b, &mut a).await;
+    assert_eq!(b.vault.missing_attachments().unwrap().len(), 2);
+
+    // 3. LOCK Device A (must still serve encrypted chunks read-only).
+    a.vault.lock();
+    assert!(!a.vault.is_unlocked());
+
+    // 4. LOCK Device B (must REFUSE pulling blobs while locked).
+    b.vault.lock();
+    let locked_client = b.host.endpoint.connect_blobs(a.host.id).await.unwrap();
+    assert!(matches!(
+        locked_client.pull_missing(&mut b.vault).await,
+        Err(Error::Vault(CoreError::Locked))
+    ));
+    assert!(!b.vault.blob_store().has(&big_att.id));
+
+    // 5. Unlock Device B and pull both missing blobs from LOCKED Device A.
+    b.vault.unlock(PASSWORD).unwrap();
+    let client = b.host.endpoint.connect_blobs(a.host.id).await.unwrap();
+    let report = client.pull_missing(&mut b.vault).await.unwrap();
+    assert_eq!(report.downloaded, 2);
+    assert_eq!(report.chunks_fetched, 4);
+    assert_eq!(report.chunks_resumed, 0);
+    assert_eq!(report.unavailable_on_peer, 0);
+    assert!(b.vault.missing_attachments().unwrap().is_empty());
+
+    let mut out_big = Vec::new();
+    b.vault
+        .export_attachment_to_writer(&item.item_id, &big_att.id, &mut out_big)
+        .unwrap();
+    assert_eq!(out_big, big);
+    let mut out_empty = Vec::new();
+    b.vault
+        .export_attachment_to_writer(&item.item_id, &empty_att.id, &mut out_empty)
+        .unwrap();
+    assert!(out_empty.is_empty());
+
+    // 6. Resumable chunk transfer: seed `.part/<id>.sync` with header + chunk 0,
+    //    remove `<id>.osmblob`, and re-pull -> resumes chunk 0 and fetches chunks 1..2 only.
+    let full_blob = std::fs::read(b.vault.blob_store().blob_path(&big_att.id).unwrap()).unwrap();
+    let part_file = b
+        .vault
+        .attachments_dir()
+        .join(".part")
+        .join(format!("{}.sync", big_att.id));
+    std::fs::write(
+        &part_file,
+        &full_blob[..BLOB_HEADER_LEN + MAX_ENCRYPTED_CHUNK_BYTES],
+    )
+    .unwrap();
+    b.vault.blob_store().remove_blob(&big_att.id).unwrap();
+
+    let resume_client = b.host.endpoint.connect_blobs(a.host.id).await.unwrap();
+    let resume_report = resume_client.pull_missing(&mut b.vault).await.unwrap();
+    assert_eq!(resume_report.downloaded, 1);
+    assert_eq!(resume_report.chunks_resumed, 1);
+    assert_eq!(resume_report.chunks_fetched, 2);
+    let mut out_resumed = Vec::new();
+    b.vault
+        .export_attachment_to_writer(&item.item_id, &big_att.id, &mut out_resumed)
+        .unwrap();
+    assert_eq!(out_resumed, big);
+
+    // 7. Relay-only blob pull while A is STILL locked and its direct listener is stopped.
+    let (code, relay_task) = relay().await;
+    let _ra = a.host.use_relay(&code).await;
+    let _rb = b.host.use_relay(&code).await;
+    if let Some(server) = a.host.server.take() {
+        server.abort();
+        let _ = server.await;
+    }
+    b.vault.blob_store().remove_blob(&big_att.id).unwrap();
+    let relayed_client = b.host.endpoint.connect_blobs(a.host.id).await.unwrap();
+    let relayed_report = relayed_client.pull_missing(&mut b.vault).await.unwrap();
+    assert_eq!(relayed_report.downloaded, 1);
+    assert_eq!(relayed_report.chunks_fetched, 3);
+    let mut out_relayed = Vec::new();
+    b.vault
+        .export_attachment_to_writer(&item.item_id, &big_att.id, &mut out_relayed)
+        .unwrap();
+    assert_eq!(out_relayed, big);
+
+    // 8. Removing a device cuts off blob access immediately.
+    a.vault.unlock(PASSWORD).unwrap();
+    let removal =
+        control::removal_request(&a.vault, &a.host.state(), c.vault.device_id().unwrap()).unwrap();
+    control::submit(&a.host.node, removal).await.unwrap();
+    let c_id = c.host.id;
+    until("A applies removal of C", || {
+        a.host.state().removed.contains_key(&c_id)
+    })
+    .await;
+    assert!(c.host.endpoint.connect_blobs(a.host.id).await.is_err());
+
+    relay_task.abort();
+}

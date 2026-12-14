@@ -302,6 +302,7 @@ impl From<osm_vault_core::ItemSummary> for ItemSummary {
             card_ending: item.card_ending,
             brand: item.brand,
             passkeys: item.passkeys as u32,
+            attachments: item.attachments as u32,
         }
     }
 }
@@ -337,6 +338,42 @@ pub struct ItemSummary {
     pub brand: Option<String>,
     /// How many passkeys a login holds.
     pub passkeys: u32,
+    /// How many encrypted file attachments this item holds.
+    pub attachments: u32,
+}
+
+/// Non-secret summary of one encrypted file attachment (never key or bytes).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AttachmentSummary {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: Option<String>,
+    pub plaintext_size: u64,
+    pub created_at: u64,
+    pub available_locally: bool,
+    pub pruned: bool,
+    pub copyable_text: bool,
+}
+
+impl std::fmt::Debug for AttachmentSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AttachmentSummary([REDACTED])")
+    }
+}
+
+impl From<osm_vault_core::AttachmentSummary> for AttachmentSummary {
+    fn from(att: osm_vault_core::AttachmentSummary) -> Self {
+        Self {
+            id: att.id,
+            filename: att.filename,
+            mime_type: att.mime_type,
+            plaintext_size: att.plaintext_size,
+            created_at: att.created_at,
+            available_locally: att.available_locally,
+            pruned: att.pruned,
+            copyable_text: att.copyable_text,
+        }
+    }
 }
 
 /// Why a password is called weak (see `osm_vault_core::health`).
@@ -446,6 +483,8 @@ pub struct ItemDetail {
     pub identity: Option<IdentityDetail>,
     /// A login's passkeys.
     pub passkeys: Vec<PasskeyDetail>,
+    /// Encrypted file attachments (metadata only; bytes stay in native Rust).
+    pub attachments: Vec<AttachmentSummary>,
     pub conflict: bool,
     /// The revision it was read at, which an edit names: an edit of an item
     /// that changed since is refused.
@@ -2006,6 +2045,79 @@ impl Device {
             std::path::Path::new(&path),
             include_passkeys,
         ))
+    }
+
+    /// Streams a local file (`<= 10 MiB`) into a new encrypted attachment on
+    /// `item_id` in O(1) RAM and schedules peer sync.
+    pub fn attach_file(
+        &self,
+        item_id: String,
+        expected_revision: String,
+        source_path: String,
+        filename: Option<String>,
+        mime_type: Option<String>,
+    ) -> Result<AttachmentSummary, MobileError> {
+        self.tokio.block_on(self.inner.attach_file(
+            &item_id,
+            &expected_revision,
+            std::path::Path::new(&source_path),
+            filename.as_deref(),
+            mime_type.as_deref(),
+        ))
+    }
+
+    /// Removes an attachment descriptor from `item_id`, reclaims local blob
+    /// storage via GC if unreferenced, schedules peer sync, and returns the
+    /// new item revision ID.
+    pub fn remove_attachment(
+        &self,
+        item_id: String,
+        expected_revision: String,
+        attachment_id: String,
+    ) -> Result<String, MobileError> {
+        self.tokio.block_on(self.inner.remove_attachment(
+            &item_id,
+            &expected_revision,
+            &attachment_id,
+        ))
+    }
+
+    /// Streams a verified, decrypted copy of `attachment_id` directly to a new
+    /// private file at `dest_path` (`0600`, never overwriting) without passing
+    /// plaintext bytes through UI state.
+    pub fn export_attachment_to_file(
+        &self,
+        item_id: String,
+        attachment_id: String,
+        dest_path: String,
+    ) -> Result<u64, MobileError> {
+        self.tokio.block_on(self.inner.export_attachment_to_file(
+            &item_id,
+            &attachment_id,
+            std::path::Path::new(&dest_path),
+        ))
+    }
+
+    /// Decrypts a small valid UTF-8 text attachment (`<= 64 KiB`, no NUL bytes)
+    /// for 30-second concealed OS clipboard copy.
+    pub fn read_attachment_text(
+        &self,
+        item_id: String,
+        attachment_id: String,
+    ) -> Result<String, MobileError> {
+        self.tokio
+            .block_on(self.inner.read_attachment_text(&item_id, &attachment_id))
+    }
+
+    /// Total on-disk encrypted attachment bytes currently stored beside this vault.
+    pub fn attachment_storage_bytes(&self) -> Result<u64, MobileError> {
+        self.tokio.block_on(self.inner.attachment_storage_bytes())
+    }
+
+    /// Number of attachments referenced by live or Recently deleted heads whose
+    /// encrypted blob is not yet stored locally.
+    pub fn missing_attachment_count(&self) -> Result<u32, MobileError> {
+        self.tokio.block_on(self.inner.missing_attachment_count())
     }
 
     /// Reads and validates a FIDO CXF 1.0 JSON file at `path` (bounded to

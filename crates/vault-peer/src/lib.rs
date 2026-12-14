@@ -13,6 +13,7 @@
 //! that committed state. The control plane's own messages and sync between
 //! members travel over the same pinned TLS ([`MemberEndpoint`]).
 
+pub mod blobs;
 pub mod browser;
 pub mod control;
 mod error;
@@ -34,6 +35,10 @@ pub mod wire;
 #[doc(hidden)]
 pub mod fuzzing;
 
+pub use blobs::{
+    BlobMessage, BlobServerConnection, BlobSyncReport, MemberBlobClient, BLOB_SYNC_PROTOCOL,
+    MAX_BLOB_REPLY_BYTES, MAX_BLOB_REQUEST_BYTES, MAX_HAVE_IDS,
+};
 pub use browser::{
     serve_browser_fills, BrowserPairingListener, BrowserPeerStore, BrowserRegistry,
     IncomingBrowserPair, PairedBrowser, MAX_PAIRED_BROWSERS,

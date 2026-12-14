@@ -47,7 +47,7 @@ use std::{
     time::Duration,
 };
 
-use osm_vault_core::Vault;
+use osm_vault_core::{BlobStore, Vault};
 use osm_vault_membership::{
     device_id_from_bytes, device_id_to_bytes, ControlNode, ControlReply, ControlRpc, ControlState,
     DeviceId, DeviceNode, Dialer, Directory, Link, LinkError, NodeOptions,
@@ -63,6 +63,7 @@ use tokio::{
 use tokio_rustls::{client, server, TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::{
+    blobs::{BlobServerConnection, MemberBlobClient},
     control,
     peers::{pin_of, TransportIdentity},
     transport::{
@@ -103,6 +104,8 @@ const MAX_PREAUTH_PER_IP: usize = 16;
 /// Authenticated member connections served at once, and per device.
 const MAX_CONNECTIONS: usize = 64;
 const MAX_CONNECTIONS_PER_DEVICE: usize = 8;
+/// Concurrent read-only blob sync connections served per enrolled peer.
+const MAX_BLOB_CONNECTIONS_PER_DEVICE: usize = 2;
 /// Concurrent removed-device refusal notices served at once.
 const MAX_REMOVED_NOTICES: usize = 4;
 
@@ -590,6 +593,8 @@ enum Channel {
     Control,
     /// Revision sync between two members.
     Sync,
+    /// Pull-only encrypted attachment blob sync (`osm-blob-sync-v1\0`, ADR-0004).
+    Blobs,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -668,6 +673,12 @@ struct Inner {
     /// The addresses this device names for itself, if set rather than read
     /// from its network interfaces.
     own_addresses: Mutex<Option<Vec<String>>>,
+    /// Local encrypted attachment blob store served read-only to enrolled
+    /// members (including while locked). `None` disables blob serving.
+    blob_store: Mutex<Option<BlobStore>>,
+    /// Dedicated per-device concurrency cap for read-only blob sync streams
+    /// so blob pulls never starve control RPCs.
+    blob_per_device: KeyLimiter<DeviceId>,
 }
 
 /// This device's end of the connections between a vault's members.
@@ -703,8 +714,29 @@ impl MemberEndpoint {
                 browser_pairing: Mutex::new(None),
                 browser_fill: Mutex::new(None),
                 own_addresses: Mutex::new(None),
+                blob_store: Mutex::new(None),
+                blob_per_device: KeyLimiter::default(),
             }),
         })
+    }
+
+    /// Enables (or clears with `None`) read-only serving of verified encrypted
+    /// attachment chunks from `store` to authenticated enrolled members. Safe
+    /// to keep active while the vault is locked.
+    pub fn set_blob_store(&self, store: Option<BlobStore>) {
+        *self
+            .inner
+            .blob_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = store;
+    }
+
+    pub fn blob_store(&self) -> Option<BlobStore> {
+        self.inner
+            .blob_store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// SHA-256 of this device's TLS certificate.
@@ -1171,7 +1203,7 @@ impl MemberEndpoint {
         if open.vault_id != self.inner.vault_id {
             return refuse(stream, OpenReply::VaultMismatch, Error::VaultMismatch).await;
         }
-        if open.channel == Channel::Sync && !directory.is_member(device) {
+        if matches!(open.channel, Channel::Sync | Channel::Blobs) && !directory.is_member(device) {
             return refuse(stream, OpenReply::NotAMember, Error::NotAMember).await;
         }
         if let (Some(remote), Some(port)) = (remote, open.listen_port.filter(|port| *port != 0)) {
@@ -1203,6 +1235,12 @@ impl MemberEndpoint {
                 listen_port: self.listen_port(),
                 directory,
             }),
+            Channel::Blobs => Incoming::Blobs(BlobServerConnection {
+                stream,
+                device,
+                vault_id: self.inner.vault_id,
+                directory,
+            }),
         })
     }
 
@@ -1220,6 +1258,25 @@ impl MemberEndpoint {
             stream: TlsStream::Client(stream),
             device,
             listen_port: self.listen_port(),
+            directory: directory.clone(),
+        })
+    }
+
+    /// Opens a pull-only encrypted attachment blob sync connection
+    /// (`osm-blob-sync-v1\0`) to an enrolled member over pinned mTLS
+    /// (falling back to `osm-relay` automatically when direct addresses do not
+    /// answer).
+    pub async fn connect_blobs(&self, device: DeviceId) -> Result<MemberBlobClient> {
+        let directory = self.directory()?;
+        if !directory.is_member(device) {
+            return Err(Error::NotAMember);
+        }
+        let pin = *directory.members().get(&device).ok_or(Error::NotAMember)?;
+        let stream = self.open(device, pin, Channel::Blobs).await?;
+        Ok(MemberBlobClient {
+            stream,
+            device,
+            vault_id: self.inner.vault_id,
             directory: directory.clone(),
         })
     }
@@ -1530,6 +1587,7 @@ impl MemberSync {
 pub enum Incoming {
     Control(ControlConnection),
     Sync(MemberSync),
+    Blobs(BlobServerConnection),
 }
 
 /// Starts this device's control-plane node on `endpoint`: the node reaches
@@ -1594,7 +1652,7 @@ pub async fn serve_members(
             let accepted = endpoint.accept(tcp).await;
             drop(preauth_permit);
             drop(ip_guard);
-            serve_authenticated(accepted, node, sync, active, per_device).await;
+            serve_authenticated(accepted, endpoint, node, sync, active, per_device).await;
         });
     }
 }
@@ -1673,7 +1731,7 @@ pub async fn serve_relayed(
                 Ok(Ok(_)) => {
                     let accepted = endpoint.accept_relayed(tcp).await;
                     drop(preauth_permit);
-                    serve_authenticated(accepted, node, sync, active, per_device).await;
+                    serve_authenticated(accepted, endpoint, node, sync, active, per_device).await;
                 }
                 _ => {
                     drop(preauth_permit);
@@ -1685,6 +1743,7 @@ pub async fn serve_relayed(
 
 async fn serve_authenticated(
     accepted: Result<Incoming>,
+    endpoint: MemberEndpoint,
     node: Arc<ControlNode>,
     sync: Option<mpsc::Sender<MemberSync>>,
     active: Arc<Semaphore>,
@@ -1696,6 +1755,7 @@ async fn serve_authenticated(
     let device = match &incoming {
         Incoming::Control(connection) => connection.device(),
         Incoming::Sync(connection) => connection.device(),
+        Incoming::Blobs(connection) => connection.device(),
     };
     let Ok(_active_permit) = active.try_acquire_owned() else {
         return;
@@ -1711,6 +1771,16 @@ async fn serve_authenticated(
             if let Some(sync) = sync {
                 let _ = with_timeout(OPEN_TIMEOUT, sync.send(connection)).await;
             }
+        }
+        Incoming::Blobs(connection) => {
+            let Some(_blob_guard) = endpoint
+                .inner
+                .blob_per_device
+                .try_acquire(device, MAX_BLOB_CONNECTIONS_PER_DEVICE)
+            else {
+                return;
+            };
+            let _ = connection.serve(endpoint.blob_store()).await;
         }
     }
 }

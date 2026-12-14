@@ -97,6 +97,19 @@ struct ItemDetailDto {
     identity: Option<IdentityDetailDto>,
     custom_field_names: Vec<String>,
     passkeys: Vec<PasskeySummaryDto>,
+    /// Track 2 standalone browser vaults display attachment metadata only
+    /// (filenames and sizes, never keys or file bytes; ADR-0004).
+    attachments: Vec<AttachmentMetadataDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentMetadataDto {
+    id: String,
+    filename: String,
+    mime_type: Option<String>,
+    plaintext_size: u64,
+    created_at: u64,
 }
 
 #[derive(Serialize)]
@@ -375,6 +388,17 @@ fn item_to_detail(v: osm_vault_core::VaultItem) -> ItemDetailDto {
             created_at: pk.created_at,
         })
         .collect();
+    let attachments = item
+        .attachments
+        .iter()
+        .map(|att| AttachmentMetadataDto {
+            id: att.id.clone(),
+            filename: att.filename.clone(),
+            mime_type: att.mime_type.clone(),
+            plaintext_size: att.plaintext_size,
+            created_at: att.created_at,
+        })
+        .collect();
     ItemDetailDto {
         id: item.id.clone(),
         revision: v.revision,
@@ -395,6 +419,7 @@ fn item_to_detail(v: osm_vault_core::VaultItem) -> ItemDetailDto {
         identity: identity_dto,
         custom_field_names,
         passkeys,
+        attachments,
     }
 }
 
