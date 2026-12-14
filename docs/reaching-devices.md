@@ -151,6 +151,27 @@ container), and set up for real later.
 
 ## Setting up a relay (once there is a machine for it)
 
+### Fastest path: Docker Compose + Caddy or Fly.io
+
+The repository ships a ready-to-run self-hosting kit in
+[`packaging/relay/`](../packaging/relay/README.md) that builds `osm-relay` with
+`--features relay-ws` into a minimal, hardened container:
+
+- **Linux VPS or home server (Docker Compose + Caddy):** copy
+  `packaging/relay/.env.example` to `.env`, set `RELAY_HOST`, and run
+  `docker compose up -d --build`. Caddy automatically obtains Let's Encrypt TLS
+  for `wss://<RELAY_HOST>/osm-relay` while TCP `47830` serves native desktop
+  and mobile devices directly.
+- **Fly.io:** edit `packaging/relay/fly.toml` with your app name and region,
+  create a `relay_data` volume, and run `fly deploy --config
+  packaging/relay/fly.toml --dockerfile packaging/relay/Dockerfile --ha=false`.
+
+See [`packaging/relay/README.md`](../packaging/relay/README.md) for the full
+walkthrough, day-2 code lookup (`--show-code`), token rotation, and existing
+Nginx/Caddy reverse-proxy snippets.
+
+### Manual bare-metal Linux build (systemd)
+
 Not yet done on a real server: these steps are what the tests did on a
 Mac and in a Linux container, written for one.
 

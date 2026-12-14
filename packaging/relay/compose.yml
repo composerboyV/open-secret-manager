@@ -1,0 +1,62 @@
+# Self-hosted Open Secret Manager relay (`osm-relay`) with automatic HTTPS/WSS
+# via Caddy. Copy `.env.example` to `.env`, set `RELAY_HOST`, and run:
+#   docker compose up -d --build
+# See packaging/relay/README.md and docs/reaching-devices.md.
+
+services:
+  osm-relay:
+    build:
+      context: ../..
+      dockerfile: packaging/relay/Dockerfile
+    init: true
+    restart: unless-stopped
+    ports:
+      # Native desktop & mobile TCP relay (inner pinned X25519MLKEM768 + Ed25519 mTLS).
+      - "${RELAY_TCP_PORT:-47830}:47830/tcp"
+    environment:
+      RELAY_PUBLIC: "${RELAY_HOST:?set RELAY_HOST in .env}:${RELAY_TCP_PORT:-47830}"
+      RELAY_WS_LISTEN: "${RELAY_WS_LISTEN-[::]:8080}"
+      RELAY_WS_TRUST_PROXY_HEADER: "${RELAY_WS_TRUST_PROXY_HEADER-x-forwarded-for}"
+      RELAY_WS_ALLOW_ORIGINS: "${RELAY_WS_ALLOW_ORIGINS:-}"
+    volumes:
+      - relay_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      - osm-relay
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+    environment:
+      RELAY_HOST: "${RELAY_HOST:?set RELAY_HOST in .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+
+volumes:
+  relay_data:
+  caddy_data:
+  caddy_config:

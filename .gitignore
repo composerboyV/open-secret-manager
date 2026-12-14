@@ -12,3 +12,5 @@ apps/desktop/src-tauri/binaries/
 # A personal deployment of the relay (its app name, region and notes).
 /deploy/
 /.dockerignore
+/packaging/relay/.env
+/packaging/relay/compose.override.yml

@@ -5,7 +5,7 @@
 //! `osm-vault-peer`, and docs/reaching-devices.md).
 //!
 //! ```text
-//! osm-relay [--print-code] <folder> <listen-addr> <public-addr>
+//! osm-relay [--print-code | --show-code] <folder> <listen-addr> <public-addr>
 //! ```
 //!
 //! `folder` keeps the relay's TLS identity (`relay.sqlite3`) and its token
@@ -13,9 +13,11 @@
 //! as `[::]:47830`; `public-addr` is where devices reach it, as `host:port`.
 //! It prints `RELAY-CODE <code>` on the first run (when `token` is created)
 //! or when `--print-code` is explicitly passed, so daemon restarts do not
-//! repeatedly write the bearer token into logs. Removing `token` and starting
-//! it again makes a new token and a new code, which the devices then need;
-//! the old code stops working.
+//! repeatedly write the bearer token into logs. `--show-code` prints the
+//! existing `RELAY-CODE <code>` without binding ports or creating new state
+//! and exits, so operators can inspect the code while the relay is running.
+//! Removing `token` and starting it again makes a new token and a new code,
+//! which the devices then need; the old code stops working.
 
 use std::{
     io::{ErrorKind, Write},
@@ -31,6 +33,7 @@ use zeroize::Zeroizing;
 
 struct CliArgs {
     print_code: bool,
+    show_code: bool,
     ws_listen: Option<String>,
     #[cfg(feature = "relay-ws")]
     ws_allow_origins: Vec<String>,
@@ -42,11 +45,12 @@ struct CliArgs {
 }
 
 fn usage() -> &'static str {
-    "usage: osm-relay [--print-code] [--ws-listen <addr>] [--ws-allow-origin <origin>] [--ws-trust-proxy-header <fly-client-ip|x-forwarded-for>] <folder> <listen-addr> <public-addr>"
+    "usage: osm-relay [--print-code | --show-code] [--ws-listen <addr>] [--ws-allow-origin <origin>] [--ws-trust-proxy-header <fly-client-ip|x-forwarded-for>] <folder> <listen-addr> <public-addr>"
 }
 
 fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut print_code = false;
+    let mut show_code = false;
     let mut ws_listen = None;
     let mut ws_allow_origins: Vec<String> = Vec::new();
     let mut ws_trust_proxy_raw: Option<String> = None;
@@ -57,6 +61,10 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         match args[i].as_str() {
             "--print-code" => {
                 print_code = true;
+                i += 1;
+            }
+            "--show-code" => {
+                show_code = true;
                 i += 1;
             }
             "--ws-listen" => {
@@ -120,6 +128,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         positional.try_into().map_err(|_| usage().to_owned())?;
     Ok(CliArgs {
         print_code,
+        show_code,
         ws_listen,
         #[cfg(feature = "relay-ws")]
         ws_allow_origins,
@@ -152,6 +161,12 @@ async fn main() -> ExitCode {
 
 async fn run(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let folder = Path::new(&args.folder);
+    if args.show_code {
+        let encoded = existing_code(folder, &args.public)?;
+        println!("RELAY-CODE {}", encoded.as_str());
+        std::io::stdout().flush()?;
+        return Ok(());
+    }
     ensure_private_dir(folder)?;
     // Its TLS key is kept in the file, as on a device without a keystore:
     // the relay holds nothing of a vault, and the key only names it.
@@ -189,6 +204,26 @@ async fn run(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Reads the existing relay identity and token without modifying files or
+/// binding sockets, returning the encoded `OSM-RELAY1-` code.
+fn existing_code(
+    folder: &Path,
+    public: &str,
+) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
+    let db_path = folder.join("relay.sqlite3");
+    let token_path = folder.join("token");
+    if !db_path.is_file() || !token_path.is_file() {
+        return Err(
+            "relay is not initialized yet (start osm-relay once to generate its identity and token)"
+                .into(),
+        );
+    }
+    let token = read_token(&token_path)?;
+    let identity = PeerStore::open(db_path, Arc::new(NoKeystore))?.transport_identity()?;
+    let code = RelayCode::new(public, identity.pin(), *token)?;
+    Ok(code.encode()?)
+}
+
 fn ensure_private_dir(folder: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -203,28 +238,11 @@ fn ensure_private_dir(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The relay's token, made the first time and kept readable by its owner
-/// only. Returns `(token, created)`.
-fn token(path: &Path) -> std::io::Result<(Zeroizing<[u8; 32]>, bool)> {
+/// Reads an existing 32-byte hex token file without creating or modifying it.
+fn read_token(path: &Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
     let mut token = Zeroizing::new([0u8; 32]);
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let text = Zeroizing::new(text);
-            let hex = text.trim();
-            if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "the token file is not a token",
-                ));
-            }
-            for (index, byte) in token.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).map_err(|_| {
-                    std::io::Error::new(ErrorKind::InvalidData, "the token file is not a token")
-                })?;
-            }
-            return Ok((token, false));
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => Zeroizing::new(text),
         Err(error) if error.kind() == ErrorKind::InvalidData => {
             return Err(std::io::Error::new(
                 ErrorKind::InvalidData,
@@ -232,7 +250,31 @@ fn token(path: &Path) -> std::io::Result<(Zeroizing<[u8; 32]>, bool)> {
             ));
         }
         Err(error) => return Err(error),
+    };
+    let hex = text.trim();
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "the token file is not a token",
+        ));
     }
+    for (index, byte) in token.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).map_err(|_| {
+            std::io::Error::new(ErrorKind::InvalidData, "the token file is not a token")
+        })?;
+    }
+    Ok(token)
+}
+
+/// The relay's token, made the first time and kept readable by its owner
+/// only. Returns `(token, created)`.
+fn token(path: &Path) -> std::io::Result<(Zeroizing<[u8; 32]>, bool)> {
+    match read_token(path) {
+        Ok(token) => return Ok((token, false)),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut token = Zeroizing::new([0u8; 32]);
     getrandom::fill(token.as_mut()).map_err(|_| std::io::Error::other("no randomness"))?;
     let hex: Zeroizing<String> =
         Zeroizing::new(token.iter().map(|byte| format!("{byte:02x}")).collect());
@@ -287,10 +329,47 @@ mod tests {
         ]))
         .unwrap();
         assert!(parsed.print_code);
+        assert!(!parsed.show_code);
         assert_eq!(parsed.ws_listen, None);
         assert_eq!(parsed.folder, "/data");
         assert_eq!(parsed.listen, "[::]:47830");
         assert_eq!(parsed.public, "relay.example:47830");
+    }
+
+    #[test]
+    fn parse_args_accepts_show_code_flag() {
+        let parsed = parse_args(&argv(&[
+            "--show-code",
+            "/data",
+            "[::]:47830",
+            "relay.example:47830",
+        ]))
+        .unwrap();
+        assert!(parsed.show_code);
+        assert!(!parsed.print_code);
+        assert_eq!(parsed.public, "relay.example:47830");
+    }
+
+    #[test]
+    fn existing_code_reads_initialized_folder_and_refuses_empty_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = existing_code(dir.path(), "relay.example:47830").unwrap_err();
+        assert!(err.to_string().contains("not initialized"));
+        assert!(!dir.path().join("relay.sqlite3").exists());
+        assert!(!dir.path().join("token").exists());
+
+        let identity = PeerStore::open(dir.path().join("relay.sqlite3"), Arc::new(NoKeystore))
+            .unwrap()
+            .transport_identity()
+            .unwrap();
+        let (tok, created) = token(&dir.path().join("token")).unwrap();
+        assert!(created);
+        let expected = RelayCode::new("relay.example:47830", identity.pin(), *tok)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let shown = existing_code(dir.path(), "relay.example:47830").unwrap();
+        assert_eq!(shown.as_str(), expected.as_str());
     }
 
     #[cfg(not(feature = "relay-ws"))]

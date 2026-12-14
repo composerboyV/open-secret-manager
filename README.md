@@ -25,7 +25,7 @@ end to end over pinned TLS 1.3 with hybrid post-quantum key exchange
 (`OSK2`: `X25519 + ML-KEM-768`), directly on a local network, over your own
 VPN, or through a relay you run yourself (`osm-relay`), which passes the
 encrypted connections along and can read nothing of them
-([reaching devices](docs/reaching-devices.md)).
+([reaching devices](docs/reaching-devices.md), [Docker Compose / Fly.io self-hosting kit](packaging/relay/README.md)).
 
 **Status.** A young project. Its maintainer uses it on their own computer
 and phone, but nobody outside the project has reviewed its design or code

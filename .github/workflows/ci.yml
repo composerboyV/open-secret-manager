@@ -62,7 +62,7 @@ jobs:
           cargo --version
       - name: Shell syntax and Rust formatting
         run: |
-          for script in scripts/*.sh apps/mobile/*/*.sh; do sh -n "$script"; done
+          for script in scripts/*.sh apps/mobile/*/*.sh packaging/relay/*.sh; do sh -n "$script"; done
           cargo fmt --all -- --check
           cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all -- --check
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check

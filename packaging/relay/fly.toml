@@ -1,0 +1,50 @@
+# Template for running `osm-relay` on Fly.io.
+# Replace `your-osm-relay` in both `app` and `RELAY_PUBLIC`, and pick a
+# `primary_region` near your devices (for example `iad`, `fra`, `nrt`, `sjc`).
+# See packaging/relay/README.md.
+
+app = "your-osm-relay"
+primary_region = "iad"
+
+[build]
+dockerfile = "Dockerfile"
+
+[env]
+RELAY_PUBLIC = "your-osm-relay.fly.dev:47830"
+# Browser WebSocket adapter for Track 1/2 browser extensions (`wss://<app>.fly.dev/osm-relay`).
+# Leave empty to run native TCP only.
+RELAY_WS_LISTEN = "[::]:8080"
+RELAY_WS_TRUST_PROXY_HEADER = "fly-client-ip"
+
+# Persistent volume storing `relay.sqlite3` and `token` (one volume => one machine).
+[mounts]
+source = "relay_data"
+destination = "/data"
+
+# Native TCP relay on 47830 (devices run pinned X25519MLKEM768 + Ed25519 mTLS inside).
+[[services]]
+protocol = "tcp"
+internal_port = 47830
+auto_stop_machines = "off"
+auto_start_machines = false
+min_machines_running = 1
+
+[[services.ports]]
+port = 47830
+
+# Browser WebSocket (`wss://`) on 443: Fly terminates outer WebPKI TLS while
+# inner relay control frames and peer sessions remain end-to-end PQ-mTLS encrypted.
+[[services]]
+protocol = "tcp"
+internal_port = 8080
+auto_stop_machines = "off"
+auto_start_machines = false
+min_machines_running = 1
+
+[[services.ports]]
+port = 443
+handlers = ["tls", "http"]
+
+[[vm]]
+size = "shared-cpu-1x"
+memory = "256mb"

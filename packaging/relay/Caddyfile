@@ -1,0 +1,16 @@
+{$RELAY_HOST} {
+	# Only expose the exact WebSocket relay endpoint; return 404 everywhere else.
+	# Outer TLS satisfies browsers' wss:// requirement while every relay control
+	# frame and peer session remains inside a second pinned X25519MLKEM768 +
+	# Ed25519 mutual TLS 1.3 tunnel.
+	handle /osm-relay {
+		reverse_proxy osm-relay:8080 {
+			# Flush binary WebSocket frames immediately without buffering.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

@@ -1,0 +1,10 @@
+# Only what `osm-relay`'s container build needs: the root Rust workspace and
+# the relay entrypoint script.
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo
+!crates
+!apps/native-host
+!packaging/relay/entrypoint.sh
+**/target
