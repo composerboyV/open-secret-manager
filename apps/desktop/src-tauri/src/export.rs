@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Exporting the unlocked vault as an unencrypted FIDO CXF 1.0 JSON file.
 //!
 //! Because FIDO CXF JSON is plaintext, the owner must confirm this device's

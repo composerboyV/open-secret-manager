@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import XCTest
 
 /// Filling and saving in real Safari, not a stand-in: run by

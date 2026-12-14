@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What this computer last saw its vault's file hold, kept in the system's
 //! keystore, where an earlier copy of the file put in its place cannot set
 //! it back: the number of rows the file never changes or removes

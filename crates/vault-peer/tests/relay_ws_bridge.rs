@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! M3 integration tests: verifies `osm-relay`'s WebSocket adapter (`relay-ws`)
 //! bridging a pure-Rust `osm-peer-tls` WebSocket client to an unmodified native
 //! TCP `osm-vault-peer` device, plus CSWSH Origin rejection, non-binary frame

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Checks every dependency of the project against `dependency-policy.json`:
 // its license must be one a GPL-3.0 program may include, and it must come
 // from the official registry (or be one of this repository's own crates).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Zero-SQLite pure-Rust standalone vault engine for Track 2 (`ADR 0002`).
 //!
 //! Compiles on both native targets and `wasm32-unknown-unknown` with

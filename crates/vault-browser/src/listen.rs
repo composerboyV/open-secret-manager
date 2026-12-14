@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use std::{io, time::Duration};
 
 use osm_browser_link::{

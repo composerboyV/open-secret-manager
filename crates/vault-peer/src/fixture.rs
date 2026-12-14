@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What the frozen-format tests of this crate share. Each area's test, in a
 //! `fixtures` module beside the code it freezes, builds its messages from
 //! inputs anyone can write down and compares them with a file under

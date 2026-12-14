@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Bringing in the logins another app exported: Bitwarden, Proton Pass,
 //! FIDO CXF, 1Password, KeePassXC, Chrome, or Firefox.
 //!

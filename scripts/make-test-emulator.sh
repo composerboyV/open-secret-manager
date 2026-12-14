@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Makes the Android emulator the phone tests run on, `osm-test`, in the
 # folder ANDROID_AVD_HOME names, which keeps it out of the owner's own
 # list: Android 16 with Google APIs on a Pixel 9 profile, a 6 GB data

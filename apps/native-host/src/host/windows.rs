@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The host's side of the session's named pipe.
 //!
 //! The pipe's name and a secret are in a file in the account's data folder

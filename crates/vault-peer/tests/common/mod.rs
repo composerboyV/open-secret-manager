@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Runs `osm-peer` processes and follows their keyword output lines.
 
 #![allow(dead_code)]

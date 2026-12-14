@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The disaster-recovery exercise, through the real commands on the mock
 //! runtime: a backup saved on one device brings the vault back on a new
 //! one after every device is lost, a vault file that cannot be opened is

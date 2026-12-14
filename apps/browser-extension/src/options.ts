@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The extension's options:
 // 1. Access to all https sites (passkeys and cross-origin payment card frames).
 // 2. Track 1 remote-device pairing (`OSM-BROWSER1-` + 6-digit SAS over relay)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 
 /// An unlock's password field and buttons, in the app and in the fill screen.

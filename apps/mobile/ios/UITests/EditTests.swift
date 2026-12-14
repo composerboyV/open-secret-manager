@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import XCTest
 
 /// Writing on the phone through the app's screens, over the real shared

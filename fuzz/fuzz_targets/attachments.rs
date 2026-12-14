@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Fuzz target for ADR-0004 encrypted file attachment parsers and streaming
 //! chunk verification:
 //! - mode 0: `AttachmentDescriptor` JSON deserialization + `validate()` + canonical round-trip

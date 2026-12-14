@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! An origin, as a browser or a stored login's address gives it. Reading
 //! never fails but by refusing; an origin read is written back exactly as
 //! it was given; and the origin of an address reads again as itself.

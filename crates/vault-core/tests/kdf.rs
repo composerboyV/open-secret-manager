@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The cost of guessing a vault's password, as a release build keeps it: a
 //! vault file whose header asks for less than 64 MiB or 3 passes of
 //! Argon2id is refused before the password is hashed, so whoever can write

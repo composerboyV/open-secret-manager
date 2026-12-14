@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Pure-Rust sans-IO WebSocket/TCP relay multiplexer for Track 2 non-voting
 //! Raft learner enrollment (`LearnerJoinDriver`) and unlocked-only control +

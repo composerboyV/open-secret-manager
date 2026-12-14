@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // A site's passkeys, the whole path in a real browser as for a login's
 // fill (fill.test.mjs): the built extension with access to all sites, the
 // real host, the stand-in for the desktop app serving a real vault, and a

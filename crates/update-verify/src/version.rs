@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Canonical release versions, platforms, tags, and artifact target rules.
 
 use std::fmt;

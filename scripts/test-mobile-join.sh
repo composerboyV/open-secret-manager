@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Joins a phone app to a desktop-side device on this machine, over the
 # network, as a phone joins a computer: the desktop (`osm-peer device`)
 # makes a vault with one item and invites a device without a vote; the

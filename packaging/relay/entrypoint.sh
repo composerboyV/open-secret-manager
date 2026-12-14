@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Starts `osm-relay` on its persistent `/data` volume as the unprivileged `osm`
 # user.
 #

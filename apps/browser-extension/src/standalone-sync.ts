@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Ephemeral, unlocked-only WebSocket relay multiplexer for Track 2 standalone
 // non-voting Raft learner enrollment and Sync v2 (`vault.html`).
 //

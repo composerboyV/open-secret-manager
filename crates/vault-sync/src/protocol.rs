@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 

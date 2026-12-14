@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 
 /// The fill or save screen: who asks, an unlock, and what may be filled, or

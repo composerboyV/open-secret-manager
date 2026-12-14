@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Measures how much memory the iOS app and its AutoFill extension use when
 # they unlock a vault made at the real password-hashing cost (Argon2id,
 # 64 MiB), in a simulator of their own: iOS ends an AutoFill extension

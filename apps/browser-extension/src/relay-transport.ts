@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Track 1 remote-device transport for the browser extension: dials an
 // `osm-relay --ws-listen` endpoint on demand over ephemeral WebSockets,
 // runs RFC 10024 `X25519MLKEM768` + Ed25519 pinned mutual TLS 1.3 inside the

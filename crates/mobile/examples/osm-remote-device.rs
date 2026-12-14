@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Stand-in mobile device driven over stdin/stdout for headless browser E2E
 //! tests of Track 1 (remote browser fill over `osm-relay --ws-listen` with no
 //! local native messaging host).

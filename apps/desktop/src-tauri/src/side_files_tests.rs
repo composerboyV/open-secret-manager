@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The files the desktop app keeps beside the vault, and the names of its
 //! archive folders, against what anyone able to write to its data folder
 //! could leave there: frozen fixtures of the files as this code writes

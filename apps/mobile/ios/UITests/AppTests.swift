@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import XCTest
 
 /// The app's screens over the real shared code, in a simulator. Before each

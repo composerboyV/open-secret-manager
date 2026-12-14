@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Passkeys: the WebAuthn credentials a login keeps, and the authenticator
 //! that makes and uses them.
 //!

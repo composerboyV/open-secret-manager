@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Opt-in 2-of-2 verified update check, download, and installer handoff
 //! (ADR-0003).
 //!

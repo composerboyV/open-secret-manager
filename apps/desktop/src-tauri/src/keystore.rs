@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The system's keystore on the desktop, which seals this device's TLS key
 //! (see `osm_vault_peer::Keystore`): the login Keychain on macOS, the
 //! Secret Service (GNOME Keyring, KWallet) on Linux, the Credential Manager

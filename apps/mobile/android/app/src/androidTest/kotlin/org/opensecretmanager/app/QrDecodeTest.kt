@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.opensecretmanager.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4

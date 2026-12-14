@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Builds the macOS release of the desktop app from the current commit and
 # puts in dist/macos/<commit>/: the disk image holding the app, its SHA-256,
 # the list of the app's files without signatures (app-contents.sha256, what

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Track 1 end-to-end integration and security tests:
 //! verifies pure-Rust `osm-peer-tls` browser pairing (`OSM-BROWSER1-` + 6-digit
 //! SAS over `b'B' || b'P'`), remote login fill (`b'B' || 0x16` -> `Desk` ->

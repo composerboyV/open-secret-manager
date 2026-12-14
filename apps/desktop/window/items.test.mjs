@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The window's items and the panels used every day, driven as the owner
 // would, in the browser preview.
 

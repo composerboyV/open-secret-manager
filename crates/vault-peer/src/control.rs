@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Couples a vault to its membership control plane.
 //!
 //! Committed control state decides which devices may write, which key

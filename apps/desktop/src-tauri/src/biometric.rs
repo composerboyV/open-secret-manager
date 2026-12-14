@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Opt-in biometric / Windows Hello vault unlock on desktop.
 //!
 //! Keeps this device's vault password encrypted beside the vault in

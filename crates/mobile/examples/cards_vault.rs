@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A copy of a frozen vault with a card, an identity and a login with a
 //! passkey added, for the phone apps' tests of an item's other fields and
 //! passkeys: the frozen vaults hold none of them, and a phone cannot make

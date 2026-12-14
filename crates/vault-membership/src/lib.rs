@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The vault's membership control plane, on OpenRaft.
 //!
 //! Enrollment and removal of devices are decided by a Raft majority of the

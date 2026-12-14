@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Multi-vault workspace management for the desktop shell (ADR-0005).
 //!
 //! Each registered slot (`"default"` or random 16-hex-char ID, max 8 per device)

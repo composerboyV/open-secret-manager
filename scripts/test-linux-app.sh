@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # The real desktop app, end to end, on Linux in a container: built in debug
 # with its window built in, then driven through that window by tauri-driver
 # and WebKitWebDriver on a virtual display, as several devices each with a

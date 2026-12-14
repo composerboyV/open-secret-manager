@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-License-Identifier: GPL-3.0-only
 
 mod archive;
 mod attachments;

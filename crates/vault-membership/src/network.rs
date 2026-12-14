@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Raft RPC delivery.
 //!
 //! Devices exchange [`ControlRpc`]s: OpenRaft's append, vote, and snapshot

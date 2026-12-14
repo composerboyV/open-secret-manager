@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // WebAuthn Level 3 PRF fast-unlock helper for Track 2 standalone vault mode.
 //
 // Design:

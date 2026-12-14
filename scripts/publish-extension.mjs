@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-only
 // Uploads a new version of the browser extension to the two stores, from
 // what scripts/package-extension.sh put in dist/extension/<commit>/.
 //

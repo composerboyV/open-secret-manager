@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use std::collections::{BTreeMap, HashMap};
 
 use base64ct::{Base64UrlUnpadded, Encoding};

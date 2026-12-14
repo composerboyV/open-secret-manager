@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // TypeScript definitions matching the wasm-bindgen exports of
 // `crates/wasm-bridge/src/lib.rs` so the extension typechecks and tests even
 // in environments where `target/wasm-pkg-web` has not been built.

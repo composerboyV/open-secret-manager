@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What the session crate hears from logind, against a stand-in on a bus
 //! of the test's own, and what it puts on the clipboard, as another
 //! program reads it. Run in a Linux container by `scripts/test-linux.sh`,

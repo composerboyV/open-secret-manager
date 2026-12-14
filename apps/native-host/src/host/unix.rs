@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The host's side of the session's Unix socket.
 
 use std::{

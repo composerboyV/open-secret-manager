@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Updates the Homebrew Cask and generates the WinGet manifests for a desktop
 # release from its version and SHA-256 checksums.
 #

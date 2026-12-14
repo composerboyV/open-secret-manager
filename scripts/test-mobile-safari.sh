@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # The iOS app filling and saving in real Safari, not a stand-in, in a
 # simulator.
 #

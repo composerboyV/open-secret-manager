@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Sans-IO TLS 1.3 connection driver and canonical relay/peer framing.
 //!
 //! Operates strictly on byte slices so browser WebAssembly builds need no async

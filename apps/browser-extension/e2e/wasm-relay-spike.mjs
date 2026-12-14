@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M4 spike E2E test: loads the pure-Rust `osm-wasm-bridge` WebAssembly module
 // inside a real MV3 extension background worker in headless Chromium and
 // headless Firefox, connects over WebSocket to a live `osm-relay --ws-listen`

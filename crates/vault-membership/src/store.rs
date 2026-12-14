@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! SQLite storage for the Raft log, vote, and control state machine.
 //!
 //! Every write is one transaction with `synchronous = FULL`, and the log

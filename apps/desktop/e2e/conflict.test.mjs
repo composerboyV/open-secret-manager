@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Two devices of one vault change the same login while apart, in two
 // instances of the real app, each started alone to make its change.
 // Together again, both find the login in conflict; the owner reviews the

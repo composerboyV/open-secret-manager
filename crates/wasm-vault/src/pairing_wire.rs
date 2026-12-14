@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Wire-compatible `OSM-PAIR1-` v2 away invitation decoder, Pairing Wire v3
 //! (3-flight commit-before-reveal + 6-digit SAS + `EnrollmentGrant`), and

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust vault wire types, revision helpers, backup envelopes, and
 //! pairing/enrollment primitives shared between the native SQLite `Vault`
 //! (`storage.rs`) and the zero-SQLite `StandaloneVault` (`standalone.rs`,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Track 1 remote browser pairing and framing protocol (`b'B'` channel).
 //!
 //! Shared by both native devices (`osm-vault-peer`) and the browser extension's

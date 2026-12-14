@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Passkeys: the RP ID rule, the requests read, what is made and signed,
 //! checked against frozen values, and how a login keeps them.
 

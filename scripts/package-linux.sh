@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Builds the Linux packages (.deb and .AppImage) of the desktop app from the
 # current commit, in a container, and puts them in dist/linux/. Linux is built
 # but not verified; see docs/release.md.

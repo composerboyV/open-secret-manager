@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Compile-time pinned trust roots for Sigstore Public Good Instance and
 //! Open Secret Manager release-manifest signing keys.
 

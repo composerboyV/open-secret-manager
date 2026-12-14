@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Security-sensitive, transport-independent synchronization primitives.
 //!
 //! This crate intentionally does not implement discovery, relays, TLS sockets, or a

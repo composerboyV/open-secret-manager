@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // What the window tests share: the window as `npm run build` made it, served
 // from `dist` by a small server of the test's own, and opened in headless
 // WebKit, the engine that draws the window on macOS and Linux. Without the

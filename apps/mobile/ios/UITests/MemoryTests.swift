@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import XCTest
 
 /// The app and its AutoFill extension unlocking a vault made at the real

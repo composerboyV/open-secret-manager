@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 export type ResolvedTheme = "light" | "dark";

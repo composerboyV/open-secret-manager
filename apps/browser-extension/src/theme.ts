@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Extension-wide theme preference (`system` | `light` | `dark`) stored strictly
 // in `chrome.storage.local` (never `chrome.storage.sync`) and synced live across
 // open popup, options, and vault pages.

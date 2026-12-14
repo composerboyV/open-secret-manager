@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Runs crates' tests on an Android device or emulator that adb reaches,
 # built for arm64 with the Android NDK. Each crate's test programs and its
 # fixtures are copied to the device, and the tests are told where the

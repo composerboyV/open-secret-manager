@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Puts in place what a release of the Android app is built from, as
 # prepare.sh does, in such a way that two x86_64 Linux machines build the
 # same library from the same commit: the container of

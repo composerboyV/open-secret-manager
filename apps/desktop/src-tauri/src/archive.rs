@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Copies of a vault that were put away on this device.
 //!
 //! A copy is put away, into an `archive-<time>` folder beside the vault,

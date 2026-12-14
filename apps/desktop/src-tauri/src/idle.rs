@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The lock for want of activity while the window is hidden or covered.
 //! The window keeps the time without input while it is in view; hidden,
 //! its timers can run late, so it hands the rest of that time here, and

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A card's fields. They are kept among an item's other fields
 //! (`custom_fields`), under the names the owner reads there, which are also
 //! the names a Bitwarden import gives them. Every device reads and writes a

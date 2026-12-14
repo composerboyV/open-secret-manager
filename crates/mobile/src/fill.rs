@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Filling another app's form, or a page, from a phone, and saving what it
 //! submitted: the one place that decides what a requester is offered, what
 //! it is filled, and which login a save may go into. Each phone works out

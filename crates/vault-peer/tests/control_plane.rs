@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Devices of one vault, each a separate `osm-peer device` process with its
 //! own vault file, peer store, control-plane database, and listener on
 //! localhost. They enroll through the control plane, sync with one another,

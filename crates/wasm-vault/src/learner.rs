@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Pure-Rust, zero-SQLite, sans-IO non-voting Raft learner (`OpenRaft 0.9.25`
 //! wire-compatible) and control-plane state machine for Track 2 standalone

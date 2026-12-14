@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The frozen request IDs: a retry of a request has to be recognized as the
 //! same request by every build.
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 fn main() {
     // The app's own program is given Windows' current common controls by the
     // manifest Tauri embeds in it. The library's test program is not, and

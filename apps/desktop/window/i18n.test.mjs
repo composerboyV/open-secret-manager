@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { KO_MESSAGES } from "../src/locales/ko.ts";

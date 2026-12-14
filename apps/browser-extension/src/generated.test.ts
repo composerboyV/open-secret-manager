@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // What a page's script, the native messaging host, or a tab's address
 // could hand the extension, made by a seeded generator: the valid messages
 // changed a little or a lot, and anything else a connection can carry. Each

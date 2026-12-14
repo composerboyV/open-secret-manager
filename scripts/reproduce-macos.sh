@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Builds the macOS app of the current commit twice, each time from a fresh
 # export with nothing kept from the build before, and compares the lists of
 # the app's files without signatures. They must be the same. Takes as long

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Pairing and revision synchronization between the devices of a vault.
 //!
 //! Pairing steps and [`SyncSession`] are sans-IO: they consume and produce

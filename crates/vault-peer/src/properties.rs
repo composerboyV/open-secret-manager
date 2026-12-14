@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What a peer sends is read without a crash and is either refused or
 //! exactly what the protocol allows, and no sequence of messages makes a
 //! device do more than the protocol asks of it. The cases are new on every

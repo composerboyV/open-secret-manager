@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Minimal, zero-dependency, strict ASN.1 DER extractor for Fulcio leaf
 //! certificate SAN URI and V2 OIDC extensions (`1.3.6.1.4.1.57264.1.*`).
 //!

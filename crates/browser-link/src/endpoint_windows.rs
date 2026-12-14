@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Where the desktop session listens, and how the host finds it, on Windows.
 //!
 //! The session listens on a named pipe. Pipe names are listed for every

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # The Android app syncing with a desktop-side device through a relay, once
 # neither can reach the other directly, on a running emulator.
 #

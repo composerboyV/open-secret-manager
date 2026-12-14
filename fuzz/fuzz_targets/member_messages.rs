@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What a device reads from another before either is known to be a member,
 //! and from a relay: the members' opening exchange, an inviter's last
 //! answer to a joiner, a relay's messages, each refused or the one form of

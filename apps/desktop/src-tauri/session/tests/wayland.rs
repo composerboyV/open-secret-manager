@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What the session crate puts on the clipboard under a Wayland compositor
 //! that offers the data-control protocol (wlroots, KDE), as a Wayland
 //! program pastes it. Through Xwayland, Wayland programs were given nothing

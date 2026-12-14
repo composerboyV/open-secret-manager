@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The system's notifications reach a process through its main thread's
 //! run loop, which the app's windowing runs. The test harness runs tests on
 //! other threads, so this test is a program of its own, on the main thread.

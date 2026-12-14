@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Bounded, streaming, content-addressed encrypted file attachments (ADR-0004).
 //!
 //! File bytes never live inside `vault.sqlite3` or append-only `revisions`.

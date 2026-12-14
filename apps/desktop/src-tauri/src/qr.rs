@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! An invitation drawn as a QR code, for a phone to scan instead of the
 //! owner pasting it. The code holds the invitation's text itself, so a phone
 //! reads exactly what it would have been given pasted, and checks it the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Pull-only encrypted attachment blob synchronization (`osm-blob-sync-v1\0`, ADR-0004).
 //!
 //! Security boundary:

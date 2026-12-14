@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { base64url, CHANNEL, creationJSON, isAnswer, isAsk, isForTheApp, isOutcome, isWithdraw, outcomeOf, requestJSON, siteKeyOf, unbase64url, waitFor } from "./passkey.ts";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Devices, pairing, and sync for the desktop shell.
 //!
 //! Which devices belong to a vault is decided by its control plane, in

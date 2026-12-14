@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Runs the native messaging host as a process, as a browser would: framed
 //! JSON on its standard input and output, the extension named on its
 //! command line. The desktop session it talks to is either a stand-in that

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust pinned mutual TLS 1.3 (`X25519MLKEM768` + Ed25519) for native and
 //! `wasm32-unknown-unknown` Open Secret Manager clients.
 //!

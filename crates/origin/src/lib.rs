@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The origin a login may be filled into.
 //!
 //! A login is filled only into a page whose origin is exactly the origin of

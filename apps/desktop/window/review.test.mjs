@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // What the owner decides in the window: changes held because a device
 // outside the vault wrote them, and versions of an item changed on two
 // devices at once. The preview has them when its address asks.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What the browser extension, the native messaging host, and the desktop
 //! session say to each other when the owner asks for a login or, since
 //! Phase 17, a card to be filled into a page.

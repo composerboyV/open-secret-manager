@@ -84,9 +84,11 @@ surface. The project explicitly does **not** intend to:
    with live manual screen-reader sessions (VoiceOver, TalkBack, NVDA/Orca).
 3. **Additional maintainers and OpenSSF Gold readiness:** Onboard at least one
    independent co-maintainer/reviewer so pull requests have two-person review
-   (`bus_factor >= 2`, `two_person_review >= 50%`), add per-file SPDX
-   license/copyright headers where appropriate, and raise automated statement
-   and branch coverage toward OpenSSF Gold targets.
+   (`bus_factor >= 2`, `two_person_review >= 50%`); per-file
+   `SPDX-License-Identifier: GPL-3.0-only` headers are now enforced in CI
+   (`scripts/check-spdx.mjs`) and automated LLVM coverage (`scripts/coverage.sh`,
+   currently ~87.8% production line coverage across core security crates) tracks
+   progress toward OpenSSF Gold statement/branch targets.
 4. **Additional vault capabilities within the strict security boundary:**
    Bounded encrypted file attachments ([ADR-0004](docs/adr/0004-encrypted-file-attachments.md))
    and cryptographically isolated multi-vault workspaces with simultaneous unlock

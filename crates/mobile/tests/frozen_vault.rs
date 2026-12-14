@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The interface on a copy of the frozen format 7 vault, whose password and
 //! contents are written down (`crates/vault-core/fixtures`). The Swift and
 //! Kotlin tests on the simulator and the emulator check the same things

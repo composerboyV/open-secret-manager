@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Default stub used by `tsc`, unit tests, and extension builds when the
 // compiled `osm-wasm-bridge` package (`target/wasm-pkg-web`) is absent.
 // When `target/wasm-pkg-web` is present, `build.mjs` replaces this import

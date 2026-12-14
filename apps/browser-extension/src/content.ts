@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Put into a page's documents, the page itself and the frames in it the
 // extension may reach, when the owner asks for a fill there. It finds the
 // login form (in the page itself only) and a card form's fields, and later

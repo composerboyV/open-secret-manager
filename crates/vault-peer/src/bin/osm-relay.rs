@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A relay for a vault's devices, run by the owner on a machine their
 //! devices can all reach: a rented server, or a computer at home with a port
 //! forwarded to it. It passes bytes between devices that cannot reach each

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // A check by hand of the whole thing with the real desktop app: opens a
 // headless Chromium with the built extension, registered with the real
 // host, for the account the app is running for; opens a test login page at

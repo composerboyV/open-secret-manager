@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The app's end of filling a login, or a card, into a browser page.
 //!
 //! While the app is open it listens on a socket in its data folder, which

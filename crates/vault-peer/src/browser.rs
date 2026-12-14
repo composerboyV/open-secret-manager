@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Track 1 remote browser pairing and fill transport (`b'B'` channel).
 //!
 //! Paired thin browser extensions are stored in their own SQLite database

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Every check the project has, in one place; the Windows ones run in CI
 # too (.github/workflows/windows.yml). Run this before a commit and before
 # a release.
@@ -81,6 +82,9 @@ node --test scripts/publish-extension.test.mjs
 
 step "Localization catalogs"
 node --test scripts/check-i18n.test.mjs
+
+step "SPDX license headers"
+node scripts/check-spdx.mjs
 
 step "Dependencies"
 if [ "$network" = yes ]; then

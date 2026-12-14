@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Desktop shells, each with its own vault, peer store, and control-plane
 //! database, run a vault's control plane over localhost through the real
 //! commands and events. The mock runtime stands in for the webview; the

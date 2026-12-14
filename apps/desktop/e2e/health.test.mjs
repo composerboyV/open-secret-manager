@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Which logins need attention, in the real app: its shell judges the
 // passwords, and the window shows what it says (and never a password).
 

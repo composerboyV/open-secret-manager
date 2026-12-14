@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What the desktop app needs from the system that Tauri does not give it:
 //! notice that the owner's session went away from the app (the computer
 //! sleeping, the displays sleeping, the screen locking, the screen saver

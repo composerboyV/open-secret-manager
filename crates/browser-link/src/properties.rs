@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What arrives from the other side of a fill is read without a crash, and
 //! is either refused or exactly what the protocol allows. The cases are new
 //! on every run; a failing one is kept in `proptest-regressions/`.

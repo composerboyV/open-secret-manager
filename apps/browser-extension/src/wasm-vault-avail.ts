@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Tiny availability flag separated from `wasm-vault-impl.ts` so `background.ts`
 // and `options.ts` can check whether `osm-wasm-vault` is bundled without pulling
 // any wasm-bindgen glue into their bundles. Replaced by `build.mjs` when

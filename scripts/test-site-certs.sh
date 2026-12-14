@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Makes, once, the certificates of the phone tests' test site in a folder
 # kept between runs: a certificate authority made for these tests only
 # (ca.crt; its key is deleted once it has signed) and the site's

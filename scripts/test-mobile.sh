@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Runs the phone tests on a simulator and an emulator.
 #
 #   scripts/test-mobile.sh [ios [Class or Class/method ...]] [android] [join] [join-ios] [relay]

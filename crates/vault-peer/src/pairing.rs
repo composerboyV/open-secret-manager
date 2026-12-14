@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Owner-confirmed pairing of a new device with an existing vault.
 //!
 //! 1. The inviter issues an [`Invitation`] and shows it out of band (for

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The interface the phone apps use: one device of a vault, which joins
 //! from another device by invitation, unlocks with its own password, shows
 //! and copies what the vault holds, and stays in sync while the app is

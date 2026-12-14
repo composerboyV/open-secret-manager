@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! One synchronization exchange between two copies of a vault.
 //!
 //! Both sides open with `Hello` and a `Summary`: a digest of each of 256

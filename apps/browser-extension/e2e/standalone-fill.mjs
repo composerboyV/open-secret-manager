@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Track 2 end-to-end test in a real browser with ZERO desktop app, ZERO native
 // messaging host, ZERO phone, and ZERO relay:
 // loads the REAL built extension (`dist/chromium` or `dist/firefox`) bundled

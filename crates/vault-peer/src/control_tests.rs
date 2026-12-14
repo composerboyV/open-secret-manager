@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Vaults coupled to a real control plane: OpenRaft nodes with SQLite
 //! storage on an in-process network, pairing messages through the real
 //! frame encoding, and revisions exchanged by sync sessions.

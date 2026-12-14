@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Portable FIDO Credential Exchange Format (CXF 1.0) JSON exporter.
 //!
 //! Exports live (non-deleted) vault items into canonical unencrypted FIDO CXF

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M2 verification and benchmark harness for `osm-wasm-bridge` in Node's V8
 // WebAssembly runtime.
 //

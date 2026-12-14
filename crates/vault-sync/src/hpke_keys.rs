@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use hpke::{
     aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256, setup_receiver, setup_sender,
     Deserializable, Kem as KemTrait, OpModeR, OpModeS, PskBundle, Serializable,

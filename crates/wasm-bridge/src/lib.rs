@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Thin `wasm-bindgen` exports over [`osm_peer_tls`] for browser extensions.
 //!
 //! This crate's own code has no `unsafe`; `wasm-bindgen`'s macro expansions

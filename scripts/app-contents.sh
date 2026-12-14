@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Lists every file of a macOS app with its SHA-256, after taking the code
 # signatures out of a copy, so that two builds of one commit can be compared
 # whether, and by whom, they were signed.

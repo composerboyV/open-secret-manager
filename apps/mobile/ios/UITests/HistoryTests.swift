@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import XCTest
 
 /// An item's history and the items deleted, through the app's screens over

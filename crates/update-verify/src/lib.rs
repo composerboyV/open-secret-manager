@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust sans-IO 2-of-2 cryptographic update verifier for Open Secret
 //! Manager (ADR-0003).
 //!

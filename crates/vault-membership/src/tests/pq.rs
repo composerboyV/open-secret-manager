@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Post-quantum hybrid (`OSK2`: X25519 + ML-KEM-768) recipient keys,
 //! `RegisterPqKey`, `RotateKey`, anti-downgrade validation, and frozen
 //! control-plane wire vectors (`fixtures/pq.json`).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A relay the owner runs, through which a vault's devices reach each other
 //! when neither can open a connection to the other: a phone on mobile data
 //! and a computer at home, or two computers in two homes.

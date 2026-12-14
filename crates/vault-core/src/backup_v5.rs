@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Streaming single-file encrypted backup container (`OSM-BACKUP` v5, ADR-0004).
 //!
 //! Layout:

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Builds the Android release of the phone app from the current commit, in a
 # container that is x86_64 Debian as F-Droid's build server is
 # (packaging/android/Dockerfile), signs it here, and puts in

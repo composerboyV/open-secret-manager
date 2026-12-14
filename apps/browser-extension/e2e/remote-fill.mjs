@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Track 1 end-to-end test in a real browser with ZERO native messaging host:
 // loads the REAL built extension (`dist/chromium` or `dist/firefox`) without
 // registering `osm-native-host`, pairs it with a real `osm_mobile::Device`

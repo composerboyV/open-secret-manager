@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! End-to-end test of `osm_mobile::Device`'s Track 1 remote browser API:
 //! pairing via `OSM-BROWSER1-` + 6-digit SAS, approving a remote login fill
 //! through `Desk` over `b'B'`, and revoking the paired browser immediately.

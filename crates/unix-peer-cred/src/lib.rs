@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Isolated Unix domain socket peer UID inspection.
 //!
 //! Keeps the minimal `unsafe` OS call (`getpeereid` on macOS/BSD,

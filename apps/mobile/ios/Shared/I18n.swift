@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import Foundation
 
 /// Looks up a localized string in the active bundle's `Localizable.strings`,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Exporting the unlocked vault as FIDO CXF 1.0 JSON through the desktop
 //! backend's own command code on the mock runtime: password verification,
 //! write-only UI summary, passkey toggle, refusal to overwrite existing files,

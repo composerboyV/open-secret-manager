@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";

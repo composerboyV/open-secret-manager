@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Secrets stay out of what is printed: the debug form of every value that
 //! holds one, and the errors the core returns.
 

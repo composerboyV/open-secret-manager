@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Lazy-loaded `wasm-bindgen` exports over [`osm_vault_core::StandaloneVault`]
 //! for Track 2 (opt-in hardened standalone browser extension, ADR 0002).
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust `rustls` TLS 1.3 [`CryptoProvider`] for native and
 //! `wasm32-unknown-unknown` targets.
 //!

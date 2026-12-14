@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Generates the Kotlin and Swift bindings from the built library; see
 //! `scripts/mobile-bindings.sh`.
 

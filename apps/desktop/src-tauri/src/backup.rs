@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Backups the owner saves and restores, and a forgotten password.
 //!
 //! A backup is one file holding every item with its history, written by

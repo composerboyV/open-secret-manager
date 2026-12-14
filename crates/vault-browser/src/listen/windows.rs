@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The session's named pipe. Its name and a secret are made fresh each time
 //! the session starts and written to a file in the account's data folder.
 //! The name can be seen by any account, so a connection is served only once

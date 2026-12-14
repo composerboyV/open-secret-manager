@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Reads the frozen files under `fixtures/`: a vault and a backup written
 //! by each storage format's own code, at the last commit that wrote that
 //! format (`examples/make_fixture.rs`). They are never made again; a test

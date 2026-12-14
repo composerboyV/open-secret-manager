@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! An earlier copy of the vault's file put in its place, found at the next
 //! unlock from what this computer kept, outside the file, of what the file
 //! held: through the real commands on the mock runtime, with the keystore

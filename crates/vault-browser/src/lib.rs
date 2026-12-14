@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The desktop session's end of filling a login, or a card, into a browser
 //! page, and of a page's request for a passkey (Phase 18, stop 6).
 //!

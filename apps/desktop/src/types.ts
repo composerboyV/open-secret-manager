@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /** Why a password is called weak (`osm_vault_core::health::Weakness`). */
 export type WeakReason = "too_short" | "one_kind" | "common" | "holds_own_name";
 /** Which logins hold a weak password or share one: ids and reasons, never a password. */

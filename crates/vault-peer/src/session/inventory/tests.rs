@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Comparing what two devices hold, without a vault: what is found missing
 //! is exactly the difference, a peer's IDs are taken only in their one
 //! form, and no message grows with the size of the vault.

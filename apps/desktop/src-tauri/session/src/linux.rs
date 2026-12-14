@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use std::{
     os::unix::fs::MetadataExt,
     sync::{Arc, Mutex, PoisonError},

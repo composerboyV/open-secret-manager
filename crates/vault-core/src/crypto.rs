@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use chacha20poly1305::{

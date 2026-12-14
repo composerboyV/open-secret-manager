@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The frozen pairing formats: the invitation's text, the join request, the
 //! transcript both sides hash, the short code, and the enrollment grant.
 

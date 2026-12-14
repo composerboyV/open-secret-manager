@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! Pure-Rust sans-IO Sync v2 state machine over [`osm_vault_core::StandaloneVault`].
 //!

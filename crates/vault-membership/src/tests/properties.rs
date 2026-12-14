@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The state machine under any sequence of entries: membership entries,
 //! which carry no signature and may say anything, and requests and
 //! completions of every kind, valid or not. Whatever the log holds, keys

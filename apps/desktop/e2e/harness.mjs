@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // What the end-to-end tests share: the real desktop app, built by
 // `tauri build --debug --no-bundle`, driven through its own window by
 // tauri-driver and WebKitWebDriver on Linux, on a virtual display. Each

@@ -84,6 +84,10 @@ jobs:
           node --test scripts/publish-extension.test.mjs
       - name: Offline dependency policy
         run: node scripts/dependencies.mjs --offline
+      - name: SPDX license headers and i18n catalogs
+        run: |
+          node scripts/check-spdx.mjs
+          node --test scripts/check-i18n.test.mjs
 
   macos:
     name: macOS (Rust, session, WebKit window tests)

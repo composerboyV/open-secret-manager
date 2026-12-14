@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Writes app/src/main/res/raw/trusted_browsers.json from the list Google
 // publishes of the apps a password manager may trust to report the origin
 // of the web page it shows (the browsers and a few others), each with the

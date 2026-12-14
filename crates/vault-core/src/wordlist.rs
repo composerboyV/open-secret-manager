@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Built-in 1,024-word English list for passphrase generation (10 bits of
 //! entropy per word). All entries are sorted, unique, lowercase ASCII words.
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Length-prefixed frames, bounded on both hops.
 //!
 //! Between the browser and the host the prefix is the browser's: 32 bits in

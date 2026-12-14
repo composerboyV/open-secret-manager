@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Toolbar popup (and dedicated passkey prompt window in Tier 2 standalone mode).
 //
 // - Tier 1 (Desktop native host / Track 1 remote phone): starts a fill on open

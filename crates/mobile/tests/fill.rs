@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What a phone fills and saves, decided in one place: a page gets only the
 //! logins for its origins, an app only those the owner chose for it, and a
 //! save goes only into a login the same form could be filled with. These

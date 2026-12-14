@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // What the extension and the native messaging host say to each other, and
 // the checks the extension makes on what comes back. Nothing here touches a
 // browser API, so it can be tested on its own.

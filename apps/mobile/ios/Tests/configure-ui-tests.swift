@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Writes the configuration XCTest's runner reads to run UI tests, as Xcode
 // does when it runs them itself. scripts/test-mobile.sh runs the UI tests
 // this way in a simulator of its own device set, which xcodebuild cannot

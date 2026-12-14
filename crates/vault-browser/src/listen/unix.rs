@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The session's Unix socket: a file in the account's data folder, which
 //! only connections from this account may use.
 

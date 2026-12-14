@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Runs in the page's own world, at the start of the page itself (never in
 // a frame), and only once the owner gave the extension access to all sites
 // on its options page. It puts Open Secret Manager in front of the

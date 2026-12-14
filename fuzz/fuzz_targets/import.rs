@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A file from another password manager, as the owner imports it, plus TOTP
 //! `otpauth://` / Base32 inputs: read in each of the formats, it is a preview
 //! or refused, never a crash. The first byte picks the format.

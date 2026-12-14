@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Offline Sigstore v0.3 bundle verification (`application/vnd.dev.sigstore.bundle.v0.3+json`).
 //!
 //! Verifies:

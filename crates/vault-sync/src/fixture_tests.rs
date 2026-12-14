@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The frozen formats of this crate: an epoch-key envelope as it is stored
 //! in the control plane's log and state, and how an invitation's token is
 //! kept. `fixtures/vectors.txt` holds inputs and what this code made of

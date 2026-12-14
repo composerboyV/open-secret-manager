@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The frozen answer to a join request, and a frozen peer store: the file
 //! that holds a device's TLS identity, which has to keep identifying the
 //! device to the others under every later build.

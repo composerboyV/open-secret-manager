@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The whole path in a real browser: the built extension in headless
 // Chromium, the real native messaging host started by the browser, and the
 // stand-in for the desktop app serving a real vault. The owner is played by

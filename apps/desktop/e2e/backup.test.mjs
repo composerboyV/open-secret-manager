@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // A backup saved through the system's file dialog, and restored from it on
 // another device that has no vault, as the owner would after losing every
 // device: the real app, its real dialogs, its real files. Before it, the

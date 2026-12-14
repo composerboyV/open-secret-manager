@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The phone interface through its generated Swift bindings, on a copy of
 // the frozen format 7 vault: the same checks as
 // crates/mobile/tests/frozen_vault.rs. Run in an iOS simulator by

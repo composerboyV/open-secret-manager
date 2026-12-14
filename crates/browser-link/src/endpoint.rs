@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Where the desktop session listens, and how the host reaches it.
 //!
 //! The socket is a file in the app's data folder. What makes it a private

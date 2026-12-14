@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The frozen opening exchange of a connection between members.
 
 use serde_json::json;

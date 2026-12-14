@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A vault file whatever its bytes, as a writer of the data folder can make
 //! it: opening it refuses it or opens it, never a crash.
 #![no_main]

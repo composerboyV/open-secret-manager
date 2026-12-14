@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What two devices hold, compared without either sending all of it.
 //!
 //! Revision IDs are SHA-256 digests, so their first byte spreads them

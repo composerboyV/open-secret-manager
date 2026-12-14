@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Singleton lazy loader for the pure-Rust `osm-wasm-vault` WebAssembly module.
 // Imported ONLY by `popup.ts` (when Tier 2 standalone mode is active) and
 // `vault.ts` (dedicated standalone vault window). NEVER imported by

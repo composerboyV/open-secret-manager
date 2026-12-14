@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Builds the native messaging host and puts it where the packaging step
 // takes it from, so that a packaged app has the host beside its own
 // program. Run by `npm run tauri:build`; a development run needs none of

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // An identity's contact/address fill, end to end in a real browser: the built
 // extension, the real host, and the stand-in for the desktop app serving a
 // real vault with an identity (including a secret passport number that must

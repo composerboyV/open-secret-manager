@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Dedicated standalone vault management page (`vault.html`, Tier 2 opt-in).
 //
 // Security invariants:

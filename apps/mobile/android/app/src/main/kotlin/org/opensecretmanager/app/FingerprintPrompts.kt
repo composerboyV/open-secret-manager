@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.opensecretmanager.app
 
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG

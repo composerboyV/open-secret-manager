@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # The desktop app's own Linux code, tested on Linux in a container: what
 # the session crate hears from logind (a stand-in on a bus of the test's
 # own) and what it puts on the clipboard, as another program reads it on a

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Offline hybrid post-quantum (`Ed25519 + ML-DSA-65`, FIPS 204)
 //! release-manifest key generator, signer, and 2-of-2 verifier CLI for Open
 //! Secret Manager (ADR-0003).

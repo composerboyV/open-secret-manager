@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 use std::{collections::BTreeSet, path::Path};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

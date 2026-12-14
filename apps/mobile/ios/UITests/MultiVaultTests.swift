@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import XCTest
 
 /// Live iOS Simulator UI tests for ADR-0005 multi-vault workspaces and ADR-0004

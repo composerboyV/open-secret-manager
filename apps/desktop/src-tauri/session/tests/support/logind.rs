@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A stand-in for logind on a bus of a test's own. It holds logind's name,
 //! answers what the session crate asks (which session a process is in, the
 //! session a name or a user leads to), and sends, when told, what logind

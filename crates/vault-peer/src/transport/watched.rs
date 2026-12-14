@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! A stream that notes when bytes last moved through it, either way, so a
 //! sync session can tell a slow path, whose bytes keep moving, from one that
 //! has stopped.

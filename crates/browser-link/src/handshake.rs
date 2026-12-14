@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! How the host and the desktop session prove to each other, over a Windows
 //! named pipe, that each knows the link's secret: before the host sends a
 //! request, and before the session accepts one.

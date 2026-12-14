@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Encrypted file attachment commands for the desktop shell (ADR-0004).
 //!
 //! Security boundary:

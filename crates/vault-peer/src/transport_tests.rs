@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The pairing listener over real TLS connections on localhost.
 
 use std::{path::Path, time::Duration};

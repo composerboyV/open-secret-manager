@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Where this device can be reached: the addresses an invitation names.
 //!
 //! An invitation has room for four. Another device may reach this one on

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // A card's number as the editor and the preview read it. The shell decides
 // what is stored (`card.rs` in the core); these only say it ahead.
 

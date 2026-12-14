@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Tests scripts/publish-extension.mjs against stand-in servers of the two
 // stores, which hold what the stores' documentation says the requests are.
 // It never reads the owner's keychain (OSM_NO_KEYCHAIN) and sends nothing to

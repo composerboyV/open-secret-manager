@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Isolated Windows Named Pipe owner-only SID DACL wrapper.
 //!
 //! All other crates in the workspace enforce `#![forbid(unsafe_code)]`. This

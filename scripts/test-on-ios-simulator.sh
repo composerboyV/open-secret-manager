@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Runs crates' tests in an iOS simulator, built for it (aarch64-apple-ios-sim,
 # `rustup target add aarch64-apple-ios-sim`). The simulator is made for the
 # run in a device set of its own, booted without a window, and deleted

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Strictly local (`chrome.storage.local`) storage helpers for Track 2
 // opt-in standalone vault mode (ADR 0002).
 //

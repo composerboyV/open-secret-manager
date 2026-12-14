@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Length-prefixed frames: a 4-byte big-endian length, then a postcard body.
 //!
 //! Lengths are checked before any body is buffered, so a peer cannot make

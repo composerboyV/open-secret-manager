@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The control plane between devices over real TLS connections on
 //! localhost. Each device has its own transport identity, listener, and
 //! control-plane database; nothing is delivered in process.

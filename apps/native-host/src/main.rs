@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-License-Identifier: GPL-3.0-only
 
 //! The native messaging host: what a browser starts when the extension asks
 //! for a login to be filled.

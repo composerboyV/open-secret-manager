@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! What a browser extension sends the native host, and the frames it comes
 //! in: a login's request, a card's or a passkey's (version 2), or a
 //! withdrawal. A message is refused, naming its request only by an ID of

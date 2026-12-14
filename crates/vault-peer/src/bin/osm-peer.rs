@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Development CLI that runs one device of a vault as a process.
 //!
 //! It exists to exercise the transport and the control plane with real

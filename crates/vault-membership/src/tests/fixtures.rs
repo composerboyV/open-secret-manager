@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! The frozen control-plane formats: a node's database as a real cluster
 //! left it (`fixtures/control.sqlite3`, with the state it held in
 //! `control-state.json`), and the bytes that requests are signed over and
