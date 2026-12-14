@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -85,6 +86,10 @@ final class VaultModel: ObservableObject {
     @Published private(set) var deleted: [DeletedEntry]?
     /// The last unlock found records taken out of the vault's file.
     @Published private(set) var rowsChanged = false
+    /// Total encrypted attachment bytes stored locally for the active unlocked vault (nil when locked).
+    @Published private(set) var attachmentStorageBytes: UInt64? = nil
+    /// Count of active item attachments missing local encrypted blobs (awaiting peer sync).
+    @Published private(set) var missingAttachmentCount: UInt32 = 0
     /// The screen that changes this phone's password is open.
     @Published private(set) var passwordChange = false
     /// The FIDO CXF import screen is open.
@@ -237,6 +242,8 @@ final class VaultModel: ObservableObject {
             let attention: [String: [String]]?
             let sync: SyncStatus?
             let rowsChanged: Bool
+            let attachmentBytes: UInt64?
+            let missingAttachments: UInt32
             let paired: [PairedBrowserInfo]
             let wsUrl: String?
             let remote: (VaultSlotInfo, RemoteBrowserRequest)?
@@ -294,6 +301,8 @@ final class VaultModel: ObservableObject {
             }
             let paired = activeDevice?.pairedBrowsers() ?? []
             let wsUrl = activeScreen == .unlocked ? (try? activeDevice?.relayWsUrl()) ?? nil : nil
+            let attachmentBytes: UInt64? = activeScreen == .unlocked ? (try? activeDevice?.attachmentStorageBytes()) : nil
+            let missingAttachments: UInt32 = activeScreen == .unlocked ? ((try? activeDevice?.missingAttachmentCount()) ?? 0) : 0
             let orderedInfos = infos.sorted { ($0.slotId == activeId ? 0 : 1) < ($1.slotId == activeId ? 0 : 1) }
             var foundRemote: (VaultSlotInfo, RemoteBrowserRequest)? = nil
             for info in orderedInfos {
@@ -311,6 +320,8 @@ final class VaultModel: ObservableObject {
                 attention: attention,
                 sync: activeDevice?.syncStatus(),
                 rowsChanged: activeScreen == .unlocked && activeDevice?.rowsChanged() == true,
+                attachmentBytes: attachmentBytes,
+                missingAttachments: missingAttachments,
                 paired: paired,
                 wsUrl: wsUrl,
                 remote: foundRemote
@@ -330,6 +341,8 @@ final class VaultModel: ObservableObject {
         }
         self.sync = snap.sync
         self.rowsChanged = snap.rowsChanged
+        self.attachmentStorageBytes = snap.attachmentBytes
+        self.missingAttachmentCount = snap.missingAttachments
         self.pairedBrowsers = snap.paired
         if let wsUrl = snap.wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
         if self.remoteRequest != snap.remote?.1 || self.remoteRequestSlotId != snap.remote?.0.slotId {

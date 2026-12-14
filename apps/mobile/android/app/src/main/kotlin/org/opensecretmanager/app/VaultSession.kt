@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.opensecretmanager.app
 
 import android.content.Context
@@ -140,6 +141,10 @@ data class UiState(
     val deleted: List<DeletedEntry>? = null,
     /** The last unlock found records taken out of the vault's file. */
     val rowsChanged: Boolean = false,
+    /** Total encrypted attachment bytes stored locally for the active unlocked vault (null when locked). */
+    val attachmentStorageBytes: ULong? = null,
+    /** Count of active item attachments missing local encrypted blobs (awaiting peer sync). */
+    val missingAttachmentCount: UInt = 0u,
     /** The screen that changes this phone's password is open. */
     val passwordChange: Boolean = false,
     /** The FIDO CXF import screen is open. */
@@ -666,6 +671,16 @@ class VaultSession(private val context: Context, private val folder: File) {
         } else {
             ""
         }
+        val attachmentStorageBytes = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
+            runCatching { activeDevice.attachmentStorageBytes() }.getOrNull()
+        } else {
+            null
+        }
+        val missingAttachmentCount = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
+            runCatching { activeDevice.missingAttachmentCount() }.getOrDefault(0u)
+        } else {
+            0u
+        }
         val remotePair = findPendingRemoteRequest()
         _state.update { current ->
             current.copy(
@@ -698,6 +713,8 @@ class VaultSession(private val context: Context, private val folder: File) {
                 remoteRequestVaultName = remotePair?.first?.name,
                 remoteRequestBadgeColor = remotePair?.first?.badgeColor,
                 rowsChanged = activeScreen == Screen.UNLOCKED && activeDevice?.rowsChanged() == true,
+                attachmentStorageBytes = attachmentStorageBytes,
+                missingAttachmentCount = missingAttachmentCount,
             )
         }
     }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import AuthenticationServices
 import SwiftUI
 import UIKit
@@ -682,6 +683,32 @@ private struct SettingsList: View {
                     .accessibilityIdentifier("export-cxf")
                 row(L("Change this phone's password"), L("Only this phone's: other devices keep their own"), model.openPasswordChange)
                     .accessibilityIdentifier("change-password")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Encrypted attachments"))
+                        .foregroundStyle(.primary)
+                    if let used = model.attachmentStorageBytes {
+                        Text(L("%@ of 512 MiB used · up to 10 MiB per file", formatAttachmentSize(used)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ProgressView(value: min(Double(used) / Double(512 * 1024 * 1024), 1.0))
+                            .tint(OSM.accent)
+                    } else {
+                        Text(L("Up to 10 MiB per file · 512 MiB per vault"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if model.missingAttachmentCount > 0 {
+                        Text(
+                            model.missingAttachmentCount == 1
+                                ? L("1 attachment waiting for sync from another device")
+                                : L("%u attachments waiting for sync from another device", model.missingAttachmentCount)
+                        )
+                        .font(.caption)
+                        .foregroundStyle(OSM.warnForeground)
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityIdentifier("settings-attachment-storage")
             }
             .listRowBackground(OSM.card)
             Section(L("Appearance")) {

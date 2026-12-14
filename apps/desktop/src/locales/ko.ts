@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Korean translations for the desktop UI, keyed by the exact English source string.
 // TypeScript enforces that every t(...) call in App.tsx matches a key here, and
 // apps/desktop/window/i18n.test.mjs enforces placeholder parity and non-empty values.
@@ -1055,6 +1056,37 @@ export const KO_MESSAGES = {
   "{count} locked vaults not searched": "잠긴 볼트 {count}개는 검색하지 않았습니다",
   "Save to vault": "저장할 볼트",
   "Color {color}": "{color} 색상",
+
+  // Command palette, keyboard shortcuts & attachment storage
+  "COMMAND PALETTE": "명령 팔레트",
+  "Quick search and commands": "빠른 검색 및 명령",
+  "Search items, vaults, or actions": "항목, 볼트 또는 작업 검색",
+  "Jump to an item, vault, or action…": "항목, 볼트 또는 작업으로 이동…",
+  "Items": "항목",
+  "Vaults": "볼트",
+  "Actions": "작업",
+  "Unlocked": "잠금 해제됨",
+  "No matching items or actions": "일치하는 항목이나 작업이 없습니다",
+  "SHORTCUTS": "단축키",
+  "Keyboard shortcuts": "키보드 단축키",
+  "View keyboard shortcuts…": "키보드 단축키 보기…",
+  "Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.": "키보드로 빠른 명령 팔레트를 열고 볼트를 전환하거나 시크릿을 바로 복사할 수 있습니다.",
+  "Navigation & search": "탐색 및 검색",
+  "Items & clipboard": "항목 및 클립보드",
+  "Security & vaults": "보안 및 볼트",
+  "Focus item search": "항목 검색에 포커스",
+  "Move through item list": "항목 목록 이동",
+  "Show keyboard shortcuts": "키보드 단축키 표시",
+  "Copy selected password (clears in 30 seconds)": "선택한 비밀번호 복사 (30초 후 삭제)",
+  "Copy selected one-time code (clears in 30 seconds)": "선택한 일회용 코드 복사 (30초 후 삭제)",
+  "Lock current vault": "현재 볼트 잠그기",
+  "Switch vault workspace": "볼트 워크스페이스 전환",
+  "Close dialog or panel": "대화 상자 또는 패널 닫기",
+  "Encrypted attachment storage": "암호화 첨부 파일 저장 공간",
+  "Unlock the vault to view encrypted attachment storage.": "암호화 첨부 파일 저장 공간을 보려면 볼트 잠금을 해제하세요.",
+  "{used} of {max} used": "{max} 중 {used} 사용 중",
+  "Up to {maxFile} per file · up to 16 files per item": "파일당 최대 {maxFile} · 항목당 최대 16개",
+  "Attachments are encrypted inside this vault's local storage with independent per-attachment keys. Removed attachments are reclaimed automatically.": "첨부 파일은 파일별 독립 키로 이 볼트의 로컬 저장소에 암호화되어 보관됩니다. 제거된 첨부 파일의 공간은 자동으로 회수됩니다.",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;

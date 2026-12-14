@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Accessibility verification in the real WebKit window: landmarks, skip link,
 // accessible names on every visible control, WAI-ARIA modal focus trap +
 // Escape + focus restoration, keyboard list navigation, visible focus ring,
@@ -378,6 +379,22 @@ for (const theme of ["light", "dark"]) {
     await auditContrast(page, `${theme} generator dialog`);
     await page.keyboard.press("Escape");
     await page.locator(".generator-modal").waitFor({ state: "detached" });
+
+    // Command palette dialog
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog", { name: "Quick search and commands" }).waitFor();
+    await auditAccessibleNames(page, `${theme} command palette dialog`);
+    await auditContrast(page, `${theme} command palette dialog`);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Quick search and commands" }).waitFor({ state: "detached" });
+
+    // Keyboard shortcuts dialog
+    await page.keyboard.press("?");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+    await auditAccessibleNames(page, `${theme} keyboard shortcuts dialog`);
+    await auditContrast(page, `${theme} keyboard shortcuts dialog`);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor({ state: "detached" });
 
     // Inline new item editor
     await page.getByRole("button", { name: /New item/ }).click();

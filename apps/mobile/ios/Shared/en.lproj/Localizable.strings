@@ -562,6 +562,11 @@
 "Up to 10 MiB per file · 16 per item" = "Up to 10 MiB per file · 16 per item";
 "Staging file…" = "Staging file…";
 "Item saved, but %@ could not be attached" = "Item saved, but %@ could not be attached";
+"Encrypted attachments" = "Encrypted attachments";
+"%@ of 512 MiB used · up to 10 MiB per file" = "%@ of 512 MiB used · up to 10 MiB per file";
+"Up to 10 MiB per file · 512 MiB per vault" = "Up to 10 MiB per file · 512 MiB per vault";
+"1 attachment waiting for sync from another device" = "1 attachment waiting for sync from another device";
+"%u attachments waiting for sync from another device" = "%u attachments waiting for sync from another device";
 
 /* Multi-vault workspaces (ADR-0005) */
 "Lock all" = "Lock all";

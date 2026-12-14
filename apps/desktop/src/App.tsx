@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, Keyboard, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
 import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
@@ -8,10 +9,17 @@ import { ModalDialog } from "./ModalDialog";
 import { useTheme, type ThemePreference } from "./theme";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { ArchivedItem, ArchiveInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
 
 const VAULT_COLORS: readonly VaultBadgeColor[] = ["cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate"];
 const MAX_VAULT_SLOTS = 8;
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const MOD_LABEL = IS_MAC ? "⌘" : "Ctrl";
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
+}
 
 function VaultBadge({ name, color }: { name: string; color?: string }) {
   return (
@@ -49,7 +57,7 @@ function kindLabel(kind: EntryKind): string {
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MiB`;
 }
 /** The line under an item's title in the list: a card's brand and the last four digits of its number, or else the username, passkeys, and file attachments. */
 function subtitle(entry: VaultEntry): string {
@@ -154,6 +162,8 @@ function App() {
   const [recoveryOn, setRecoveryOn] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [review, setReview] = useState<ReviewState | null>(null);
   const [held, setHeld] = useState<HeldChange[]>([]);
@@ -214,6 +224,7 @@ function App() {
     setDeleted(null);
     setHeldOpen(false);
     setTransferOpen(false);
+    setPaletteOpen(false);
     setJoining(false);
     setRestoring(false);
     setResetting(false);
@@ -367,7 +378,7 @@ function App() {
     switchView(null);
     setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false);
     setShown(null); setHistory(null); setDeleted(null);
-    setGeneratorOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
+    setGeneratorOpen(false); setPaletteOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
   }
   /** A lock for want of activity, which says nothing unless it ends a pairing. */
   function showIdleLocked() {
@@ -451,22 +462,12 @@ function App() {
     return () => { window.clearTimeout(timer); for (const event of ["pointerdown", "keydown", "touchstart"]) window.removeEventListener(event, reset); document.removeEventListener("visibilitychange", onVisibility); };
   }, [autoLockMinutes]);
   useEffect(() => { pairingRef.current = pairing; }, [pairing]);
+  const onGlobalKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n" && !locked) {
-        event.preventDefault();
-        switchView(null);
-        setEditor({ mode: "create" });
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !locked) {
-        event.preventDefault();
-        switchView(null);
-        window.requestAnimationFrame(() => searchRef.current?.focus());
-      }
-    };
+    const onKey = (event: KeyboardEvent) => onGlobalKeyRef.current(event);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [locked]);
+  }, []);
   useEffect(() => {
     if (activeView !== null) return;
     const target = pendingFocusRef.current;
@@ -1366,6 +1367,75 @@ function App() {
                   ? t("Export")
                   : filterLabel;
   const themeToggleLabel = theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme");
+  const hasBlockingModal = Boolean(fill || review || heldOpen || history || addVaultOpen || manageSlot || transferOpen || generatorOpen);
+
+  onGlobalKeyRef.current = (event: KeyboardEvent) => {
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    if (mod && !event.altKey) {
+      if (key === "k" && !locked && !fill) {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (key === "n" && !event.shiftKey && !locked && !fill) {
+        event.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        switchView(null);
+        setEditor({ mode: "create" });
+        return;
+      }
+      if (key === "l" && !locked && !fill) {
+        event.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        if (event.shiftKey && unlockedSlotCount > 1) void lockAll();
+        else void lock();
+        return;
+      }
+      if (!event.shiftKey && /^[1-8]$/.test(event.key) && vaultSlots.length > 1 && !editor && !hasBlockingModal) {
+        const slot = vaultSlots[Number(event.key) - 1];
+        if (slot) {
+          event.preventDefault();
+          setPaletteOpen(false);
+          setShortcutsOpen(false);
+          void selectSlot(slot.slotId);
+        }
+        return;
+      }
+      if (event.shiftKey && !locked && !editor && !hasBlockingModal && !paletteOpen && !shortcutsOpen && !effectiveView && !isTypingTarget(event.target)) {
+        if (key === "c" && shown?.hasPassword) {
+          event.preventDefault();
+          void copySecret("password");
+          return;
+        }
+        if (key === "t" && shown?.hasTotp) {
+          event.preventDefault();
+          void copySecret("code");
+          return;
+        }
+      }
+      return;
+    }
+    if (!event.altKey && !isTypingTarget(event.target)) {
+      if (event.key === "/" && !locked && !editor && !hasBlockingModal && !paletteOpen && !shortcutsOpen) {
+        event.preventDefault();
+        if (effectiveView === null && searchRef.current) {
+          searchRef.current.focus();
+        } else {
+          switchView(null);
+          window.requestAnimationFrame(() => searchRef.current?.focus());
+        }
+        return;
+      }
+      if (event.key === "?" && !fill && !hasBlockingModal && !paletteOpen) {
+        event.preventDefault();
+        setShortcutsOpen((open) => !open);
+      }
+    }
+  };
 
   function onEntryKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
     let next = -1;
@@ -1447,7 +1517,7 @@ function App() {
         </header>
         {effectiveView === "settings" ? (
           <WorkspacePanel key="settings" view="settings" eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onVaultLocked={() => { setLocked(true); setActiveView(null); }} onNotice={setNotice} />
+            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onVaultLocked={() => { setLocked(true); setActiveView(null); }} onOpenShortcuts={() => setShortcutsOpen(true)} onNotice={setNotice} />
           </WorkspacePanel>
         ) : effectiveView === "devices" ? (
           <WorkspacePanel key="devices" view="devices" eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => switchView(null)}>
@@ -1499,6 +1569,8 @@ function App() {
         <footer className="footer-bar"><div><Wifi size={14} aria-hidden="true" /><span>{previewMode ? t("Development preview") : t("Local vault")}</span><span className="footer-separator" aria-hidden="true">•</span><span>{previewMode ? t("No native sync session") : syncDetail(sync)}</span></div><button onClick={() => devicesUnavailable ? setNotice(t("Sync is unavailable in the browser preview")) : switchView("devices")}>{t("Devices")} <ChevronRight size={14} aria-hidden="true" /></button></footer>
       </main>
       {generatorOpen && <ModalDialog className="generator-modal" eyebrow={t("TOOLS")} title={t("Password generator")} closeLabel={t("Close")} onClose={() => setGeneratorOpen(false)}>{generator && <Generator choice={generator} onChoice={(choice) => void changeGenerator(choice)} onCopy={(value) => void copyGenerated(value)} />}</ModalDialog>}
+      {paletteOpen && !locked && <ModalDialog className="generator-modal palette-modal" eyebrow={t("COMMAND PALETTE")} title={t("Quick search and commands")} closeLabel={t("Close")} onClose={() => setPaletteOpen(false)}><CommandPalettePanel entries={entries} slots={vaultSlots} activeSlotId={activeSlot?.slotId ?? null} unlockedSlotCount={unlockedSlotCount} canCopyPassword={Boolean(shown?.hasPassword)} canCopyTotp={Boolean(shown?.hasTotp)} devicesUnavailable={devicesUnavailable} onClose={() => setPaletteOpen(false)} onSelectEntry={(id) => { switchView(null); setEditor(null); setFilter("All items"); setSelectedTag(null); setSelected(id); }} onSelectSlot={(slotId) => void selectSlot(slotId)} onNewItem={() => { switchView(null); setEditor({ mode: "create" }); }} onCopyPassword={() => void copySecret("password")} onCopyTotp={() => void copySecret("code")} onOpenGenerator={() => setGeneratorOpen(true)} onOpenSettings={() => switchView("settings")} onOpenDevices={() => switchView("devices")} onLock={() => void lock()} onLockAll={() => void lockAll()} onOpenShortcuts={() => setShortcutsOpen(true)} /></ModalDialog>}
+      {shortcutsOpen && <ModalDialog className="generator-modal" eyebrow={t("SHORTCUTS")} title={t("Keyboard shortcuts")} closeLabel={t("Close")} onClose={() => setShortcutsOpen(false)}><KeyboardShortcutsPanel /></ModalDialog>}
       {review && <ModalDialog className="generator-modal modal-wide" eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><p className="review-hint">{t("These versions were changed independently. Keep one; it replaces all of them.")}{review.versions.some((version) => version.differs.includes("passkeys")) && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}</p><div className="version-list">{review.versions.map((version) => <div key={version.revision} className="version-card"><div className="version-meta"><strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong><code>{version.revision.slice(0, 10)}</code></div>{version.deleted ? <span className="version-deleted">{t("Deleted this item")}</span> : <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd>{review.versions.some((candidate) => (candidate.attachments?.length ?? 0) > 0) && <><dt>{t("Attachments")}</dt><dd>{version.attachments && version.attachments.length > 0 ? version.attachments.map((attachment) => `${attachment.filename} (${formatBytes(attachment.plaintextSize)})`).join(", ") : t("None")}</dd></>}{version.differs.length > 0 && <><dt>{t("Differs in")}</dt><dd>{version.differs.join(", ")}</dd></>}</dl>}<button className="generate-button" onClick={() => void keepVersion(version.revision)}>{version.deleted ? t("Keep deletion") : t("Keep this version")}</button></div>)}</div></ModalDialog>}
       {heldOpen && !locked && held.length > 0 && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></ModalDialog>}
       {history && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></ModalDialog>}
@@ -2952,7 +3024,7 @@ function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: Deleted
 }
 
 /** What the owner sets on this computer. */
-function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onVaultLocked, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onVaultLocked: () => void; onNotice: (text: string) => void }) {
+function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onVaultLocked, onOpenShortcuts, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onVaultLocked: () => void; onOpenShortcuts: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   return <div className="entry-form">
     <label>{t("Language")}<select aria-label={t("Language")} value={localePreference} onChange={(event) => onLocaleChange(event.target.value as LocalePreference)}>
@@ -2972,9 +3044,51 @@ function SettingsPanel({ localePreference, onLocaleChange, themePreference, onTh
     <label className="check-row"><input type="checkbox" checked={copyTotpOnFill} disabled={locked} onChange={(event) => onCopyTotpOnFill(event.target.checked)} /> {t("Copy one-time code after filling a login")}</label>
     <p className="review-hint">{t("When a login has a 2FA code, copies the current code to the clipboard for 30 seconds right after filling it in a browser (cleared on lock and kept out of clipboard history).")}</p>
     {biometric.available && <BiometricUnlockSection status={biometric} locked={locked} onChange={onBiometricChange} onNotice={onNotice} />}
+    <AttachmentStorageSection locked={locked} refreshKey={storageRefreshKey} />
+    <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
+    <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>
+    <div className="form-actions"><button type="button" className="secondary" onClick={onOpenShortcuts}><Keyboard size={15} aria-hidden="true" /> {t("View keyboard shortcuts…")}</button></div>
     {locked ? <p className="review-hint">{t("Unlock the vault to change this device's password.")}</p> : <ChangePassword onPasswordChanged={onPasswordChanged} onNotice={onNotice} />}
     <UpdateCheckSection checkUpdatesPeriodically={checkUpdatesPeriodically} locked={locked} onCheckUpdatesPeriodically={onCheckUpdatesPeriodically} onVaultLocked={onVaultLocked} onNotice={onNotice} />
   </div>;
+}
+
+/** Shows encrypted attachment storage usage and per-file limits for the active vault. */
+function AttachmentStorageSection({ locked, refreshKey }: { locked: boolean; refreshKey: string }) {
+  const { t } = useI18n();
+  const [info, setInfo] = useState<AttachmentStorageInfo | null>(null);
+
+  useEffect(() => {
+    if (locked) {
+      setInfo(null);
+      return;
+    }
+    let active = true;
+    void bridge.attachmentStorageBytes()
+      .then((found) => { if (active) setInfo(found); })
+      .catch(() => { if (active) setInfo(null); });
+    return () => { active = false; };
+  }, [locked, refreshKey]);
+
+  const percent = info && info.maxBytes > 0 ? Math.min(100, Math.round((info.usedBytes / info.maxBytes) * 100)) : 0;
+
+  return <>
+    <h3 className="settings-heading">{t("Encrypted attachment storage")}</h3>
+    {locked ? (
+      <p className="review-hint">{t("Unlock the vault to view encrypted attachment storage.")}</p>
+    ) : info ? (
+      <div className="storage-card" data-testid="settings-attachment-storage">
+        <div className="storage-head">
+          <strong>{t("{used} of {max} used", { used: formatBytes(info.usedBytes), max: formatBytes(info.maxBytes) })}</strong>
+          <span>{t("Up to {maxFile} per file · up to 16 files per item", { maxFile: formatBytes(info.maxFileBytes) })}</span>
+        </div>
+        <div className="storage-bar" role="progressbar" aria-label={t("Encrypted attachment storage")} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+          <div className={`storage-bar-fill ${percent >= 85 ? "high" : ""}`} style={{ width: `${percent}%` }} />
+        </div>
+        <p className="review-hint">{t("Attachments are encrypted inside this vault's local storage with independent per-attachment keys. Removed attachments are reclaimed automatically.")}</p>
+      </div>
+    ) : null}
+  </>;
 }
 
 /** Opt-in Touch ID / Face ID / Windows Hello vault unlock on this computer. */
@@ -3826,6 +3940,255 @@ function TransferItemPanel({ sourceSlotId, slots, onCancel, onConfirm }: {
         <button type="button" className="secondary" onClick={onCancel}>{t("Cancel")}</button>
         <button type="button" className="generate-button" disabled={!destSlotId} onClick={() => onConfirm(destSlotId, moveItem)}>{moveItem ? t("Move item") : t("Copy item")}</button>
       </div>
+    </div>
+  );
+}
+
+type PaletteCommand = {
+  id: string;
+  section: "items" | "vaults" | "actions";
+  title: string;
+  subtitle?: string;
+  shortcut?: string;
+  vaultColor?: string;
+  kind?: EntryKind;
+  run: () => void;
+};
+
+/** Zero-plaintext keyboard command palette over live item metadata, vault slots, and UI actions. */
+function CommandPalettePanel({
+  entries,
+  slots,
+  activeSlotId,
+  unlockedSlotCount,
+  canCopyPassword,
+  canCopyTotp,
+  devicesUnavailable,
+  onClose,
+  onSelectEntry,
+  onSelectSlot,
+  onNewItem,
+  onCopyPassword,
+  onCopyTotp,
+  onOpenGenerator,
+  onOpenSettings,
+  onOpenDevices,
+  onLock,
+  onLockAll,
+  onOpenShortcuts,
+}: {
+  entries: VaultEntry[];
+  slots: VaultSlotSummary[];
+  activeSlotId: string | null;
+  unlockedSlotCount: number;
+  canCopyPassword: boolean;
+  canCopyTotp: boolean;
+  devicesUnavailable: boolean;
+  onClose: () => void;
+  onSelectEntry: (id: string) => void;
+  onSelectSlot: (slotId: string) => void;
+  onNewItem: () => void;
+  onCopyPassword: () => void;
+  onCopyTotp: () => void;
+  onOpenGenerator: () => void;
+  onOpenSettings: () => void;
+  onOpenDevices: () => void;
+  onLock: () => void;
+  onLockAll: () => void;
+  onOpenShortcuts: () => void;
+}) {
+  const { t } = useI18n();
+  const [search, setSearch] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const needle = search.trim().toLowerCase();
+
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const list: PaletteCommand[] = [];
+    const matchedEntries = entries.filter((entry) => {
+      if (!needle) return true;
+      const haystack = `${entry.title} ${entry.username ?? ""} ${entry.url ?? ""} ${entry.brand ?? ""} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
+      return haystack.includes(needle);
+    }).slice(0, needle ? 8 : 5);
+    for (const entry of matchedEntries) {
+      list.push({
+        id: `entry:${entry.id}`,
+        section: "items",
+        title: entry.title,
+        subtitle: subtitle(entry),
+        kind: entry.kind,
+        run: () => {
+          onSelectEntry(entry.id);
+          onClose();
+        },
+      });
+    }
+
+    if (slots.length > 1) {
+      slots.forEach((slot, idx) => {
+        if (slot.slotId === activeSlotId) return;
+        const statusText = slot.status === "unlocked" ? t("Unlocked") : slot.status === "locked" ? t("Locked") : t("Setup");
+        if (needle && !`${slot.name} ${statusText} vault`.toLowerCase().includes(needle)) return;
+        list.push({
+          id: `slot:${slot.slotId}`,
+          section: "vaults",
+          title: slot.name,
+          subtitle: statusText,
+          vaultColor: slot.badgeColor,
+          shortcut: idx < MAX_VAULT_SLOTS ? `${MOD_LABEL} ${idx + 1}` : undefined,
+          run: () => {
+            onClose();
+            onSelectSlot(slot.slotId);
+          },
+        });
+      });
+    }
+
+    const actions: { id: string; key: MessageKey; keywords: string; shortcut?: string; run: () => void }[] = [
+      { id: "act:new", key: "New item", keywords: "create add new login note card", shortcut: `${MOD_LABEL} N`, run: () => { onClose(); onNewItem(); } },
+      ...(canCopyPassword ? [{ id: "act:copy-pw", key: "Copy password" as MessageKey, keywords: "copy password secret", shortcut: `${MOD_LABEL} ⇧ C`, run: () => { onClose(); onCopyPassword(); } }] : []),
+      ...(canCopyTotp ? [{ id: "act:copy-totp", key: "Copy one-time code" as MessageKey, keywords: "copy totp 2fa otp code", shortcut: `${MOD_LABEL} ⇧ T`, run: () => { onClose(); onCopyTotp(); } }] : []),
+      { id: "act:gen", key: "Password generator", keywords: "generate password passphrase", run: () => { onClose(); onOpenGenerator(); } },
+      { id: "act:settings", key: "Settings", keywords: "settings preferences theme language storage", run: () => { onClose(); onOpenSettings(); } },
+      ...(!devicesUnavailable ? [{ id: "act:devices", key: "Devices and sync" as MessageKey, keywords: "devices sync relay pairing", run: () => { onClose(); onOpenDevices(); } }] : []),
+      { id: "act:lock", key: "Lock vault", keywords: "lock vault security", shortcut: `${MOD_LABEL} L`, run: () => { onClose(); onLock(); } },
+      ...(unlockedSlotCount > 1 ? [{ id: "act:lock-all", key: "Lock all vaults" as MessageKey, keywords: "lock all vaults", shortcut: `${MOD_LABEL} ⇧ L`, run: () => { onClose(); onLockAll(); } }] : []),
+      { id: "act:shortcuts", key: "Keyboard shortcuts", keywords: "keyboard shortcuts hotkeys help ?", shortcut: "?", run: () => { onClose(); onOpenShortcuts(); } },
+    ];
+
+    for (const action of actions) {
+      const label = t(action.key);
+      if (needle && !`${label} ${action.key} ${action.keywords}`.toLowerCase().includes(needle)) continue;
+      list.push({
+        id: action.id,
+        section: "actions",
+        title: label,
+        shortcut: action.shortcut,
+        run: action.run,
+      });
+    }
+    return list;
+  }, [entries, slots, activeSlotId, unlockedSlotCount, canCopyPassword, canCopyTotp, devicesUnavailable, needle, t, onClose, onSelectEntry, onSelectSlot, onNewItem, onCopyPassword, onCopyTotp, onOpenGenerator, onOpenSettings, onOpenDevices, onLock, onLockAll, onOpenShortcuts]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [needle]);
+
+  const clampedIndex = commands.length > 0 ? Math.min(activeIndex, commands.length - 1) : -1;
+
+  function onInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown" && commands.length > 0) {
+      event.preventDefault();
+      setActiveIndex((current) => (current + 1) % commands.length);
+    } else if (event.key === "ArrowUp" && commands.length > 0) {
+      event.preventDefault();
+      setActiveIndex((current) => (current - 1 + commands.length) % commands.length);
+    } else if (event.key === "Enter" && clampedIndex >= 0) {
+      event.preventDefault();
+      commands[clampedIndex]?.run();
+    }
+  }
+
+  let lastSection: PaletteCommand["section"] | null = null;
+  return (
+    <div className="palette-panel">
+      <div className="palette-search">
+        <Search size={16} aria-hidden="true" />
+        <input
+          type="text"
+          autoFocus
+          aria-label={t("Search items, vaults, or actions")}
+          placeholder={t("Jump to an item, vault, or action…")}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={onInputKeyDown}
+        />
+      </div>
+      <div className="palette-list" role="region" aria-label={t("Quick search and commands")}>
+        {commands.length === 0 ? (
+          <p className="palette-empty">{t("No matching items or actions")}</p>
+        ) : (
+          commands.map((command, index) => {
+            const showHeading = command.section !== lastSection;
+            lastSection = command.section;
+            const sectionLabel = command.section === "items" ? t("Items") : command.section === "vaults" ? t("Vaults") : t("Actions");
+            return (
+              <div key={command.id}>
+                {showHeading && <p className="palette-section-title">{sectionLabel}</p>}
+                <button
+                  type="button"
+                  className={`palette-row ${index === clampedIndex ? "active" : ""}`}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onClick={() => command.run()}
+                >
+                  {command.vaultColor ? (
+                    <span className={`vault-dot vault-color-${command.vaultColor}`} aria-hidden="true" />
+                  ) : command.kind ? (
+                    <span className={`entry-logo logo-${command.kind}`} aria-hidden="true">{command.kind === "secure_note" ? "▤" : command.title.slice(0, 1)}</span>
+                  ) : null}
+                  <span className="palette-row-copy">
+                    <strong>{command.title}</strong>
+                    {command.subtitle && <span>{command.subtitle}</span>}
+                  </span>
+                  {command.shortcut && <kbd className="shortcut-kbd" aria-hidden="true">{command.shortcut}</kbd>}
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Reference sheet of all desktop keyboard shortcuts. */
+function KeyboardShortcutsPanel() {
+  const { t } = useI18n();
+  const groups: { title: MessageKey; rows: { label: MessageKey; keys: string[] }[] }[] = [
+    {
+      title: "Navigation & search",
+      rows: [
+        { label: "Quick search and commands", keys: [MOD_LABEL, "K"] },
+        { label: "Focus item search", keys: ["/"] },
+        { label: "Move through item list", keys: ["↑", "↓"] },
+        { label: "Show keyboard shortcuts", keys: ["?"] },
+        { label: "Close dialog or panel", keys: ["Esc"] },
+      ],
+    },
+    {
+      title: "Items & clipboard",
+      rows: [
+        { label: "New item", keys: [MOD_LABEL, "N"] },
+        { label: "Copy selected password (clears in 30 seconds)", keys: [MOD_LABEL, "⇧", "C"] },
+        { label: "Copy selected one-time code (clears in 30 seconds)", keys: [MOD_LABEL, "⇧", "T"] },
+      ],
+    },
+    {
+      title: "Security & vaults",
+      rows: [
+        { label: "Lock current vault", keys: [MOD_LABEL, "L"] },
+        { label: "Lock all vaults", keys: [MOD_LABEL, "⇧", "L"] },
+        { label: "Switch vault workspace", keys: [MOD_LABEL, "1–8"] },
+      ],
+    },
+  ];
+
+  return (
+    <div className="shortcuts-panel">
+      {groups.map((group) => (
+        <section key={group.title} className="shortcuts-group">
+          <h3>{t(group.title)}</h3>
+          <div className="shortcuts-list">
+            {group.rows.map((row) => (
+              <div key={row.label} className="shortcut-row">
+                <span>{t(row.label)}</span>
+                <span className="shortcut-keys" aria-hidden="true">
+                  {row.keys.map((key) => <kbd key={key} className="shortcut-kbd">{key}</kbd>)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.opensecretmanager.app
 
 import android.app.LocaleManager
@@ -633,6 +634,11 @@ object I18n {
         "Up to 10 MiB per file · 16 per item" to "파일당 최대 10 MiB · 항목당 16개",
         "Staging file…" to "파일 준비 중…",
         "Item saved, but {filename} could not be attached" to "항목은 저장되었지만 {filename}을(를) 첨부할 수 없습니다",
+        "Encrypted attachments" to "암호화 첨부 파일",
+        "{used} of 512 MiB used · up to 10 MiB per file" to "512 MiB 중 {used} 사용 중 · 파일당 최대 10 MiB",
+        "Up to 10 MiB per file · 512 MiB per vault" to "파일당 최대 10 MiB · 볼트당 512 MiB",
+        "1 attachment waiting for sync from another device" to "다른 기기에서 동기화 대기 중인 첨부 파일 1개",
+        "{count} attachments waiting for sync from another device" to "다른 기기에서 동기화 대기 중인 첨부 파일 {count}개",
 
         // Multi-vault workspaces (ADR-0005)
         "Vault workspaces" to "볼트 워크스페이스",

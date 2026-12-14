@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package org.opensecretmanager.app
 
 import android.Manifest
@@ -1082,6 +1083,7 @@ private fun SettingsScreen(
                 { SettingRow(tr("Import FIDO CXF"), tr("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
                 { SettingRow(tr("Export as FIDO CXF"), tr("Save an unencrypted FIDO CXF 1.0 JSON copy"), Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
                 { SettingRow(tr("Change this phone's password"), null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
+                { AttachmentStorageRow(state.attachmentStorageBytes, state.missingAttachmentCount) },
                 { Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { SyncLine(state.sync, session) } },
             ),
         )
@@ -1107,6 +1109,45 @@ private fun SettingsScreen(
         SectionLabel(tr("Updates"))
         UpdatesSection()
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AttachmentStorageRow(usedBytes: ULong?, missingCount: UInt) {
+    val maxBytes = 512.0 * 1024.0 * 1024.0
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("settings-attachment-storage"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(tr("Encrypted attachments"), style = MaterialTheme.typography.bodyLarge)
+        val summary = if (usedBytes != null) {
+            tr("{used} of 512 MiB used · up to 10 MiB per file", "used" to formatAttachmentSize(usedBytes))
+        } else {
+            tr("Up to 10 MiB per file · 512 MiB per vault")
+        }
+        Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (usedBytes != null) {
+            val fraction = (usedBytes.toDouble() / maxBytes).toFloat().coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(MaterialTheme.shapes.small),
+            )
+        }
+        if (missingCount > 0u) {
+            val missingText = if (missingCount == 1u) {
+                tr("1 attachment waiting for sync from another device")
+            } else {
+                tr("{count} attachments waiting for sync from another device", "count" to missingCount)
+            }
+            Text(
+                missingText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        }
     }
 }
 

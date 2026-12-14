@@ -2879,6 +2879,230 @@ button.history-note:hover {
   margin-top: 0;
 }
 
+/* ────────────────────────────── Command Palette, Shortcuts & Storage ────────────────────────────── */
+
+.palette-modal {
+  width: min(560px, 100%);
+}
+
+.palette-panel {
+  margin-top: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.palette-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  color: var(--muted-fg);
+}
+
+.palette-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-glow);
+}
+
+.palette-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background-color: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.palette-search input::placeholder {
+  color: var(--muted-fg);
+}
+
+.palette-list {
+  display: grid;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.palette-section-title {
+  margin: 8px 4px 2px;
+  color: var(--caption-fg);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.palette-section-title:first-child {
+  margin-top: 0;
+}
+
+.palette-row {
+  width: 100%;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--ink);
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.palette-row:hover,
+.palette-row.active {
+  background-color: var(--surface-selected);
+  border-color: var(--border-strong);
+}
+
+.palette-row-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.palette-row-copy strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-row-copy span {
+  color: var(--muted-fg);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--muted-fg);
+  font-size: 13px;
+}
+
+.shortcut-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background-color: var(--surface-subtle);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.shortcuts-panel {
+  margin-top: 14px;
+  display: grid;
+  gap: 14px;
+}
+
+.shortcuts-group {
+  display: grid;
+  gap: 6px;
+}
+
+.shortcuts-group h3 {
+  margin: 0;
+  color: var(--caption-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.shortcuts-list {
+  display: grid;
+  gap: 4px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-card);
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.storage-card {
+  display: grid;
+  gap: 8px;
+  padding: 13px 15px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-card);
+}
+
+.storage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.storage-head strong {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.storage-head span {
+  color: var(--muted-fg);
+  font-size: 12px;
+}
+
+.storage-bar {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background-color: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.storage-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--primary-bg);
+  transition: width 0.2s ease;
+}
+
+.storage-bar-fill.high {
+  background-color: var(--danger-dot);
+}
+
 /* ────────────────────────────── Responsive & Compact Viewport Budgets ────────────────────────────── */
 
 @media (max-width: 1080px) {
