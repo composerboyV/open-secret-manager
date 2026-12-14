@@ -321,7 +321,7 @@ Windows desktop; live interactive Touch ID prompts on a packaged macOS
 test; the backup screens and the system's file dialogs were driven in the
 real app only on Linux; the desktop app (`desktop-v0.4.1`,
 macOS/Linux/Windows, first 2-of-2 hybrid PQ signed release), browser
-extension (`0.3.0` live on Firefox Add-ons and submitted to Chrome Web Store),
+extension (`0.3.0` live on both Chrome Web Store and Firefox Add-ons),
 and signed Android APK (`android-v0.5.1`, GitHub Releases with byte-for-byte
 CI `attest-android.yml` parity across 542 entries and 2-of-2 hybrid PQ signed
 manifest; offered to F-Droid via `fdroiddata!57672`, reopening after
