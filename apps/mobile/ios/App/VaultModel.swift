@@ -17,6 +17,14 @@ struct Editor: Hashable {
     var generated: String? = nil
 }
 
+/// Non-secret metadata for a file staged in the item editor until Save.
+struct PendingEditorAttachment: Identifiable, Hashable {
+    let id: String
+    let filename: String
+    let mimeType: String?
+    let size: UInt64
+}
+
 /// An item's versions, newest first, while its history is open.
 struct History: Equatable {
     let detail: ItemDetail
@@ -50,6 +58,9 @@ final class VaultModel: ObservableObject {
     @Published private(set) var unreadable: String?
     /// While the editor is open.
     @Published private(set) var editor: Editor?
+    /// Files staged in the item editor before Save (metadata only; temp URLs stay private).
+    @Published private(set) var editorPendingAttachments: [PendingEditorAttachment] = []
+    private var pendingEditorAttachmentURLs: [String: URL] = [:]
     /// While an item's history is open.
     @Published private(set) var history: History?
     /// The items deleted, while that list is open.
@@ -493,10 +504,12 @@ final class VaultModel: ObservableObject {
     }
 
     func startNew() {
+        clearPendingEditorAttachments()
         editor = Editor(detail: nil, generated: generatePassword())
     }
 
     func startEdit(_ detail: ItemDetail) {
+        clearPendingEditorAttachments()
         editor = Editor(detail: detail)
         #if DEBUG
         TestSupport.changeWhileEditing(detail.id)
@@ -504,11 +517,66 @@ final class VaultModel: ObservableObject {
     }
 
     func closeEditor() {
+        clearPendingEditorAttachments()
         editor = nil
     }
 
-    /// Saves the editor's draft: a new item, or an edit of the item as it was read.
-    func save(_ draft: ItemDraft) {
+    /// Stages a security-scoped file URL (bounded to 10 MiB) into a private temporary file
+    /// for the open item editor until Save, Cancel, or Lock.
+    func stageEditorAttachment(url: URL) {
+        guard let currentEditor = editor else { return }
+        let filename = url.lastPathComponent.isEmpty ? "attachment" : url.lastPathComponent
+        let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+        Task {
+            busy = L("Staging file…")
+            notice = nil
+            defer { busy = nil }
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-att-stage-\(UUID().uuidString).bin")
+            var kept = false
+            defer { if !kept { Self.wipeAndRemove(temp) } }
+            do {
+                let copied = try Self.copyBoundedSecurityScoped(from: url, to: temp, maxBytes: Self.maxAttachmentBytes)
+                guard copied else {
+                    notice = L("That file is larger than the 10 MiB limit")
+                    return
+                }
+                let attrs = try FileManager.default.attributesOfItem(atPath: temp.path)
+                let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                if editor == currentEditor && editorPendingAttachments.count < 16 {
+                    let id = UUID().uuidString
+                    pendingEditorAttachmentURLs[id] = temp
+                    editorPendingAttachments.append(
+                        PendingEditorAttachment(id: id, filename: filename, mimeType: mimeType, size: size)
+                    )
+                    kept = true
+                }
+            } catch {
+                notice = describe(error)
+            }
+        }
+    }
+
+    /// Discards a staged editor attachment and wipes its temporary file.
+    func discardEditorAttachment(_ attachment: PendingEditorAttachment) {
+        editorPendingAttachments.removeAll { $0.id == attachment.id }
+        if let url = pendingEditorAttachmentURLs.removeValue(forKey: attachment.id) {
+            Self.wipeAndRemove(url)
+        }
+    }
+
+    private func clearPendingEditorAttachments() {
+        let urls = Array(pendingEditorAttachmentURLs.values)
+        pendingEditorAttachmentURLs.removeAll()
+        editorPendingAttachments.removeAll()
+        for url in urls {
+            Self.wipeAndRemove(url)
+        }
+    }
+
+    /// Saves the editor's draft: a new item, or an edit of the item as it was read,
+    /// plus any attachment removals or staged files queued in the editor.
+    func save(_ draft: ItemDraft, removeAttachmentIds: [String] = []) {
         guard let device else { return }
         let editing = editor?.detail
         Task {
@@ -516,16 +584,57 @@ final class VaultModel: ObservableObject {
             notice = nil
             defer { busy = nil }
             do {
-                let saved = try await onQueue { () -> ItemDetail in
+                let id = try await onQueue { () -> String in
                     if let editing {
                         try device.updateItem(id: editing.id, revision: editing.revision, draft: draft)
-                        return try device.item(id: editing.id)
+                        return editing.id
                     }
-                    return try device.item(id: try device.createItem(draft: draft))
+                    return try device.createItem(draft: draft)
+                }
+                let pending = editorPendingAttachments
+                let pendingPairs: [(PendingEditorAttachment, URL)] = pending.compactMap { meta in
+                    guard let url = pendingEditorAttachmentURLs.removeValue(forKey: meta.id) else { return nil }
+                    return (meta, url)
+                }
+                editorPendingAttachments.removeAll()
+                let (saved, failedAttachmentName) = try await onQueue { () -> (ItemDetail, String?) in
+                    defer {
+                        for (_, url) in pendingPairs {
+                            Self.wipeAndRemove(url)
+                        }
+                    }
+                    var current = try device.item(id: id)
+                    var firstFailure: String? = nil
+                    for attId in removeAttachmentIds {
+                        if current.attachments.contains(where: { $0.id == attId }) {
+                            _ = try device.removeAttachment(itemId: id, expectedRevision: current.revision, attachmentId: attId)
+                            current = try device.item(id: id)
+                        }
+                    }
+                    for (meta, url) in pendingPairs {
+                        defer { Self.wipeAndRemove(url) }
+                        do {
+                            _ = try device.attachFile(
+                                itemId: id,
+                                expectedRevision: current.revision,
+                                sourcePath: url.path,
+                                filename: meta.filename,
+                                mimeType: meta.mimeType
+                            )
+                            current = try device.item(id: id)
+                        } catch {
+                            if firstFailure == nil { firstFailure = meta.filename }
+                        }
+                    }
+                    return (try device.item(id: id), firstFailure)
                 }
                 editor = nil
                 detail = saved
-                notice = editing == nil ? L("Item created") : L("Changes saved")
+                if let failedAttachmentName {
+                    notice = L("Item saved, but %@ could not be attached", failedAttachmentName)
+                } else {
+                    notice = editing == nil ? L("Item created") : L("Changes saved")
+                }
             } catch MobileError.ChangedElsewhere {
                 // What was read is out of date: what was typed is put on top
                 // of the item as it is now, and the edit stays open. The
@@ -542,6 +651,7 @@ final class VaultModel: ObservableObject {
                 } catch {
                     // It cannot be moved (it is now in conflict, or gone):
                     // show the item as it is now.
+                    clearPendingEditorAttachments()
                     editor = nil
                     detail = try? await onQueue { try device.item(id: editing.id) }
                     notice = describe(MobileError.ChangedElsewhere)
@@ -973,6 +1083,7 @@ final class VaultModel: ObservableObject {
             pendingAttachmentExportDir = nil
             Self.wipeAndRemove(dir)
         }
+        clearPendingEditorAttachments()
     }
 
     private static let maxImportBytes: Int64 = 128 * 1024 * 1024

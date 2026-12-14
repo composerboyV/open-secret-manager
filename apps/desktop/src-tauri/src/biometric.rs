@@ -999,6 +999,7 @@ pub(crate) mod tests {
                 network,
                 browser: crate::browser::Browser::open(&vault_path),
                 chosen_backup: std::sync::Mutex::new(None),
+                pending_attachments: crate::attachments::PendingAttachments::default(),
                 import: tokio::sync::Mutex::new(None),
                 rows_seen,
                 health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),

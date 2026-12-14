@@ -49,7 +49,7 @@ pub use standalone::{
     STANDALONE_MAGIC,
 };
 #[cfg(feature = "sqlite")]
-pub use storage::Vault;
+pub use storage::{PendingFileAttachment, Vault};
 pub use util::{
     generate_passphrase, generate_password, totp_code, totp_code_with_ttl, validate_totp_input,
     TotpCode, PASSPHRASE_SEPARATORS, PASSWORD_DIGITS, PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE,

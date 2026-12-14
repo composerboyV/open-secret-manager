@@ -558,3 +558,7 @@
 "Remove attachment?" = "Remove attachment?";
 "Remove %@ on all your devices? Local storage is reclaimed after removal." = "Remove %@ on all your devices? Local storage is reclaimed after removal.";
 "Attachment removed" = "Attachment removed";
+"Attached on save" = "Attached on save";
+"Up to 10 MiB per file · 16 per item" = "Up to 10 MiB per file · 16 per item";
+"Staging file…" = "Staging file…";
+"Item saved, but %@ could not be attached" = "Item saved, but %@ could not be attached";

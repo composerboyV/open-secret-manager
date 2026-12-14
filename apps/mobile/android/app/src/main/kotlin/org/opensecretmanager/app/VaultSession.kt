@@ -86,6 +86,8 @@ data class UiState(
     val unreadable: String? = null,
     /** An item being written, while the editor is open. */
     val editor: Editor? = null,
+    /** Files staged in the item editor before saving (metadata only; temp files stay in VaultSession). */
+    val pendingEditorAttachments: List<PendingEditorAttachment> = emptyList(),
     /** An item's versions, while its history is open. */
     val history: History? = null,
     /** The items deleted, while that list is open. */
@@ -139,6 +141,14 @@ data class Editor(
     val generated: String? = null,
 )
 
+/** Non-secret metadata for a file staged in the item editor until Save. */
+data class PendingEditorAttachment(
+    val id: String,
+    val filename: String,
+    val mimeType: String?,
+    val size: ULong,
+)
+
 /**
  * The device of the vault, as the screens use it. Every call to it runs off
  * the main thread, one at a time ([calls]), but for two kinds: going online
@@ -184,6 +194,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     private var pendingExportSummary: CxfExportSummary? = null
     private var pendingAttachmentExportFile: File? = null
     private var pendingAttachmentExportName: String? = null
+    private val pendingEditorFiles = mutableMapOf<String, File>()
     /** True while this app is waiting for Android's SAF file picker to return. */
     @Volatile private var awaitingFilePicker = false
     /**
@@ -717,19 +728,79 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     fun startNew() {
+        clearPendingEditorAttachments()
         _state.update { it.copy(editor = Editor(null, generated = runCatching { generatePassword() }.getOrNull())) }
     }
 
     fun startEdit(detail: ItemDetail) {
+        clearPendingEditorAttachments()
         _state.update { it.copy(editor = Editor(detail)) }
     }
 
     fun closeEditor() {
+        clearPendingEditorAttachments()
         _state.update { it.copy(editor = null) }
     }
 
-    /** Saves the editor's draft: a new item, or an edit of the item as it was read. */
-    fun save(draft: ItemDraft) = run(trText("Saving…"), invalidatesHealth = true) {
+    /** Copies a SAF [uri] (bounded to 10 MiB) into a private temp file staged for the open editor. */
+    fun stageEditorAttachment(uri: Uri?) {
+        awaitingFilePicker = false
+        if (uri == null) return
+        run(trText("Staging file…")) {
+            val currentEditor = _state.value.editor ?: return@run
+            val temp = File(context.cacheDir, "att-stage-${UUID.randomUUID()}.bin")
+            val name = displayNameOf(uri) ?: "attachment"
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            var kept = false
+            try {
+                if (!copyBoundedFromUri(uri, temp, MAX_ATTACHMENT_BYTES)) {
+                    _state.update { it.copy(notice = trText("That file is larger than the 10 MiB limit")) }
+                    return@run
+                }
+                val id = UUID.randomUUID().toString()
+                val staged = PendingEditorAttachment(
+                    id = id,
+                    filename = name,
+                    mimeType = mime,
+                    size = temp.length().coerceAtLeast(0L).toULong(),
+                )
+                val stillOpen = _state.value.editor == currentEditor &&
+                    _state.value.pendingEditorAttachments.size < 16
+                if (stillOpen) {
+                    synchronized(pendingExportLock) { pendingEditorFiles[id] = temp }
+                    _state.update { it.copy(pendingEditorAttachments = it.pendingEditorAttachments + staged) }
+                    kept = true
+                }
+            } finally {
+                if (!kept) wipeAndDelete(temp)
+            }
+        }
+    }
+
+    /** Discards a staged editor attachment and securely wipes its private temp file. */
+    fun discardEditorAttachment(id: String) {
+        val file = synchronized(pendingExportLock) { pendingEditorFiles.remove(id) }
+        _state.update {
+            it.copy(pendingEditorAttachments = it.pendingEditorAttachments.filterNot { row -> row.id == id })
+        }
+        if (file != null) scope.launch { wipeAndDelete(file) }
+    }
+
+    private fun clearPendingEditorAttachments() {
+        val files = synchronized(pendingExportLock) {
+            val list = pendingEditorFiles.values.toList()
+            pendingEditorFiles.clear()
+            list
+        }
+        _state.update {
+            if (it.pendingEditorAttachments.isEmpty()) it else it.copy(pendingEditorAttachments = emptyList())
+        }
+        if (files.isNotEmpty()) scope.launch { files.forEach(::wipeAndDelete) }
+    }
+
+    /** Saves the editor's draft: a new item, or an edit of the item as it was read,
+     * plus any attachment removals or staged files queued in the editor. */
+    fun save(draft: ItemDraft, removeAttachmentIds: List<String> = emptyList()) = run(trText("Saving…"), invalidatesHealth = true) {
         val device = device!!
         val editing = _state.value.editor?.detail
         try {
@@ -739,9 +810,43 @@ class VaultSession(private val context: Context, private val folder: File) {
                 device.updateItem(editing.id, editing.revision, draft)
                 editing.id
             }
+            val pendingMeta = _state.value.pendingEditorAttachments
+            val pendingFiles = synchronized(pendingExportLock) {
+                pendingMeta.mapNotNull { meta -> pendingEditorFiles.remove(meta.id)?.let { file -> meta to file } }
+            }
+            _state.update { it.copy(pendingEditorAttachments = emptyList()) }
+
+            var current = device.item(id)
+            var attachmentNotice: String? = null
+            try {
+                for (attId in removeAttachmentIds) {
+                    if (current.attachments.any { it.id == attId }) {
+                        device.removeAttachment(id, current.revision, attId)
+                        current = device.item(id)
+                    }
+                }
+                for ((meta, file) in pendingFiles) {
+                    try {
+                        device.attachFile(id, current.revision, file.path, meta.filename, meta.mimeType)
+                        current = device.item(id)
+                    } catch (_: Exception) {
+                        if (attachmentNotice == null) {
+                            attachmentNotice = trText("Item saved, but {filename} could not be attached", "filename" to meta.filename)
+                        }
+                    } finally {
+                        wipeAndDelete(file)
+                    }
+                }
+            } finally {
+                pendingFiles.forEach { (_, file) -> wipeAndDelete(file) }
+            }
             val saved = device.item(id)
             _state.update {
-                it.copy(editor = null, detail = saved, notice = if (editing == null) trText("Item created") else trText("Changes saved"))
+                it.copy(
+                    editor = null,
+                    detail = saved,
+                    notice = attachmentNotice ?: if (editing == null) trText("Item created") else trText("Changes saved"),
+                )
             }
         } catch (error: MobileException.ChangedElsewhere) {
             // What was read is out of date. What the owner typed is kept, put
@@ -759,6 +864,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             if (rebased != null) {
                 _state.update { it.copy(editor = rebased, notice = trText("Changed on another device meanwhile · your changes are kept")) }
             } else {
+                clearPendingEditorAttachments()
                 val current = editing?.let { runCatching { device.item(it.id) }.getOrNull() }
                 _state.update { it.copy(editor = null, detail = current, notice = describe(error)) }
             }
@@ -1181,11 +1287,16 @@ class VaultSession(private val context: Context, private val folder: File) {
         val files = synchronized(pendingExportLock) {
             val cxf = pendingExportFile
             val att = pendingAttachmentExportFile
+            val editorFiles = pendingEditorFiles.values.toList()
             pendingExportFile = null
             pendingExportSummary = null
             pendingAttachmentExportFile = null
             pendingAttachmentExportName = null
-            listOfNotNull(cxf, att)
+            pendingEditorFiles.clear()
+            listOfNotNull(cxf, att) + editorFiles
+        }
+        _state.update {
+            if (it.pendingEditorAttachments.isEmpty()) it else it.copy(pendingEditorAttachments = emptyList())
         }
         files.forEach(::wipeAndDelete)
     }
@@ -1197,6 +1308,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                     file.name.startsWith("cxf-export-") ||
                         file.name.startsWith("cxf-import-") ||
                         file.name.startsWith("att-attach-") ||
+                        file.name.startsWith("att-stage-") ||
                         file.name.startsWith("att-export-")
                     )
                 ) {

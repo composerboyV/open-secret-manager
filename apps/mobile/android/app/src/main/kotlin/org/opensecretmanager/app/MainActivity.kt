@@ -235,7 +235,7 @@ fun VaultScreen(
                         // Up here, where no notice covers them.
                         TextButton(onClick = session::closeEditor, modifier = Modifier.testTag("cancel-edit")) { Text(tr("Cancel")) }
                         Button(
-                            onClick = { session.save(fields.draft()) },
+                            onClick = { session.save(fields.draft(), fields.removedAttachmentIds.toList()) },
                             enabled = fields.title.isNotBlank() && state.busy == null,
                             modifier = Modifier.testTag("save"),
                         ) { Text(tr("Save")) }
@@ -322,7 +322,7 @@ fun VaultScreen(
                     Screen.NO_VAULT -> JoinStart(state, session)
                     Screen.JOINING -> JoinConfirm(state, session)
                     Screen.LOCKED -> Unlock(state, session, biometric, onUnlockWithBiometric, onRememberWithBiometric)
-                    Screen.UNLOCKED -> fields?.let { ItemEditor(it, state.editor?.detail, state.editor?.changedElsewhere.orEmpty(), session) }
+                    Screen.UNLOCKED -> fields?.let { ItemEditor(it, state.editor?.detail, state.editor?.changedElsewhere.orEmpty(), state.pendingEditorAttachments, session) }
                         ?: state.history?.let { HistoryList(it, session) }
                         ?: state.deleted?.let { DeletedList(it, session) }
                         ?: state.passwordChange.takeIf { it }?.let { PasswordChange(state, session) }
@@ -2229,6 +2229,7 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
     var notes by mutableStateOf(draft?.notes ?: detail?.notes ?: "")
     var tagsText by mutableStateOf((draft?.tags ?: detail?.tags ?: emptyList()).joinToString(", "))
     var favorite by mutableStateOf(draft?.favorite ?: detail?.favorite ?: false)
+    val removedAttachmentIds = mutableStateListOf<String>()
     private var nextCustomFieldId = 0
     val customFields = mutableStateListOf<EditableCustomField>().apply {
         val existingNames = detail?.fields?.toSet().orEmpty()
@@ -2375,12 +2376,21 @@ class EditorFields(detail: ItemDetail?, draft: ItemDraft? = null, generated: Str
 }
 
 @Composable
-private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhere: List<String>, session: VaultSession) {
+private fun ItemEditor(
+    fields: EditorFields,
+    detail: ItemDetail?,
+    changedElsewhere: List<String>,
+    pendingAttachments: List<PendingEditorAttachment>,
+    session: VaultSession,
+) {
     val context = LocalContext.current
     var scanningTotp by remember { mutableStateOf(false) }
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) scanningTotp = true else session.tell(trText("Without the camera, paste the secret or otpauth:// URI instead"))
+    }
+    val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.stageEditorAttachment(uri)
     }
     BackHandler {
         if (scanningTotp) scanningTotp = false else session.closeEditor()
@@ -2552,6 +2562,81 @@ private fun ItemEditor(fields: EditorFields, detail: ItemDetail?, changedElsewhe
         if (fields.kind == ItemKind.CARD) CardEditor(fields, detail)
         if (fields.kind == ItemKind.IDENTITY) IdentityEditor(fields, detail)
         CustomFieldsEditor(fields)
+        SectionLabel(tr("Attachments"))
+        val keptExistingAttachments = detail?.attachments.orEmpty().filter { it.id !in fields.removedAttachmentIds }
+        val totalEditorAttachments = keptExistingAttachments.size + pendingAttachments.size
+        val editorAttachmentRows = buildList<@Composable () -> Unit> {
+            keptExistingAttachments.forEach { attachment ->
+                add {
+                    val subtitle = buildList {
+                        add(formatAttachmentSize(attachment.plaintextSize))
+                        if (!attachment.availableLocally && !attachment.pruned) {
+                            add(tr("Not on this device yet · sync with a device that holds it"))
+                        } else if (attachment.pruned) {
+                            add(tr("Removed from older history"))
+                        }
+                    }.joinToString(" · ")
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("editor-attachment:${attachment.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(attachment.filename, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(
+                            onClick = { fields.removedAttachmentIds.add(attachment.id) },
+                            modifier = Modifier.testTag("editor-remove-attachment:${attachment.id}"),
+                        ) { Text(tr("Remove")) }
+                    }
+                }
+            }
+            pendingAttachments.forEach { attachment ->
+                add {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("editor-pending-attachment:${attachment.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(attachment.filename, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${formatAttachmentSize(attachment.size)} · ${tr("Attached on save")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { session.discardEditorAttachment(attachment.id) },
+                            modifier = Modifier.testTag("editor-remove-pending:${attachment.id}"),
+                        ) { Text(tr("Remove")) }
+                    }
+                }
+            }
+            if (totalEditorAttachments < 16) {
+                add {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        TextButton(
+                            onClick = {
+                                session.beginFilePicker()
+                                attachPicker.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("editor-attach-file"),
+                        ) { Text(tr("Attach file")) }
+                        if (totalEditorAttachments == 0) {
+                            Text(
+                                tr("Up to 10 MiB per file · 16 per item"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (editorAttachmentRows.isNotEmpty()) {
+            CardRows(editorAttachmentRows)
+        }
         EditField(fields.tagsText, { fields.tagsText = it }, tr("Tags (comma-separated)"), "edit-tags")
         OutlinedTextField(
             value = fields.notes,

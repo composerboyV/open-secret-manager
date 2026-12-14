@@ -629,6 +629,10 @@ object I18n {
         "Remove attachment?" to "첨부 파일을 제거할까요?",
         "Remove {filename} on all your devices? Local storage is reclaimed after removal." to "모든 기기에서 {filename}을(를) 제거할까요? 제거 후 로컬 저장 공간이 회수됩니다.",
         "Attachment removed" to "첨부 파일이 제거되었습니다",
+        "Attached on save" to "저장 시 첨부됨",
+        "Up to 10 MiB per file · 16 per item" to "파일당 최대 10 MiB · 항목당 16개",
+        "Staging file…" to "파일 준비 중…",
+        "Item saved, but {filename} could not be attached" to "항목은 저장되었지만 {filename}을(를) 첨부할 수 없습니다",
     )
 }
 

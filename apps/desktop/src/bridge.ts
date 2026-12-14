@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, SavedAttachment, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -394,6 +394,8 @@ const PREVIEW_ATTACHMENTS: AttachmentSummary[] = [
 ];
 
 let previewAttachCounter = 0;
+let previewPendingCounter = 0;
+const previewPendingAttachments = new Map<string, PendingAttachment>();
 
 function previewDetail(entry: VaultEntry): EntryDetail {
   return previewDetails.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
@@ -441,6 +443,27 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
   const fields = input.customFields !== undefined
     ? [...new Set(input.customFields.map((field) => field.name.trim()).filter(Boolean))].sort()
     : previous?.fields ?? [];
+  const removedIds = new Set(input.removeAttachments ?? []);
+  const keptAttachments = (previous?.attachments ?? []).filter((att) => !removedIds.has(att.id));
+  const addedAttachments: AttachmentSummary[] = [];
+  for (const token of input.pendingAttachments ?? []) {
+    const staged = previewPendingAttachments.get(token);
+    if (!staged) throw { code: "invalid_item", message: "a staged attachment is no longer available; pick it again" };
+    previewPendingAttachments.delete(token);
+    previewAttachCounter += 1;
+    addedAttachments.push({
+      id: previewAttachCounter.toString(16).padStart(32, "0"),
+      filename: staged.filename,
+      mimeType: "text/plain",
+      plaintextSize: staged.size,
+      createdAt: Math.floor(Date.now() / 1000),
+      availableLocally: true,
+      pruned: false,
+      copyableText: true,
+    });
+  }
+  const attachments = [...keptAttachments, ...addedAttachments];
+  if (attachments.length > 16) throw { code: "invalid_item", message: "an item may have at most 16 attachments" };
   const detail: EntryDetail = {
     id, title: input.title, kind: input.kind, username: input.username, url: input.url, notes: input.notes, favorite: input.favorite,
     hasPassword: input.password !== undefined ? input.password.length > 0 : Boolean(previous?.hasPassword),
@@ -449,7 +472,7 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     card: input.kind === "card" && input.card ? previewCard(input.card, previous?.card) : input.kind === "card" ? previous?.card ?? null : null,
     identity: input.kind === "identity" && input.identity ? previewIdentity(input.identity, previous?.identity) : input.kind === "identity" ? previous?.identity ?? null : null,
     passkeys: previous?.passkeys ?? [],
-    attachments: previous?.attachments ?? [],
+    attachments,
     tags,
     revision,
   };
@@ -590,6 +613,35 @@ export const bridge: DesktopBridge = {
     const updated: VaultEntry = { ...entry, revision, passkeys: passkeys.length };
     previewEntries = previewEntries.map((existing) => existing.id === id ? updated : existing);
     return updated;
+  },
+  async pickPendingAttachment() {
+    const invoke = native();
+    if (invoke) return (await invoke("pick_pending_attachment")) as PendingAttachment | null;
+    previewPendingCounter += 1;
+    const token = `preview-pending-${previewPendingCounter}`;
+    const staged: PendingAttachment = {
+      token,
+      filename: `draft-file-${previewPendingCounter}.txt`,
+      size: 512,
+    };
+    previewPendingAttachments.set(token, staged);
+    return staged;
+  },
+  async discardPendingAttachment(token) {
+    const invoke = native();
+    if (invoke) {
+      await invoke("discard_pending_attachment", { token });
+      return;
+    }
+    previewPendingAttachments.delete(token);
+  },
+  async clearPendingAttachments() {
+    const invoke = native();
+    if (invoke) {
+      await invoke("clear_pending_attachments");
+      return;
+    }
+    previewPendingAttachments.clear();
   },
   async attachFile(itemId, expectedRevision) {
     const invoke = native();

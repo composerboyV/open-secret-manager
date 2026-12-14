@@ -9,10 +9,11 @@
 //!   `Zeroizing<String>` and handed directly to `copy_for_a_while` (30-second
 //!   concealed, main-thread clipboard copy) after dropping the vault mutex.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use osm_vault_core::{
-    attachment::{MAX_ATTACHMENT_BYTES, MAX_VAULT_ATTACHMENT_BYTES},
+    attachment::{sanitize_filename, MAX_ATTACHMENT_BYTES, MAX_VAULT_ATTACHMENT_BYTES},
     AttachmentSummary,
 };
 use serde::Serialize;
@@ -20,6 +21,136 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 
 use crate::{copy_for_a_while, network, AppState, CommandError};
+
+const MAX_PENDING_ATTACHMENTS: usize = 32;
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingAttachment {
+    pub path: PathBuf,
+    pub filename: String,
+}
+
+/// Opaque server-side staging map for files picked inside the New/Edit Item
+/// editor before the item is saved. Never exposes filesystem paths to the
+/// WebView and is cleared unconditionally on lock or editor close.
+#[derive(Debug, Default)]
+pub(crate) struct PendingAttachments {
+    inner: std::sync::Mutex<HashMap<String, PendingAttachment>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAttachmentInfo {
+    pub token: String,
+    pub filename: String,
+    pub size: u64,
+}
+
+impl PendingAttachments {
+    pub(crate) fn stage_path(&self, path: &Path) -> Result<PendingAttachmentInfo, CommandError> {
+        let meta = std::fs::symlink_metadata(path).map_err(|_| CommandError {
+            code: "invalid_item",
+            message: "could not read that file".into(),
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: "only regular files can be attached".into(),
+            });
+        }
+        let size = meta.len();
+        if size > MAX_ATTACHMENT_BYTES {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: "attachment exceeds 10 MiB limit".into(),
+            });
+        }
+        let raw_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("attachment");
+        let filename = sanitize_filename(raw_name)?;
+        let mut raw_token = [0u8; 16];
+        getrandom::fill(&mut raw_token).map_err(|_| CommandError {
+            code: "io",
+            message: "randomness unavailable".into(),
+        })?;
+        let token: String = raw_token.iter().map(|b| format!("{b:02x}")).collect();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_PENDING_ATTACHMENTS {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: "too many staged files; save or cancel the editor first".into(),
+            });
+        }
+        map.insert(
+            token.clone(),
+            PendingAttachment {
+                path: path.to_path_buf(),
+                filename: filename.clone(),
+            },
+        );
+        Ok(PendingAttachmentInfo {
+            token,
+            filename,
+            size,
+        })
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        tokens: &[String],
+    ) -> Result<Vec<PendingAttachment>, CommandError> {
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = HashSet::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if !seen.insert(token.as_str()) {
+                return Err(CommandError {
+                    code: "invalid_item",
+                    message: "duplicate staged attachment token".into(),
+                });
+            }
+            let Some(staged) = map.get(token) else {
+                return Err(CommandError {
+                    code: "invalid_item",
+                    message: "a staged attachment is no longer available; pick it again".into(),
+                });
+            };
+            out.push(staged.clone());
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn consume(&self, tokens: &[String]) {
+        if tokens.is_empty() {
+            return;
+        }
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for token in tokens {
+            map.remove(token);
+        }
+    }
+
+    pub(crate) fn discard(&self, token: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(token);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +197,40 @@ async fn chosen(
         let _ = sender.send(path);
     }));
     receiver.await.ok().flatten()?.into_path().ok()
+}
+
+/// Opens the native file picker and stages a regular file (`<= 10 MiB`) under
+/// an opaque token so the New/Edit Item editor can commit it atomically on Save
+/// without exposing filesystem paths to the WebView. Returns `None` if cancelled.
+#[tauri::command]
+pub async fn pick_pending_attachment<R: Runtime>(
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<Option<PendingAttachmentInfo>, CommandError> {
+    {
+        let vault = state.vault.lock().await;
+        if !vault.as_ref().is_some_and(|v| v.is_unlocked()) {
+            return Err(locked());
+        }
+    }
+    let ask = dialog(&app).set_title("Attach a file (up to 10 MiB)");
+    let Some(path) = chosen(|answer| ask.pick_file(answer)).await else {
+        return Ok(None);
+    };
+    let info = state.pending_attachments.stage_path(&path)?;
+    Ok(Some(info))
+}
+
+/// Discards one staged editor attachment token.
+#[tauri::command]
+pub fn discard_pending_attachment(token: String, state: tauri::State<'_, AppState>) {
+    state.pending_attachments.discard(&token);
+}
+
+/// Clears all staged editor attachment tokens (e.g. when the editor closes).
+#[tauri::command]
+pub fn clear_pending_attachments(state: tauri::State<'_, AppState>) {
+    state.pending_attachments.clear();
 }
 
 /// Opens the native file picker and attaches the chosen file (`<= 10 MiB`) to
@@ -250,7 +415,7 @@ pub async fn attachment_storage_bytes(
     })
 }
 
-fn guess_mime_from_path(path: &Path) -> Option<&'static str> {
+pub(crate) fn guess_mime_from_path(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "pdf" => Some("application/pdf"),
@@ -301,6 +466,7 @@ mod tests {
                 path,
                 network,
                 chosen_backup: std::sync::Mutex::new(None),
+                pending_attachments: PendingAttachments::default(),
                 import: tokio::sync::Mutex::new(None),
                 rows_seen: crate::rows_seen::Checkpoint::new(Arc::new(
                     crate::rows_seen::MemoryRowsSeen::default(),
@@ -487,5 +653,109 @@ mod tests {
         .unwrap();
         let storage_after = attachment_storage_bytes(state.clone()).await.unwrap();
         assert_eq!(storage_after.used_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn editor_pending_attachments_stage_commit_remove_and_clear_on_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let (vault, _) = Vault::create(&path, PASSWORD).unwrap();
+        let app = mock_app_with_clipboard(vault, path);
+        let state = app.state::<AppState>();
+
+        let src_dir = tempfile::tempdir().unwrap();
+        let file_a = src_dir.path().join("ssh-key.pub");
+        let file_b = src_dir.path().join("backup-codes.txt");
+        let too_big = src_dir.path().join("huge.bin");
+        std::fs::write(&file_a, b"ssh-ed25519 AAAAC3Nza test@local\n").unwrap();
+        std::fs::write(&file_b, b"1111-2222\n3333-4444\n").unwrap();
+        std::fs::write(&too_big, vec![0xCD; (MAX_ATTACHMENT_BYTES + 1) as usize]).unwrap();
+
+        // Oversized file is refused at pick time.
+        assert_eq!(
+            state
+                .pending_attachments
+                .stage_path(&too_big)
+                .unwrap_err()
+                .code,
+            "invalid_item"
+        );
+
+        #[cfg(unix)]
+        {
+            let sym = src_dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&file_a, &sym).unwrap();
+            assert_eq!(
+                state.pending_attachments.stage_path(&sym).unwrap_err().code,
+                "invalid_item"
+            );
+        }
+
+        // Stage file_a and create a new item atomically with it.
+        let staged_a = state.pending_attachments.stage_path(&file_a).unwrap();
+        assert_eq!(staged_a.filename, "ssh-key.pub");
+        assert_eq!(state.pending_attachments.len(), 1);
+
+        let created = crate::create_entry(
+            serde_json::from_value(serde_json::json!({
+                "title": "SSH Keys",
+                "kind": "secure_note",
+                "username": "",
+                "url": "",
+                "notes": "Main laptop key",
+                "favorite": false,
+                "pendingAttachments": [staged_a.token],
+            }))
+            .unwrap(),
+            state.clone(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.attachments, 1);
+        assert_eq!(state.pending_attachments.len(), 0);
+
+        let detail = crate::get_entry(created.id.clone(), state.clone())
+            .await
+            .unwrap();
+        assert_eq!(detail.attachments.len(), 1);
+        assert_eq!(detail.attachments[0].filename, "ssh-key.pub");
+        let att_a_id = detail.attachments[0].id.clone();
+
+        // Stage file_b and edit the item: remove att_a and attach file_b in one commit.
+        let staged_b = state.pending_attachments.stage_path(&file_b).unwrap();
+        let updated = crate::update_entry(
+            created.id.clone(),
+            detail.revision.clone(),
+            serde_json::from_value(serde_json::json!({
+                "title": "SSH & Backup Codes",
+                "kind": "secure_note",
+                "username": "",
+                "url": "",
+                "notes": "Rotated",
+                "favorite": true,
+                "pendingAttachments": [staged_b.token],
+                "removeAttachments": [att_a_id],
+            }))
+            .unwrap(),
+            state.clone(),
+            app.handle().clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.attachments, 1);
+        assert_eq!(state.pending_attachments.len(), 0);
+
+        let detail2 = crate::get_entry(created.id.clone(), state.clone())
+            .await
+            .unwrap();
+        assert_eq!(detail2.attachments.len(), 1);
+        assert_eq!(detail2.attachments[0].filename, "backup-codes.txt");
+
+        // Locking clears any leftover staged tokens.
+        let _staged_leftover = state.pending_attachments.stage_path(&file_a).unwrap();
+        assert_eq!(state.pending_attachments.len(), 1);
+        crate::lock_everything_state(&state).await;
+        assert_eq!(state.pending_attachments.len(), 0);
     }
 }

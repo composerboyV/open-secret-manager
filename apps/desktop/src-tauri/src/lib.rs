@@ -59,6 +59,9 @@ struct AppState {
     browser: browser::Browser,
     /// The backup the owner picked to restore, until it is restored.
     chosen_backup: std::sync::Mutex<Option<PathBuf>>,
+    /// Files picked in the New/Edit Item editor under opaque tokens until saved
+    /// or discarded. Never exposes filesystem paths to the WebView.
+    pending_attachments: attachments::PendingAttachments,
     /// What an export the owner chose would add, until the import is
     /// confirmed or dropped. Locking drops it.
     import: Mutex<Option<osm_vault_core::ImportPreview>>,
@@ -375,6 +378,7 @@ async fn lock_everything_state(state: &AppState) -> bool {
     if let Ok(mut budget) = state.health_budget.lock() {
         budget.clear_cache();
     }
+    state.pending_attachments.clear();
     let was_open = {
         let mut vault = state.vault.lock().await;
         let unlocked = vault.as_ref().is_some_and(Vault::is_unlocked);
@@ -1187,6 +1191,12 @@ struct EntryInput {
     /// extra field set while keeping values for entries with `value: None`.
     #[serde(default)]
     custom_fields: Option<Vec<CustomFieldInput>>,
+    /// Opaque tokens for files picked inside the editor via `pick_pending_attachment`.
+    #[serde(default)]
+    pending_attachments: Vec<String>,
+    /// Existing attachment IDs removed while editing this item.
+    #[serde(default)]
+    remove_attachments: Vec<String>,
 }
 
 impl Drop for EntryInput {
@@ -1424,6 +1434,21 @@ impl EntryInput {
                 }
             }
         }
+        if self.pending_attachments.len() > osm_vault_core::attachment::MAX_ATTACHMENTS_PER_ITEM {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: format!(
+                    "an item may have at most {} attachments",
+                    osm_vault_core::attachment::MAX_ATTACHMENTS_PER_ITEM
+                ),
+            });
+        }
+        if self.remove_attachments.len() > osm_vault_core::attachment::MAX_ATTACHMENTS_PER_ITEM {
+            return Err(CommandError {
+                code: "invalid_item",
+                message: "too many attachment removals".into(),
+            });
+        }
         Ok(())
     }
 
@@ -1554,24 +1579,39 @@ async fn get_entry(
 }
 
 #[tauri::command]
-async fn create_entry(
+async fn create_entry<R: tauri::Runtime>(
     mut input: EntryInput,
     state: tauri::State<'_, AppState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
 ) -> Result<ItemSummary, CommandError> {
     input.validate_bounds()?;
-    let mut vault = state.vault.lock().await;
-    let vault = vault.as_mut().ok_or_else(|| CommandError {
-        code: "locked",
-        message: "vault is locked".into(),
-    })?;
-    let mut item = Item::default();
-    input.validate_for(&item)?;
-    input.apply_to(&mut item);
-    let id = item.id.clone();
-    vault.put(item)?;
+    let pending_tokens = std::mem::take(&mut input.pending_attachments);
+    let pending = state.pending_attachments.resolve(&pending_tokens)?;
+    let summary = {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(|| CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        })?;
+        let mut item = Item::default();
+        input.validate_for(&item)?;
+        input.apply_to(&mut item);
+        let id = item.id.clone();
+        let files: Vec<osm_vault_core::PendingFileAttachment<'_>> = pending
+            .iter()
+            .map(|p| osm_vault_core::PendingFileAttachment {
+                path: &p.path,
+                filename: Some(p.filename.as_str()),
+                mime_type: attachments::guess_mime_from_path(&p.path),
+            })
+            .collect();
+        vault.put_with_attachments(item, &files)?;
+        state.rows_seen.keep_up(vault);
+        vault.get(&id)?.into()
+    };
+    state.pending_attachments.consume(&pending_tokens);
     network::schedule_sync(&app);
-    Ok(vault.get(&id)?.into())
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -1583,19 +1623,39 @@ async fn update_entry<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<ItemSummary, CommandError> {
     input.validate_bounds()?;
-    let mut vault = state.vault.lock().await;
-    let vault = vault.as_mut().ok_or_else(|| CommandError {
-        code: "locked",
-        message: "vault is locked".into(),
-    })?;
-    // Start from the stored item so fields the form does not show (custom
-    // fields, tags) are preserved.
-    let VaultItem { mut item, .. } = vault.get(&id)?;
-    input.validate_for(&item)?;
-    input.apply_to(&mut item);
-    vault.update(item, &expected_revision)?;
+    let pending_tokens = std::mem::take(&mut input.pending_attachments);
+    let remove_ids = std::mem::take(&mut input.remove_attachments);
+    let pending = state.pending_attachments.resolve(&pending_tokens)?;
+    let summary = {
+        let mut vault = state.vault.lock().await;
+        let vault = vault.as_mut().ok_or_else(|| CommandError {
+            code: "locked",
+            message: "vault is locked".into(),
+        })?;
+        // Start from the stored item so fields the form does not show (custom
+        // fields, tags, attachments) are preserved.
+        let VaultItem { mut item, .. } = vault.get(&id)?;
+        input.validate_for(&item)?;
+        input.apply_to(&mut item);
+        if !remove_ids.is_empty() {
+            item.attachments
+                .retain(|d| !remove_ids.iter().any(|rid| rid == &d.id));
+        }
+        let files: Vec<osm_vault_core::PendingFileAttachment<'_>> = pending
+            .iter()
+            .map(|p| osm_vault_core::PendingFileAttachment {
+                path: &p.path,
+                filename: Some(p.filename.as_str()),
+                mime_type: attachments::guess_mime_from_path(&p.path),
+            })
+            .collect();
+        vault.update_with_attachments(item, &expected_revision, &files)?;
+        state.rows_seen.keep_up(vault);
+        vault.get(&id)?.into()
+    };
+    state.pending_attachments.consume(&pending_tokens);
     network::schedule_sync(&app);
-    Ok(vault.get(&id)?.into())
+    Ok(summary)
 }
 
 /// Removes a login's passkey for `(rp_id, credential_id)` on every device, as
@@ -2113,6 +2173,7 @@ pub fn run() {
             network,
             browser,
             chosen_backup: std::sync::Mutex::new(None),
+            pending_attachments: attachments::PendingAttachments::default(),
             import: Mutex::new(None),
             rows_seen: rows_seen::Checkpoint::new(std::sync::Arc::new(
                 rows_seen::KeychainRowsSeen::default(),
@@ -2154,6 +2215,9 @@ pub fn run() {
             create_entry,
             update_entry,
             remove_passkey,
+            attachments::pick_pending_attachment,
+            attachments::discard_pending_attachment,
+            attachments::clear_pending_attachments,
             attachments::attach_file,
             attachments::save_attachment,
             attachments::copy_attachment_text,
@@ -2272,6 +2336,8 @@ mod tests {
             card: None,
             identity: None,
             custom_fields: None,
+            pending_attachments: Vec::new(),
+            remove_attachments: Vec::new(),
         }
     }
 
@@ -2880,6 +2946,7 @@ mod tests {
                 path,
                 network,
                 chosen_backup: std::sync::Mutex::new(None),
+                pending_attachments: attachments::PendingAttachments::default(),
                 import: Mutex::new(None),
                 rows_seen: rows_seen::Checkpoint::new(std::sync::Arc::new(
                     rows_seen::MemoryRowsSeen::default(),

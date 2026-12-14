@@ -57,6 +57,13 @@ export type AttachedResult = {
   revision: string;
 };
 
+/** Opaque file reference staged in Rust while creating or editing an item (never a filesystem path). */
+export type PendingAttachment = {
+  token: string;
+  filename: string;
+  size: number;
+};
+
 export type SavedAttachment = {
   filename: string;
   bytes: number;
@@ -329,6 +336,10 @@ export type EntryInput = {
   tags?: string[];
   /** Extra custom fields (excluding structured card/identity fields); omitted keeps stored fields. */
   customFields?: CustomFieldInput[];
+  /** Opaque tokens for files staged via `pickPendingAttachment` in the editor. */
+  pendingAttachments?: string[];
+  /** Existing attachment IDs removed while editing this item. */
+  removeAttachments?: string[];
 };
 
 /** One side of a conflict. Secrets are never included. */
@@ -675,6 +686,12 @@ export type DesktopBridge = {
   deleteEntry: (id: string, expectedRevision: string) => Promise<void>;
   /** Removes a login's passkey for `(rpId, credentialId)` on every device; its key stays in the item's history and in backups. */
   removePasskey: (id: string, expectedRevision: string, rpId: string, credentialId: string) => Promise<VaultEntry>;
+  /** Opens a native file picker and stages a file (`<= 10 MiB`) under an opaque token for the item editor; `null` if cancelled. */
+  pickPendingAttachment: () => Promise<PendingAttachment | null>;
+  /** Discards a single staged editor attachment token. */
+  discardPendingAttachment: (token: string) => Promise<void>;
+  /** Clears all staged editor attachment tokens. */
+  clearPendingAttachments: () => Promise<void>;
   /** Opens a native file picker and attaches an encrypted file (`<= 10 MiB`) directly in Rust; `null` if cancelled. */
   attachFile: (itemId: string, expectedRevision: string) => Promise<AttachedResult | null>;
   /** Opens a native save dialog and writes an unencrypted copy directly from Rust (`0600`, no overwrite); `null` if cancelled. */

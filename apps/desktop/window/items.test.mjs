@@ -1159,3 +1159,49 @@ test("conflict review shows each version's attachments so no file is dropped unk
   await dialog.getByRole("button", { name: "Close" }).click();
   assert.deepEqual(errors, []);
 });
+
+test("new item and edit item editors can stage, cancel, remove, and save file attachments", async () => {
+  const { page, errors } = await window.open("?attachments");
+
+  // Create a brand-new secure note with a staged attachment.
+  await page.getByRole("button", { name: "New item" }).click();
+  await page.getByLabel("Title").fill("SSH Recovery");
+  await page.getByLabel("Type").selectOption("secure_note");
+  const editorAttachments = page.locator(".editor-attachments-section");
+  await editorAttachments.getByText("Up to 10 MiB per file · 16 per item").waitFor();
+  await editorAttachments.getByRole("button", { name: "Attach file" }).click();
+  await editorAttachments.getByText("draft-file-1.txt").waitFor();
+  await editorAttachments.getByText("512 B · Attached on save").waitFor();
+  await page.getByRole("button", { name: "Create item" }).click();
+  await toast(page).filter({ hasText: "Item created" }).waitFor();
+
+  const createdRow = page.locator(".entry-row", { hasText: "SSH Recovery" });
+  assert.equal(await createdRow.locator(".entry-copy span").textContent(), "Secure note · 1 file");
+  await page.locator(".attachment-list").getByText("draft-file-1.txt").waitFor();
+
+  // Edit an existing item: remove existing + stage new, Cancel leaves vault untouched.
+  const note = page.locator(".entry-row", { hasText: "Recovery codes" });
+  await note.click();
+  await page.getByRole("button", { name: "Edit" }).click();
+  await editorAttachments.getByText("recovery-codes.txt").waitFor();
+  await editorAttachments.getByRole("button", { name: "Remove recovery-codes.txt" }).click();
+  await editorAttachments.getByRole("button", { name: "Attach file" }).click();
+  await editorAttachments.getByText("draft-file-2.txt").waitFor();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.locator(".attachment-list").getByText("recovery-codes.txt").waitFor();
+  assert.equal(await page.locator(".attachment-list").getByText("draft-file-2.txt").count(), 0);
+
+  // Edit again and Save changes commits both removal and staged file.
+  await page.getByRole("button", { name: "Edit" }).click();
+  await editorAttachments.getByRole("button", { name: "Remove recovery-codes.txt" }).click();
+  await editorAttachments.getByRole("button", { name: "Attach file" }).click();
+  await editorAttachments.getByText("draft-file-3.txt").waitFor();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await toast(page).filter({ hasText: "Changes saved" }).waitFor();
+
+  const list = page.locator(".attachment-list");
+  await list.getByText("draft-file-3.txt").waitFor();
+  await list.getByText("passport-scan.pdf").waitFor();
+  assert.equal(await list.getByText("recovery-codes.txt").count(), 0);
+  assert.deepEqual(errors, []);
+});

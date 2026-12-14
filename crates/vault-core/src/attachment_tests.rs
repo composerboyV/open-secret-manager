@@ -1222,3 +1222,119 @@ fn backup_v5_tamper_truncation_trailing_bytes_and_wrong_keys_fail_closed() {
     ));
     assert!(!out_vault.exists());
 }
+
+#[test]
+fn put_and_update_with_attachments_are_atomic_and_single_revision() {
+    let (_dir, mut vault) = make_vault();
+    let files_dir = tempdir().unwrap();
+    let file_a = files_dir.path().join("recovery.txt");
+    let file_b = files_dir.path().join("cert.pem");
+    let file_c = files_dir.path().join("replacement.txt");
+    let too_big = files_dir.path().join("oversized.bin");
+    fs::write(&file_a, b"code-1111\n").unwrap();
+    fs::write(&file_b, b"-----BEGIN CERT-----\n").unwrap();
+    fs::write(&file_c, b"fresh-code-2222\n").unwrap();
+    fs::write(&too_big, vec![0xAB; (MAX_ATTACHMENT_BYTES + 1) as usize]).unwrap();
+
+    // Rollback on put_with_attachments when the second file exceeds 10 MiB:
+    // leaves zero blobs on disk and does not create the item.
+    let bad_item = Item::new("ShouldNotExist");
+    let bad_id = bad_item.id.clone();
+    assert!(vault
+        .put_with_attachments(
+            bad_item,
+            &[
+                crate::PendingFileAttachment {
+                    path: &file_a,
+                    filename: None,
+                    mime_type: Some("text/plain"),
+                },
+                crate::PendingFileAttachment {
+                    path: &too_big,
+                    filename: None,
+                    mime_type: None,
+                },
+            ],
+        )
+        .is_err());
+    assert!(vault.get(&bad_id).is_err());
+    assert_eq!(vault.attachment_storage_bytes().unwrap(), 0);
+
+    // Atomic create with 2 attachments produces a single revision.
+    let mut item = Item::new("Server Keys");
+    item.kind = crate::ItemKind::SecureNote;
+    let item_id = item.id.clone();
+    let r1 = vault
+        .put_with_attachments(
+            item,
+            &[
+                crate::PendingFileAttachment {
+                    path: &file_a,
+                    filename: None,
+                    mime_type: Some("text/plain"),
+                },
+                crate::PendingFileAttachment {
+                    path: &file_b,
+                    filename: None,
+                    mime_type: Some("application/x-pem-file"),
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(vault.history(&item_id).unwrap().len(), 1);
+    let stored = vault.get(&item_id).unwrap().item;
+    assert_eq!(stored.attachments.len(), 2);
+    let att_a_id = stored.attachments[0].id.clone();
+    let att_b_id = stored.attachments[1].id.clone();
+    assert_eq!(
+        &*vault.read_attachment_text(&item_id, &att_a_id).unwrap(),
+        "code-1111\n"
+    );
+    assert_eq!(
+        &*vault.read_attachment_text(&item_id, &att_b_id).unwrap(),
+        "-----BEGIN CERT-----\n"
+    );
+
+    // Conflict rollback on update_with_attachments leaves zero extra blobs.
+    let before_bytes = vault.attachment_storage_bytes().unwrap();
+    let mut stale_edit = stored.clone();
+    stale_edit.title = "Stale".into();
+    assert!(matches!(
+        vault.update_with_attachments(
+            stale_edit,
+            "wrong-revision",
+            &[crate::PendingFileAttachment {
+                path: &file_c,
+                filename: None,
+                mime_type: Some("text/plain"),
+            }],
+        ),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(vault.attachment_storage_bytes().unwrap(), before_bytes);
+
+    // Atomic edit removing att_a + adding file_c + changing title -> 1 new revision and GC of att_a.
+    let mut edited = stored;
+    edited.title = "Server Keys (Updated)".into();
+    edited.attachments.retain(|d| d.id != att_a_id);
+    let _r2 = vault
+        .update_with_attachments(
+            edited,
+            &r1.revision,
+            &[crate::PendingFileAttachment {
+                path: &file_c,
+                filename: None,
+                mime_type: Some("text/plain"),
+            }],
+        )
+        .unwrap();
+    assert_eq!(vault.history(&item_id).unwrap().len(), 2);
+    let after = vault.get(&item_id).unwrap().item;
+    assert_eq!(after.title, "Server Keys (Updated)");
+    assert_eq!(after.attachments.len(), 2);
+    assert_eq!(after.attachments[0].id, att_b_id);
+    assert_eq!(after.attachments[1].filename, "replacement.txt");
+    assert!(!vault.blob_store().has(&att_a_id));
+    assert!(vault.blob_store().has(&att_b_id));
+    assert!(vault.blob_store().has(&after.attachments[1].id));
+}

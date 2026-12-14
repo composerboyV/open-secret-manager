@@ -1004,6 +1004,8 @@ export const KO_MESSAGES = {
   "The attachment could not be copied": "첨부 파일을 복사할 수 없습니다",
   "Attachment removed": "첨부 파일이 제거되었습니다",
   "The attachment could not be removed": "첨부 파일을 제거할 수 없습니다",
+  "Attached on save": "저장 시 첨부됨",
+  "Up to 10 MiB per file · 16 per item": "파일당 최대 10 MiB · 항목당 16개",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;

@@ -414,6 +414,14 @@ impl std::fmt::Debug for Vault {
     }
 }
 
+/// Describes a regular local file to encrypt and attach atomically alongside
+/// [`Vault::put_with_attachments`] or [`Vault::update_with_attachments`].
+pub struct PendingFileAttachment<'a> {
+    pub path: &'a Path,
+    pub filename: Option<&'a str>,
+    pub mime_type: Option<&'a str>,
+}
+
 impl Vault {
     pub fn create(path: impl AsRef<Path>, password: &str) -> Result<(Self, RecoveryKey)> {
         Self::build_new(path.as_ref(), |partial| {
@@ -5839,6 +5847,131 @@ impl Vault {
             plaintext_size,
             file,
         )
+    }
+
+    fn stage_pending_files(
+        &mut self,
+        existing_count: usize,
+        files: &[PendingFileAttachment<'_>],
+    ) -> Result<Vec<AttachmentDescriptor>> {
+        self.key()?;
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        if existing_count.saturating_add(files.len()) > MAX_ATTACHMENTS_PER_ITEM {
+            return Err(Error::InvalidItem(format!(
+                "an item may have at most {MAX_ATTACHMENTS_PER_ITEM} attachments"
+            )));
+        }
+        let _ = self.gc_attachments();
+        let store = self.blob_store();
+        let mut descriptors = Vec::with_capacity(files.len());
+        for pending in files {
+            let staged = (|| -> Result<AttachmentDescriptor> {
+                let file = open_regular_file(pending.path)?;
+                let plaintext_size = file.metadata()?.len();
+                if plaintext_size > MAX_ATTACHMENT_BYTES {
+                    return Err(Error::InvalidItem("attachment exceeds 10 MiB limit".into()));
+                }
+                let derived_name = pending
+                    .filename
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        pending
+                            .path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(str::to_owned)
+                    })
+                    .ok_or_else(|| Error::InvalidItem("invalid attachment filename".into()))?;
+                store.write_encrypted_from_reader(
+                    &self.header.vault_id,
+                    &derived_name,
+                    pending.mime_type,
+                    plaintext_size,
+                    now(),
+                    file,
+                )
+            })();
+            match staged {
+                Ok(desc) => descriptors.push(desc),
+                Err(err) => {
+                    for desc in &descriptors {
+                        let _ = store.remove_blob(&desc.id);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(descriptors)
+    }
+
+    /// Creates `item` and encrypts all `files` as attachments in a single signed
+    /// revision. If any file fails validation or committing fails, every newly
+    /// written `.osmblob` is removed so no orphan blobs or partial items remain.
+    pub fn put_with_attachments(
+        &mut self,
+        mut item: Item,
+        files: &[PendingFileAttachment<'_>],
+    ) -> Result<RevisionInfo> {
+        self.key()?;
+        item.validate()?;
+        passkey::check_written(&item, &[])?;
+        attachment::check_written(&item, &[])?;
+        if !head_ids(&self.connection, &item.id)?.is_empty() {
+            return Err(Error::AlreadyExists);
+        }
+        let staged = self.stage_pending_files(item.attachments.len(), files)?;
+        let written_ids: Vec<String> = staged.iter().map(|d| d.id.clone()).collect();
+        item.attachments.extend(staged);
+        match self.put(item) {
+            Ok(info) => Ok(info),
+            Err(err) => {
+                let store = self.blob_store();
+                for id in &written_ids {
+                    let _ = store.remove_blob(id);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Updates `item` at `expected_revision` and encrypts all `files` as
+    /// attachments in a single signed revision. Any attachment removed from
+    /// `item.attachments` by the caller is reclaimed by `update`'s GC hook.
+    /// If any file fails or committing fails, every newly written `.osmblob` is
+    /// removed and the item remains untouched.
+    pub fn update_with_attachments(
+        &mut self,
+        mut item: Item,
+        expected_revision: &str,
+        files: &[PendingFileAttachment<'_>],
+    ) -> Result<RevisionInfo> {
+        self.key()?;
+        item.validate()?;
+        let current = self.get(&item.id)?;
+        if current.conflict {
+            return Err(Error::Unresolved);
+        }
+        if current.revision != expected_revision {
+            return Err(Error::Conflict {
+                expected: expected_revision.to_owned(),
+                actual: current.revision,
+            });
+        }
+        let staged = self.stage_pending_files(item.attachments.len(), files)?;
+        let written_ids: Vec<String> = staged.iter().map(|d| d.id.clone()).collect();
+        item.attachments.extend(staged);
+        match self.update(item, expected_revision) {
+            Ok(info) => Ok(info),
+            Err(err) => {
+                let store = self.blob_store();
+                for id in &written_ids {
+                    let _ = store.remove_blob(id);
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Removes an attachment descriptor from an unlocked item and reclaims its

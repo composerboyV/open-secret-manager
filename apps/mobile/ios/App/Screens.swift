@@ -1571,6 +1571,8 @@ private struct ItemEditor: View {
     @State private var removeIdPassport: Bool
     @State private var idLicense: String
     @State private var removeIdLicense: Bool
+    @State private var removedAttachmentIds: Set<String> = []
+    @State private var pickingAttachment = false
 
     /// Starts from the editor's draft when it has one, otherwise from the
     /// item as it was read (or empty, for a new item).
@@ -2007,6 +2009,65 @@ private struct ItemEditor: View {
                     Text("Left blank, stored custom field values stay as they are.")
                 }
             }
+            let keptExistingAttachments = (detail?.attachments ?? []).filter { !removedAttachmentIds.contains($0.id) }
+            let totalEditorAttachments = keptExistingAttachments.count + model.editorPendingAttachments.count
+            Section {
+                ForEach(keptExistingAttachments, id: \.id) { attachment in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(attachment.filename).font(.body).lineLimit(1)
+                            let statusText: String? = (!attachment.availableLocally && !attachment.pruned)
+                                ? L("Not on this device yet · sync with a device that holds it")
+                                : attachment.pruned ? L("Removed from older history") : nil
+                            let meta = [formatAttachmentSize(attachment.plaintextSize), statusText].compactMap { $0 }
+                            Text(meta.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(L("Remove"), role: .destructive) {
+                            removedAttachmentIds.insert(attachment.id)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .accessibilityIdentifier("editor-remove-attachment:\(attachment.id)")
+                    }
+                    .accessibilityIdentifier("editor-attachment:\(attachment.id)")
+                }
+                ForEach(model.editorPendingAttachments) { attachment in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(attachment.filename).font(.body).lineLimit(1)
+                            Text("\(formatAttachmentSize(attachment.size)) · \(L("Attached on save"))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(L("Remove"), role: .destructive) {
+                            model.discardEditorAttachment(attachment)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .accessibilityIdentifier("editor-remove-pending:\(attachment.id)")
+                    }
+                    .accessibilityIdentifier("editor-pending-attachment:\(attachment.id)")
+                }
+                if totalEditorAttachments < 16 {
+                    Button {
+                        pickingAttachment = true
+                    } label: {
+                        Label(L("Attach file"), systemImage: "paperclip")
+                    }
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("editor-attach-file")
+                }
+            } header: {
+                Text("Attachments")
+            } footer: {
+                if totalEditorAttachments == 0 {
+                    Text("Up to 10 MiB per file · 16 per item")
+                }
+            }
             Section {
                 LabeledContent("Tags") {
                     TextField("work, finance", text: $tagsText)
@@ -2029,9 +2090,17 @@ private struct ItemEditor: View {
                 Button("Cancel", action: model.closeEditor).accessibilityIdentifier("cancel-edit")
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { model.save(draft) }
+                Button("Save") { model.save(draft, removeAttachmentIds: Array(removedAttachmentIds)) }
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || model.busy != nil)
                     .accessibilityIdentifier("save")
+            }
+        }
+        .fileImporter(isPresented: $pickingAttachment, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                model.stageEditorAttachment(url: url)
+            case let .failure(error):
+                model.notice = error.localizedDescription
             }
         }
         .sheet(isPresented: $scanningTotp) {

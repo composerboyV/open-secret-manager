@@ -50,6 +50,7 @@ fn shell_with(
             path,
             network,
             chosen_backup: std::sync::Mutex::new(None),
+            pending_attachments: crate::attachments::PendingAttachments::default(),
             import: Mutex::new(None),
             rows_seen: crate::rows_seen::Checkpoint::new(rows),
             health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
