@@ -169,18 +169,27 @@ final class FillModel: ObservableObject {
 
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call(L("Unlocking…"), { device -> Void in
-                try device.unlock(password: password)
-                EarlierAppLogins.move(into: device)
-            }) != nil else { return }
-            unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
-            if keepForBiometrics { biometric.keep(password) }
+            if keepForBiometrics {
+                guard var wrappingKey = await call(L("Unlocking…"), { device -> Data in
+                    let key = try device.unlockForBiometric(password: password)
+                    EarlierAppLogins.move(into: device)
+                    return key
+                }) else { return }
+                unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                _ = biometric.keepWrappingKey(&wrappingKey)
+            } else {
+                guard await call(L("Unlocking…"), { device -> Void in
+                    try device.unlock(password: password)
+                    EarlierAppLogins.move(into: device)
+                }) != nil else { return }
+                unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+            }
             await listOffered()
         }
     }
 
     /// Asks for a face or a finger as the screen first shows the vault
-    /// locked, once per request, if a password is kept for one.
+    /// locked, once per request, if a wrapping key or legacy password is kept.
     func askAtOnce() {
         guard !askedAtOnce else { return }
         askedAtOnce = true
@@ -204,24 +213,60 @@ final class FillModel: ObservableObject {
             } else {
                 reason = L("Unlock the vault to fill a login")
             }
-            let outcome = await withCheckedContinuation { continuation in
-                DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
+            let keyBox: BiometricKeyBuffer?
+            let legacyPassword: String?
+            do {
+                let outcome = await withCheckedContinuation { continuation in
+                    DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
+                }
+                asking = false
+                switch outcome {
+                case let .wrappingKey(key):
+                    keyBox = BiometricKeyBuffer(key)
+                    legacyPassword = nil
+                case let .legacyPassword(kept):
+                    keyBox = nil
+                    legacyPassword = kept
+                case .cancelled:
+                    return
+                case let .failed(reason):
+                    notice = reason
+                    return
+                }
             }
-            asking = false
-            let password: String
-            switch outcome {
-            case let .password(kept): password = kept
-            case .cancelled: return
-            case let .failed(reason):
-                notice = reason
-                return
+            if let keyBox {
+                busy = L("Unlocking…")
+                var unlocked = false
+                do {
+                    try await runRaw { device in
+                        var key = keyBox.take()
+                        defer { BiometricUnlock.zero(&key) }
+                        try device.unlockWithKey(wrappingKey: key)
+                        EarlierAppLogins.move(into: device)
+                    }
+                    unlocked = true
+                } catch MobileError.InvalidCredentials {
+                    keyBox.wipe()
+                    biometric.disable()
+                    notice = describe(MobileError.InvalidCredentials)
+                } catch {
+                    keyBox.wipe()
+                    notice = describe(error)
+                }
+                busy = nil
+                guard unlocked else { return }
+                unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                await listOffered()
+            } else if let kept = legacyPassword {
+                guard var upgradedKey = await call(L("Unlocking…"), { device -> Data in
+                    let key = try device.unlockForBiometric(password: kept)
+                    EarlierAppLogins.move(into: device)
+                    return key
+                }) else { return }
+                unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
+                _ = biometric.keepWrappingKey(&upgradedKey)
+                await listOffered()
             }
-            guard await call(L("Unlocking…"), { device -> Void in
-                try device.unlock(password: password)
-                EarlierAppLogins.move(into: device)
-            }) != nil else { return }
-            unlockedInRequestAt = ProcessInfo.processInfo.systemUptime
-            await listOffered()
         }
     }
 

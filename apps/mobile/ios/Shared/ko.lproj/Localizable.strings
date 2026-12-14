@@ -516,3 +516,27 @@
 "Dark" = "다크";
 "Every version, and which device made it" = "모든 버전과 변경한 기기 기록";
 "Enter this phone's password to open your vault." = "보관함을 열려면 이 휴대전화의 비밀번호를 입력하세요.";
+
+/* Opt-in 2-of-2 verified updates (ADR-0003) */
+"Updates" = "업데이트";
+"Updates · version %@" = "업데이트 · 버전 %@";
+"Check periodically for new releases" = "새 릴리스 주기적 확인";
+"Off by default. When turned on, checks GitHub Releases once every 24 hours and shows a quiet notice; never downloads or installs anything." = "기본적으로 꺼져 있습니다. 켜면 24시간마다 한 번 GitHub Releases를 확인해 조용히 알려주며, 자동 다운로드나 설치는 절대 하지 않습니다.";
+"iOS builds are built from source with Xcode. Opening a verified release link takes you to the GitHub release tag in Safari to pull and rebuild; this app never downloads or installs updates." = "iOS 앱은 Xcode로 소스 코드에서 직접 빌드합니다. 검증된 릴리스 링크를 열면 Safari에서 GitHub 릴리스 태그로 이동해 소스를 받아 다시 빌드할 수 있으며, 이 앱은 업데이트를 다운로드하거나 설치하지 않습니다.";
+"Check for updates" = "업데이트 확인";
+"Checking…" = "확인 중…";
+"Up to date (%@)." = "최신 버전입니다 (%@).";
+"Mobile %@ is available%@" = "모바일 %@ 버전이 있습니다%@";
+"Mobile %@ is available" = "모바일 %@ 업데이트가 있습니다";
+"Review" = "확인";
+"2-of-2 verified (key %@ · Rekor #%llu)" = "2-of-2 검증 완료 (키 %@ · Rekor #%llu)";
+"Open GitHub release" = "GitHub 릴리스 열기";
+"Could not check for updates" = "업데이트를 확인할 수 없습니다";
+"This release does not include a 2-of-2 signed manifest yet; review the release on GitHub before rebuilding." = "이 릴리스에는 아직 2-of-2 서명 매니페스트가 포함되어 있지 않습니다. 다시 빌드하기 전에 GitHub에서 릴리스를 직접 확인하세요.";
+"2-of-2 update verification failed; review the release manually on GitHub." = "2-of-2 업데이트 검증에 실패했습니다. GitHub에서 릴리스를 직접 확인하세요.";
+"Refused non-HTTPS URL" = "HTTPS가 아닌 URL은 거부되었습니다";
+"Refused redirect outside GitHub hosts" = "GitHub 외부 호스트로의 리디렉션이 거부되었습니다";
+"Refused redirect on GitHub API request" = "GitHub API 요청의 리디렉션이 거부되었습니다";
+"Too many redirects" = "리디렉션 횟수가 너무 많습니다";
+"GitHub answered HTTP %lld" = "GitHub가 HTTP %lld 상태로 응답했습니다";
+"Response exceeded size limit" = "응답 크기가 제한을 초과했습니다";

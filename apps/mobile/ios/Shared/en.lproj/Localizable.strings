@@ -516,3 +516,27 @@
 "Dark" = "Dark";
 "Every version, and which device made it" = "Every version, and which device made it";
 "Enter this phone's password to open your vault." = "Enter this phone's password to open your vault.";
+
+/* Opt-in 2-of-2 verified updates (ADR-0003) */
+"Updates" = "Updates";
+"Updates · version %@" = "Updates · version %@";
+"Check periodically for new releases" = "Check periodically for new releases";
+"Off by default. When turned on, checks GitHub Releases once every 24 hours and shows a quiet notice; never downloads or installs anything." = "Off by default. When turned on, checks GitHub Releases once every 24 hours and shows a quiet notice; never downloads or installs anything.";
+"iOS builds are built from source with Xcode. Opening a verified release link takes you to the GitHub release tag in Safari to pull and rebuild; this app never downloads or installs updates." = "iOS builds are built from source with Xcode. Opening a verified release link takes you to the GitHub release tag in Safari to pull and rebuild; this app never downloads or installs updates.";
+"Check for updates" = "Check for updates";
+"Checking…" = "Checking…";
+"Up to date (%@)." = "Up to date (%@).";
+"Mobile %@ is available%@" = "Mobile %@ is available%@";
+"Mobile %@ is available" = "Mobile %@ is available";
+"Review" = "Review";
+"2-of-2 verified (key %@ · Rekor #%llu)" = "2-of-2 verified (key %@ · Rekor #%llu)";
+"Open GitHub release" = "Open GitHub release";
+"Could not check for updates" = "Could not check for updates";
+"This release does not include a 2-of-2 signed manifest yet; review the release on GitHub before rebuilding." = "This release does not include a 2-of-2 signed manifest yet; review the release on GitHub before rebuilding.";
+"2-of-2 update verification failed; review the release manually on GitHub." = "2-of-2 update verification failed; review the release manually on GitHub.";
+"Refused non-HTTPS URL" = "Refused non-HTTPS URL";
+"Refused redirect outside GitHub hosts" = "Refused redirect outside GitHub hosts";
+"Refused redirect on GitHub API request" = "Refused redirect on GitHub API request";
+"Too many redirects" = "Too many redirects";
+"GitHub answered HTTP %lld" = "GitHub answered HTTP %lld";
+"Response exceeded size limit" = "Response exceeded size limit";

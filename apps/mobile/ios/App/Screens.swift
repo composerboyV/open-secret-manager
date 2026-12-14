@@ -396,6 +396,21 @@ private struct Items: View {
 
     var body: some View {
         List {
+            if let update = model.periodicUpdate, update.available {
+                Section {
+                    HStack(spacing: 12) {
+                        Text(L("Mobile %@ is available", update.latest))
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        Button(L("Review"), action: model.openSettings)
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("update-available-review")
+                    }
+                    .accessibilityIdentifier("update-available-banner")
+                }
+                .listRowBackground(OSM.card)
+            }
             if model.rowsChanged {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
@@ -614,6 +629,78 @@ private struct SettingsList: View {
                         .foregroundStyle(OSM.good)
                 }
                 SyncLine(model: model)
+            }
+            .listRowBackground(OSM.card)
+            Section(L("Updates")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(L("Check periodically for new releases"), isOn: $model.periodicUpdateCheckEnabled)
+                        .tint(OSM.accent)
+                        .accessibilityIdentifier("periodic-update-check")
+                    Text(L("Off by default. When turned on, checks GitHub Releases once every 24 hours and shows a quiet notice; never downloads or installs anything."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("Updates · version %@", UpdateChecker.currentVersion))
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("updates-version")
+                    Text(L("iOS builds are built from source with Xcode. Opening a verified release link takes you to the GitHub release tag in Safari to pull and rebuild; this app never downloads or installs updates."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button(model.checkingUpdates ? L("Checking…") : L("Check for updates")) {
+                        model.checkForUpdatesNow()
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(model.checkingUpdates)
+                    .accessibilityIdentifier("check-updates")
+
+                    if let found = model.updateResult {
+                        if found.available {
+                            let published = found.publishedAt.map { " (\($0))" } ?? ""
+                            Text(L("Mobile %@ is available%@", found.latest, published))
+                                .font(.subheadline.weight(.medium))
+                                .accessibilityIdentifier("update-available")
+                            if found.verified2of2,
+                               let keyId = found.manifestKeyId,
+                               let logIndex = found.rekorLogIndex {
+                                Label(
+                                    L("2-of-2 verified (key %@ · Rekor #%llu)", keyId, logIndex),
+                                    systemImage: "checkmark.shield.fill"
+                                )
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(OSM.good)
+                                .accessibilityIdentifier("update-verified-2of2")
+                            } else if let note = found.verificationNote {
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("update-verification-note")
+                            }
+                            if let releaseURL = UpdateChecker.validatedReleaseURL(found.releaseURL) {
+                                Button(L("Open GitHub release")) {
+                                    UIApplication.shared.open(releaseURL)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("open-github-release")
+                            }
+                        } else {
+                            Text(L("Up to date (%@).", found.current))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("update-up-to-date")
+                        }
+                    }
+
+                    if let problem = model.updateError {
+                        Text(problem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("update-error")
+                    }
+                }
+                .padding(.vertical, 4)
             }
             .listRowBackground(OSM.card)
         }

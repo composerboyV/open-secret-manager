@@ -308,6 +308,37 @@ do {
     try? FileManager.default.removeItem(at: cxfNoPk)
     try? FileManager.default.removeItem(at: badCxf)
 
+    // Biometric 32-byte wrapping key unlock (skips Argon2id) and invalidation on password change.
+    device.lock()
+    let wrappingKey = try device.unlockForBiometric(password: password)
+    check(wrappingKey.count == 32 && device.state() == .unlocked, "unlockForBiometric returns a 32-byte wrapping key and unlocks")
+    device.lock()
+    check(fails({ try device.unlockWithKey(wrappingKey: Data(repeating: 0xAA, count: 32)) }) { if case .InvalidCredentials = $0 { true } else { false } }, "a wrong wrapping key is refused")
+    try device.unlockWithKey(wrappingKey: wrappingKey)
+    check(device.state() == .unlocked, "unlockWithKey unlocks without Argon2id")
+
+    // 2-of-2 release list parsing and fail-closed verification via UniFFI.
+    let releasesJson = Data("""
+    [
+        {"tag_name": "desktop-v9.9.9", "draft": false, "prerelease": false},
+        {"tag_name": "android-v0.5.2", "draft": false, "prerelease": false, "published_at": "2026-12-14T00:00:00Z", "assets": [
+            {"name": "release-manifest.json"},
+            {"name": "release-manifest.json.sig"},
+            {"name": "apk-contents.sha256.sigstore.json"}
+        ]}
+    ]
+    """.utf8)
+    let releaseSummary = try parseAndroidReleaseList(currentVersion: "0.5.1", githubReleasesJson: releasesJson)
+    check(releaseSummary.available && releaseSummary.latest == "0.5.2" && releaseSummary.has2of2Assets, "parseAndroidReleaseList finds newest 2-of-2 mobile release")
+    check(fails({
+        try verifyAndroidReleaseUpdate(
+            currentVersion: "0.5.1",
+            manifestBytes: Data("{}".utf8),
+            manifestSigBytes: Data("{}".utf8),
+            sigstoreBundleBytes: Data("{}".utf8)
+        )
+    }) { if case .UpdateVerificationFailed = $0 { true } else { false } }, "verifyAndroidReleaseUpdate fails closed on invalid inputs")
+
     // The password changes, given the current one.
     let newPassword = "a new password for this phone"
     check(fails({ try device.changePassword(currentPassword: "not the password", newPassword: newPassword) }) { if case .InvalidCredentials = $0 { true } else { false } }, "a wrong current password changes nothing")
@@ -315,6 +346,7 @@ do {
     try device.changePassword(currentPassword: password, newPassword: newPassword)
     device.lock()
     check(fails({ try device.unlock(password: password) }) { if case .InvalidCredentials = $0 { true } else { false } }, "the old password no longer unlocks")
+    check(fails({ try device.unlockWithKey(wrappingKey: wrappingKey) }) { if case .InvalidCredentials = $0 { true } else { false } }, "the old wrapping key no longer unlocks after password change")
     try device.unlock(password: newPassword)
     check(device.state() == .unlocked, "the new password unlocks")
     device.lock()

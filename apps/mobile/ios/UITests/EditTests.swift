@@ -332,7 +332,12 @@ final class EditTests: UITestCase {
         app.launch()
         unlock(in: app)
         XCTAssert(app.buttons["item:Bank"].waitForExistence(timeout: 30))
-        // Unlock runs passwordHealth once, not a second time when goOnline finishes.
+        // Unlock publishes items immediately and computes passwordHealth once in a
+        // follow-up turn, not a second time when goOnline finishes.
+        let healthDeadline = Date().addingTimeInterval(15)
+        while healthChecks() < 1 && Date() < healthDeadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
         XCTAssertEqual(healthChecks(), 1)
 
         // Opening an item, copying its password, viewing history, and viewing deleted are reads.

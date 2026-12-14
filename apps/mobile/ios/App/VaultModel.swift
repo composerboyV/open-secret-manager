@@ -83,6 +83,22 @@ final class VaultModel: ObservableObject {
     @Published private(set) var browserPairPrompt: BrowserPairingPrompt?
     /// Incoming Track 1 remote browser fill/passkey request awaiting approval.
     @Published private(set) var remoteRequest: RemoteBrowserRequest?
+    /// Opt-in 24-hour periodic update check preference (default OFF).
+    @Published var periodicUpdateCheckEnabled: Bool = UpdateChecker.isPeriodicEnabled() {
+        didSet {
+            if oldValue != periodicUpdateCheckEnabled {
+                UpdateChecker.setPeriodicEnabled(periodicUpdateCheckEnabled)
+            }
+        }
+    }
+    /// Latest manual or periodic 2-of-2 update check result shown in Settings.
+    @Published private(set) var updateResult: UpdateCheckResult?
+    /// Quiet notice shown on the unlocked items list when a periodic check finds a newer release.
+    @Published private(set) var periodicUpdate: UpdateCheckResult?
+    /// True while a manual update check is in flight.
+    @Published private(set) var checkingUpdates = false
+    /// Error message from the last manual update check.
+    @Published private(set) var updateError: String?
     let biometric = BiometricUnlock()
 
     private let queue = DispatchQueue(label: "org.opensecretmanager.device")
@@ -90,6 +106,9 @@ final class VaultModel: ObservableObject {
     private var refresher: Task<Void, Never>?
     private var remotePoller: Task<Void, Never>?
     private var browserPairTask: Task<Void, Never>?
+    private var postUnlockTask: Task<Void, Never>?
+    private var updateCheckTask: Task<Void, Never>?
+    private var deferredHealthPending = false
     private var pendingExportDir: URL?
     private var pendingExportSummary: CxfExportSummary?
     /// Whether the vault, shown locked when the app opens or comes back,
@@ -113,9 +132,15 @@ final class VaultModel: ObservableObject {
     /// Runs `work` with the device, showing `busy` meanwhile and any failure,
     /// then reads where the device stands. Pass `invalidatesHealth: true` only
     /// for calls that unlock, sync, or write items, so reads and `goOnline` do
-    /// not trigger a full password-health scan.
+    /// not trigger a full password-health scan. Pass `checkHealth: false` to
+    /// publish updated state immediately and defer `passwordHealth()`.
     @discardableResult
-    private func call<T>(_ busy: String? = nil, invalidatesHealth: Bool = false, _ work: @escaping (Device) throws -> T) async -> T? {
+    private func call<T>(
+        _ busy: String? = nil,
+        invalidatesHealth: Bool = false,
+        checkHealth: Bool = true,
+        _ work: @escaping (Device) throws -> T
+    ) async -> T? {
         guard let device else { return nil }
         if invalidatesHealth { markHealthStale() }
         if let busy {
@@ -127,7 +152,7 @@ final class VaultModel: ObservableObject {
             let result = try await onQueue { try work(device) }
             // A refresh that ran meanwhile saw the vault as it was.
             if invalidatesHealth { markHealthStale() }
-            await refresh()
+            await refresh(checkHealth: checkHealth)
             return result
         } catch MobileError.UnreadableVault(let reason) {
             screen = .unreadable
@@ -135,13 +160,13 @@ final class VaultModel: ObservableObject {
         } catch {
             notice = describe(error)
             if invalidatesHealth { markHealthStale() }
-            await refresh()
+            await refresh(checkHealth: checkHealth)
         }
         return nil
     }
 
     /// Reads where the device stands, and what an unlocked vault holds.
-    private func refresh() async {
+    private func refresh(checkHealth: Bool = true) async {
         guard let device else { return }
         let asked = healthAsked
         let (stale, checkedAt, shown) = (healthStale, healthAt, self.items)
@@ -154,8 +179,8 @@ final class VaultModel: ObservableObject {
             var attention: [String: [String]]? = nil
             if state != .unlocked {
                 attention = [:]
-            } else if stale || checkedAt.map({ ProcessInfo.processInfo.systemUptime - $0 >= 60 }) != false
-                        || items != shown {
+            } else if checkHealth && (stale || checkedAt.map({ ProcessInfo.processInfo.systemUptime - $0 >= 60 }) != false
+                        || items != shown) {
                 #if DEBUG
                 TestSupport.noteHealthCheck()
                 #endif
@@ -231,16 +256,42 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    /// Runs deferred password-health scanning, network participation, and any
+    /// opt-in 24-hour update check in a follow-up non-blocking turn after
+    /// unlocked items have already been published.
+    private func schedulePostUnlock() {
+        guard screen == .unlocked else { return }
+        let activeDevice = device
+        postUnlockTask?.cancel()
+        deferredHealthPending = true
+        postUnlockTask = Task { [weak self] in
+            defer { self?.deferredHealthPending = false }
+            guard let self, !Task.isCancelled, self.device === activeDevice, self.screen == .unlocked else { return }
+            await self.refresh(checkHealth: true)
+            guard !Task.isCancelled, self.device === activeDevice, self.screen == .unlocked else { return }
+            await self.call(checkHealth: false) { try? $0.goOnline() }
+        }
+        maybeRunPeriodicUpdateCheck()
+    }
+
     func unlock(password: String, keepForBiometrics: Bool) {
         Task {
-            guard await call(L("Unlocking…"), invalidatesHealth: true, { device -> Void in
-                try device.unlock(password: password)
-                EarlierAppLogins.move(into: device)
-            }) != nil else { return }
-            if keepForBiometrics, !biometric.keep(password) {
-                notice = L("Set a passcode on this phone to unlock with %@", biometric.name)
+            if keepForBiometrics {
+                guard var wrappingKey = await call(L("Unlocking…"), invalidatesHealth: true, checkHealth: false, { device -> Data in
+                    let key = try device.unlockForBiometric(password: password)
+                    EarlierAppLogins.move(into: device)
+                    return key
+                }) else { return }
+                if !biometric.keepWrappingKey(&wrappingKey) {
+                    notice = L("Set a passcode on this phone to unlock with %@", biometric.name)
+                }
+            } else {
+                guard await call(L("Unlocking…"), invalidatesHealth: true, checkHealth: false, { device -> Void in
+                    try device.unlock(password: password)
+                    EarlierAppLogins.move(into: device)
+                }) != nil else { return }
             }
-            await call { try? $0.goOnline() }
+            schedulePostUnlock()
         }
     }
 
@@ -250,29 +301,128 @@ final class VaultModel: ObservableObject {
         Task {
             let biometric = biometric
             let reason = L("Unlock the vault")
-            let outcome = await withCheckedContinuation { continuation in
-                DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
+            let keyBox: BiometricKeyBuffer?
+            let legacyPassword: String?
+            do {
+                let outcome = await withCheckedContinuation { continuation in
+                    DispatchQueue.global().async { continuation.resume(returning: biometric.read(reason: reason)) }
+                }
+                asking = false
+                switch outcome {
+                case let .wrappingKey(key):
+                    keyBox = BiometricKeyBuffer(key)
+                    legacyPassword = nil
+                case let .legacyPassword(kept):
+                    keyBox = nil
+                    legacyPassword = kept
+                case .cancelled:
+                    return
+                case let .failed(reason):
+                    notice = reason
+                    return
+                }
             }
-            asking = false
-            let password: String
-            switch outcome {
-            case let .password(kept): password = kept
-            case .cancelled: return
-            case let .failed(reason):
-                notice = reason
+            if let keyBox {
+                guard let device else {
+                    keyBox.wipe()
+                    return
+                }
+                markHealthStale()
+                busy = L("Unlocking…")
+                notice = nil
+                var unlocked = false
+                do {
+                    try await onQueue {
+                        var key = keyBox.take()
+                        defer { BiometricUnlock.zero(&key) }
+                        try device.unlockWithKey(wrappingKey: key)
+                        EarlierAppLogins.move(into: device)
+                    }
+                    markHealthStale()
+                    await refresh(checkHealth: false)
+                    unlocked = true
+                } catch MobileError.UnreadableVault(let reason) {
+                    keyBox.wipe()
+                    screen = .unreadable
+                    unreadable = reason
+                } catch MobileError.InvalidCredentials {
+                    keyBox.wipe()
+                    biometric.disable()
+                    notice = describe(MobileError.InvalidCredentials)
+                    await refresh(checkHealth: false)
+                } catch {
+                    keyBox.wipe()
+                    notice = describe(error)
+                    await refresh(checkHealth: false)
+                }
+                busy = nil
+                guard unlocked else { return }
+                schedulePostUnlock()
+            } else if let kept = legacyPassword {
+                guard var upgradedKey = await call(L("Unlocking…"), invalidatesHealth: true, checkHealth: false, { device -> Data in
+                    let key = try device.unlockForBiometric(password: kept)
+                    EarlierAppLogins.move(into: device)
+                    return key
+                }) else { return }
+                _ = biometric.keepWrappingKey(&upgradedKey)
+                schedulePostUnlock()
+            }
+        }
+    }
+
+    /// Runs a manual opt-in 2-of-2 verified update check from Settings.
+    func checkForUpdatesNow() {
+        guard !checkingUpdates else { return }
+        checkingUpdates = true
+        updateError = nil
+        updateCheckTask?.cancel()
+        updateCheckTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.checkingUpdates = false }
+            do {
+                let found = try await UpdateChecker.checkForUpdates()
+                guard !Task.isCancelled else { return }
+                UpdateChecker.markChecked()
+                self.updateResult = found
+                self.periodicUpdate = found.available ? found : nil
+            } catch is CancellationError {
                 return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.updateResult = nil
+                let message = (error as? MobileError).map(describe)
+                    ?? (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                self.updateError = message.isEmpty ? L("Could not check for updates") : message
             }
-            guard await call(L("Unlocking…"), invalidatesHealth: true, { device -> Void in
-                try device.unlock(password: password)
-                EarlierAppLogins.move(into: device)
-            }) != nil else { return }
-            await call { try? $0.goOnline() }
+        }
+    }
+
+    /// Runs the optional 24-hour check only when the owner explicitly enabled it.
+    private func maybeRunPeriodicUpdateCheck() {
+        guard UpdateChecker.shouldRunPeriodicCheck() else { return }
+        UpdateChecker.markChecked()
+        updateCheckTask?.cancel()
+        updateCheckTask = Task { [weak self] in
+            guard let self else { return }
+            guard let found = try? await UpdateChecker.checkForUpdates(),
+                  !Task.isCancelled else { return }
+            self.updateResult = found
+            if found.available {
+                self.periodicUpdate = found
+            }
         }
     }
 
     /// The owner's own Lock, which asks for no face or finger until the app leaves the screen.
     func lock() {
         askAtOnce = false
+        postUnlockTask?.cancel()
+        postUnlockTask = nil
+        deferredHealthPending = false
+        updateCheckTask?.cancel()
+        updateCheckTask = nil
+        checkingUpdates = false
         Task {
             detail = nil
             editor = nil
@@ -1027,6 +1177,8 @@ final class VaultModel: ObservableObject {
     /// list current. The phone's own sheet for the check makes the app
     /// inactive and active again, which asks nothing more.
     func becameActive() {
+        let enabled = UpdateChecker.isPeriodicEnabled()
+        if enabled != periodicUpdateCheckEnabled { periodicUpdateCheckEnabled = enabled }
         refresher?.cancel()
         remotePoller?.cancel()
         refresher = Task {
@@ -1035,7 +1187,7 @@ final class VaultModel: ObservableObject {
                 askAtOnce = false
                 if screen == .locked && biometric.available && biometric.enabled { unlockWithBiometrics() }
             }
-            if screen == .locked || screen == .unlocked { await call { try? $0.goOnline() } }
+            if screen == .locked || screen == .unlocked { await call(checkHealth: !deferredHealthPending) { try? $0.goOnline() } }
             remotePoller = Task {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(800))
@@ -1054,7 +1206,7 @@ final class VaultModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { break }
-                await refresh()
+                await refresh(checkHealth: !deferredHealthPending)
             }
         }
     }
@@ -1070,6 +1222,12 @@ final class VaultModel: ObservableObject {
         remotePoller = nil
         browserPairTask?.cancel()
         browserPairTask = nil
+        postUnlockTask?.cancel()
+        postUnlockTask = nil
+        deferredHealthPending = false
+        updateCheckTask?.cancel()
+        updateCheckTask = nil
+        checkingUpdates = false
         guard let device else { return }
         self.device = nil
         attention = [:]
