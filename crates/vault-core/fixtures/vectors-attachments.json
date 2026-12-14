@@ -1,0 +1,40 @@
+{
+  "about": "Frozen ADR-0004 attachment cryptographic encodings and .osmblob framing. Bytes are lowercase hexadecimal; every key is a counting pattern and protects nothing.",
+  "derived": {
+    "chunk_aad_0_of_1_final": "6f736d2d6174746163686d656e742d6368756e6b2d763100101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f404142434445464748494a4b4c4d4e4f0000000000000000000000000000000101",
+    "chunk_aad_0_of_2_nonfinal": "6f736d2d6174746163686d656e742d6368756e6b2d763100101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f404142434445464748494a4b4c4d4e4f0000000000000000000000000000000200",
+    "chunk_aad_1_of_2_final": "6f736d2d6174746163686d656e742d6368756e6b2d763100101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f404142434445464748494a4b4c4d4e4f0000000000000001000000000000000201",
+    "chunk_key": "3c59f3e9be391060222608278998acf80ef3d6f27a5dbde23ff1ca9d3cbde7a6",
+    "chunk_nonce_0": "ba3e270e8d7de977efeda75aa6fa15e4bfeed0490e8c38f4",
+    "chunk_nonce_1": "a994f4db2f1d97a1a8ae9de0d3612db46f5b86b8632919f5"
+  },
+  "empty_blob": {
+    "chunk_count": 1,
+    "ciphertext_sha256": "bc2ae762a2aa7a27f9538848cc1cd23ffc4c9882043c905af2ba6aca34431340",
+    "osmblob_hex": "4f534d424c4f423100040000000000000000000100000000ec8e82c5603861e421dd2d7875642af7"
+  },
+  "inputs": {
+    "attachment_id": "404142434445464748494a4b4c4d4e4f",
+    "k_att": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "k_att_base64url": "cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8",
+    "plaintext_hex": "4f70656e20536563726574204d616e61676572204144522d303030342066726f7a656e206174746163686d656e7420766563746f72210a",
+    "plaintext_utf8": "Open Secret Manager ADR-0004 frozen attachment vector!\n",
+    "vault_id": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+  },
+  "sample_blob": {
+    "chunk_count": 1,
+    "ciphertext_sha256": "ad2957f7b2b1d9a471a3d57a529ec6dfc2f81df4327ce5dce783530a59cb4dda",
+    "descriptor": {
+      "chunk_count": 1,
+      "chunk_size": 262144,
+      "ciphertext_sha256": "ad2957f7b2b1d9a471a3d57a529ec6dfc2f81df4327ce5dce783530a59cb4dda",
+      "created_at": 1767225600,
+      "filename": "recovery-codes.txt",
+      "id": "404142434445464748494a4b4c4d4e4f",
+      "key": "cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8",
+      "mime_type": "text/plain",
+      "plaintext_size": 55
+    },
+    "osmblob_hex": "4f534d424c4f4231000400000000000000000001000000006928d60b26fbbcc7ed5042946cd0058f58859786bf652a4c0f5c4759c4cce2464f38e21d2b573edded0d1d82654add93b5df89c7ea4872338cc3623f29a57b1693641f5d177c65"
+  }
+}

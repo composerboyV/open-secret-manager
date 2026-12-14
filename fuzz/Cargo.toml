@@ -118,3 +118,10 @@ path = "fuzz_targets/update_verify.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "attachments"
+path = "fuzz_targets/attachments.rs"
+test = false
+doc = false
+bench = false

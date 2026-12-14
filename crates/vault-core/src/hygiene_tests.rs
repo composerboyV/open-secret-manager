@@ -42,13 +42,34 @@ fn values_that_hold_secrets_print_none_of_them() {
     item.totp_secret = Some("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP".into());
     item.custom_fields.insert("PIN".into(), MARKER.into());
     let written = vault.put(item.clone()).unwrap();
+    let (att_desc, _) = vault
+        .attach_bytes(
+            &written.item_id,
+            &written.revision,
+            &format!("secret-{MARKER}.pem"),
+            Some("application/x-pem-file"),
+            format!("KEY {MARKER}").as_bytes(),
+        )
+        .unwrap();
+    let att_summaries = vault.attachment_summaries(&written.item_id).unwrap();
+    let att_ref = att_desc.reference();
+    let att_diff = vault
+        .get(&written.item_id)
+        .unwrap()
+        .item
+        .attachment_diff_from(&item);
+    let att_missing = crate::MissingAttachment {
+        descriptor: att_desc.clone(),
+    };
 
     let mut secrets = vec![
         MARKER.to_owned(),
         "JBSWY3DPEHPK3PXP".to_owned(),
         PASSWORD.to_owned(),
         recovery.to_string(),
+        att_desc.key.clone(),
     ];
+    secrets.extend(forms(&att_desc.decode_key().unwrap()[..]));
     secrets.extend(forms(&vault.root_key_for_tests()[..]));
     for (_, key) in vault.epoch_keys().unwrap() {
         secrets.extend(forms(&key[..]));
@@ -77,6 +98,11 @@ fn values_that_hold_secrets_print_none_of_them() {
         format!("{recovery:?}"),
         format!("{revisions:?}"),
         format!("{export_summary:?}"),
+        format!("{att_desc:?}"),
+        format!("{att_summaries:?}"),
+        format!("{att_ref:?}"),
+        format!("{att_diff:?}"),
+        format!("{att_missing:?}"),
         format!("{:?}", RecoveryKey::parse(&recovery.to_string()).unwrap()),
         format!("{:?}", vault.unlock_session()),
     ] {

@@ -513,6 +513,7 @@ fn parse_bitwarden(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
             tags: Vec::new(),
             favorite: source.favorite,
             passkeys,
+            attachments: Vec::new(),
             unknown_fields: BTreeMap::new(),
         });
     }
@@ -755,6 +756,7 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
             tags,
             favorite,
             passkeys: Vec::new(),
+            attachments: Vec::new(),
             unknown_fields: BTreeMap::new(),
         });
     }
@@ -2231,6 +2233,7 @@ fn parse_fido_cxf(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)> {
                 } else {
                     Vec::new()
                 },
+                attachments: Vec::new(),
                 unknown_fields: BTreeMap::new(),
             });
         }
@@ -3674,6 +3677,7 @@ fn parse_proton_pass_json(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>
                 tags,
                 favorite: source.pinned,
                 passkeys: Vec::new(),
+                attachments: Vec::new(),
                 unknown_fields: BTreeMap::new(),
             });
         }
@@ -3913,6 +3917,7 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
             tags,
             favorite: false,
             passkeys: Vec::new(),
+            attachments: Vec::new(),
             unknown_fields: BTreeMap::new(),
         });
     }

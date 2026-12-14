@@ -752,7 +752,8 @@ fn a_backup_is_read_back_whole_by_the_device_that_wrote_it() {
         crate::BackupCheck {
             items: 2,
             revisions: 4,
-            held: 0
+            held: 0,
+            attachments: 0,
         }
     );
 

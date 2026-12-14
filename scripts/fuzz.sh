@@ -20,7 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 [ $# -gt 0 ] && shift
-targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify}
+targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments}
 
 python3 - <<'EOF'
 import json, os
@@ -165,6 +165,14 @@ seed("update_verify", "manifest-sig", json.dumps({
     "ed25519SignatureBase64": base64.b64encode(b"\x00" * 64).decode(),
     "mlDsa65SignatureBase64": base64.b64encode(b"\x00" * 3309).decode(),
 }))
+att_vec = json.load(open("crates/vault-core/fixtures/vectors-attachments.json"))
+seed("attachments", "descriptor", b"\x00" + json.dumps(att_vec["sample_blob"]["descriptor"]).encode())
+seed("attachments", "filename-ok", b"\x01recovery-codes.txt")
+seed("attachments", "filename-traversal", b"\x01../../etc/passwd")
+seed("attachments", "mime-pdf", b"\x02application/pdf")
+seed("attachments", "blob-sample", b"\x03" + bytes.fromhex(att_vec["sample_blob"]["osmblob_hex"]))
+seed("attachments", "blob-empty", b"\x03" + bytes.fromhex(att_vec["empty_blob"]["osmblob_hex"]))
+seed("attachments", "decrypt-sample", b"\x04" + bytes.fromhex(att_vec["sample_blob"]["osmblob_hex"]))
 EOF
 
 # libFuzzer starts itself again to cut a corpus down, by a command line it

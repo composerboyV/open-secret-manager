@@ -13,6 +13,13 @@ use rusqlite::{
 use zeroize::Zeroizing;
 
 use crate::{
+    attachment::{
+        self, constant_time_eq_32, create_private_file, decrypt_blob_to_writer, hash_blob_stream,
+        open_regular_file, parse_sha256_hex, verify_blob_stream, AttachmentDescriptor,
+        AttachmentSummary, BlobChunk, BlobStore, GcReport, MissingAttachment,
+        MAX_ATTACHMENTS_PER_ITEM, MAX_ATTACHMENT_BYTES, MAX_TEXT_CLIPBOARD_ATTACHMENT_BYTES,
+    },
+    backup_v5::{self, BackupV5Reader, StagedAttachmentBlob},
     crypto::{
         decrypt, derive_password_key, device_authorization, device_key_aad, device_revocation,
         encrypt, epoch_key_aad, hex_encode, key_wrap_aad, keys_equal, legacy_record_aad,
@@ -568,6 +575,7 @@ impl Vault {
         if vault.header.format_version == ROOT_KEY_FORMAT_VERSION {
             vault.migrate_add_membership()?;
         }
+        let _ = vault.blob_store().sweep_partials();
         Ok(vault)
     }
 
@@ -712,6 +720,7 @@ impl Vault {
         self.recipient_secret = None;
         self.session = None;
         self.max_accepted_epoch = FIRST_EPOCH;
+        let _ = self.blob_store().sweep_partials();
     }
 
     /// Names this unlock: `None` while locked, and different after every
@@ -1762,7 +1771,9 @@ impl Vault {
         }
         let plaintext = tombstone_plaintext(now(), true);
         let revision = self.signer()?.seal(item_id, parents, true, &plaintext)?;
-        self.commit_revision(revision, Some(LocalWrite::Resolve), None)
+        let info = self.commit_revision(revision, Some(LocalWrite::Resolve), None)?;
+        let _ = self.gc_attachments();
+        Ok(info)
     }
 
     /// Removes every item currently listed in "Recently deleted" across
@@ -2057,6 +2068,7 @@ impl Vault {
     pub fn put(&mut self, item: Item) -> Result<RevisionInfo> {
         item.validate()?;
         passkey::check_written(&item, &[])?;
+        attachment::check_written(&item, &[])?;
         if !head_ids(&self.connection, &item.id)?.is_empty() {
             return Err(Error::AlreadyExists);
         }
@@ -2071,6 +2083,7 @@ impl Vault {
         for item in &items {
             item.validate()?;
             passkey::check_written(item, &[])?;
+            attachment::check_written(item, &[])?;
             if version_plaintext(Some(item), Some(saved))?.len() > MAX_ITEM_BYTES {
                 return Err(Error::InvalidItem("serialized item is too large".into()));
             }
@@ -2168,11 +2181,45 @@ impl Vault {
         report.held_left_behind = count("quarantine")?;
         report.staged_left_behind = count("ingress")?;
 
-        let (fork, recovery) = Self::build_new(path.as_ref(), |partial| {
+        let final_store = BlobStore::for_vault(path.as_ref());
+        let source_store = self.blob_store();
+        let source_vault_id = self.header.vault_id;
+        let mut written_blobs: Vec<String> = Vec::new();
+        let built = Self::build_new(path.as_ref(), |partial| {
             let (mut fork, recovery) = Self::initialize_created(partial, password)?;
-            fork.seed(versions)?;
+            let dest_vault_id = fork.vault_id();
+            let mut forked_versions = Vec::with_capacity(versions.len());
+            for (mut item, saved_at) in versions {
+                if !item.attachments.is_empty() {
+                    let mut carried = Vec::with_capacity(item.attachments.len());
+                    for desc in &item.attachments {
+                        if source_store.has(&desc.id) {
+                            let reencrypted = final_store.reencrypt_from(
+                                &source_store,
+                                &source_vault_id,
+                                &dest_vault_id,
+                                desc,
+                            )?;
+                            written_blobs.push(reencrypted.id.clone());
+                            carried.push(reencrypted);
+                        }
+                    }
+                    item.attachments = carried;
+                }
+                forked_versions.push((item, saved_at));
+            }
+            fork.seed(forked_versions)?;
             Ok((fork, recovery))
-        })?;
+        });
+        let (fork, recovery) = match built {
+            Ok(pair) => pair,
+            Err(err) => {
+                for id in &written_blobs {
+                    let _ = final_store.remove_blob(id);
+                }
+                return Err(err);
+            }
+        };
         Ok((fork, recovery, report))
     }
 
@@ -2217,16 +2264,25 @@ impl Vault {
     /// longer the head.
     pub fn update(&mut self, item: Item, expected_revision: &str) -> Result<RevisionInfo> {
         item.validate()?;
+        let followed = if !item.passkeys.is_empty() || !item.attachments.is_empty() {
+            self.versions_followed(&item.id, &[expected_revision.to_owned()])?
+        } else {
+            Vec::new()
+        };
         if !item.passkeys.is_empty() {
-            let followed = self.versions_followed(&item.id, &[expected_revision.to_owned()])?;
             passkey::check_written(&item, &followed)?;
         }
-        self.write_item(
+        if !item.attachments.is_empty() {
+            attachment::check_written(&item, &followed)?;
+        }
+        let info = self.write_item(
             item,
             vec![expected_revision.to_owned()],
             false,
             LocalWrite::Edit,
-        )
+        )?;
+        let _ = self.gc_attachments();
+        Ok(info)
     }
 
     pub fn delete(&mut self, item_id: &str, expected_revision: &str) -> Result<RevisionInfo> {
@@ -2298,6 +2354,7 @@ impl Vault {
                 passkey::keep_all(&mut item, &followed, &ancestor_creds);
                 read.extend(followed);
                 passkey::check_written(&item, &read)?;
+                attachment::check_written(&item, &read)?;
                 (item, false)
             }
             None => {
@@ -2306,7 +2363,9 @@ impl Vault {
                 (item, true)
             }
         };
-        self.write_item(item, parents, tombstone, LocalWrite::Resolve)
+        let info = self.write_item(item, parents, tombstone, LocalWrite::Resolve)?;
+        let _ = self.gc_attachments();
+        Ok(info)
     }
 
     /// `(rp_id, credential_id)` pairs present on the lowest common ancestor(s)
@@ -2436,14 +2495,37 @@ impl Vault {
 
     /// Writes an encrypted backup that the recovery key opens. Requires
     /// recovery to be enabled on this device.
+    ///
+    /// Uses `OSM-BACKUP` v4 when the vault has zero locally available live/trash
+    /// attachments (preserving byte-level compatibility with older formats) and
+    /// automatically streams `OSM-BACKUP` v5 whenever live or Recently deleted
+    /// attachments are present.
     pub fn export_backup(&self, path: impl AsRef<Path>) -> Result<()> {
-        let key = self.key()?;
-        let recovery = self
-            .header
-            .recovery
-            .as_ref()
-            .ok_or(Error::RecoveryNotEnabled)?;
-        let payload = BackupPayload {
+        self.key()?;
+        let store = self.blob_store();
+        let local_ids = store.list_ids()?;
+        if local_ids.is_empty() {
+            return self.export_backup_v4(path.as_ref());
+        }
+        let retained = self.retained_attachment_descriptors()?;
+        let has_local_attachments = retained.keys().any(|id| local_ids.contains(id));
+        if has_local_attachments {
+            self.export_backup_v5_with(path.as_ref(), &retained)
+        } else {
+            self.export_backup_v4(path.as_ref())
+        }
+    }
+
+    /// Explicitly writes a streaming `OSM-BACKUP` v5 backup file (even if the
+    /// vault currently has zero attachments).
+    pub fn export_backup_v5(&self, path: impl AsRef<Path>) -> Result<()> {
+        let retained = self.retained_attachment_descriptors()?;
+        self.export_backup_v5_with(path.as_ref(), &retained)
+    }
+
+    fn build_backup_payload(&self) -> Result<BackupPayload> {
+        self.key()?;
+        Ok(BackupPayload {
             current_epoch: self.header.current_epoch,
             write_fence: Some(
                 self.header
@@ -2470,7 +2552,17 @@ impl Vault {
             revisions: self.encrypted_revisions()?,
             quarantine: quarantined_revisions(&self.connection)?,
             revoked: self.revoked.iter().copied().collect(),
-        };
+        })
+    }
+
+    fn export_backup_v4(&self, path: &Path) -> Result<()> {
+        let key = self.key()?;
+        let recovery = self
+            .header
+            .recovery
+            .as_ref()
+            .ok_or(Error::RecoveryNotEnabled)?;
+        let payload = self.build_backup_payload()?;
         let plaintext = to_zeroizing_json_vec(&payload)?;
         if plaintext.len() as u64 > MAX_BACKUP_BYTES {
             return Err(Error::InvalidBackup("backup is too large".into()));
@@ -2499,7 +2591,53 @@ impl Vault {
         }
         // Written beside its place and moved there once complete, so a crash
         // never leaves a part of a backup that looks like one.
-        write_new_private_file(path.as_ref(), &encoded)
+        write_new_private_file(path, &encoded)
+    }
+
+    fn export_backup_v5_with(
+        &self,
+        path: &Path,
+        retained: &BTreeMap<String, AttachmentDescriptor>,
+    ) -> Result<()> {
+        let key = self.key()?;
+        let recovery = self
+            .header
+            .recovery
+            .as_ref()
+            .ok_or(Error::RecoveryNotEnabled)?;
+        if path.symlink_metadata().is_ok() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        let payload = self.build_backup_payload()?;
+        let partial = partial_path(path);
+        let file = create_private_file(&partial)?;
+        let mut writer = std::io::BufWriter::new(file);
+        let written = backup_v5::write_backup_v5(
+            &mut writer,
+            key,
+            &self.header.vault_id,
+            &recovery.nonce,
+            &recovery.wrapped_key,
+            &payload,
+            retained,
+            &self.blob_store(),
+        )
+        .and_then(|()| {
+            let file = writer
+                .into_inner()
+                .map_err(|err| Error::Io(err.into_error()))?;
+            file.sync_all()?;
+            Ok(())
+        });
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&partial);
+            return Err(err);
+        }
+        if let Err(err) = move_into_place(&partial, path) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(err.into());
+        }
+        Ok(())
     }
 
     /// Exports all live (non-deleted) vault items to `path` as unencrypted
@@ -2532,7 +2670,7 @@ impl Vault {
 
     /// Reads back a backup this device wrote, with its own key: it must be
     /// whole, of this vault, and opened by this vault's recovery key. Says
-    /// what it holds.
+    /// what it holds (supports both v4 JSON and streaming v5 binary backups).
     pub fn check_backup(&self, path: impl AsRef<Path>) -> Result<BackupCheck> {
         let key = self.key()?;
         let recovery = self
@@ -2540,7 +2678,31 @@ impl Vault {
             .recovery
             .as_ref()
             .ok_or(Error::RecoveryNotEnabled)?;
-        let envelope = read_backup(path.as_ref())?;
+        let path = path.as_ref();
+        if backup_v5::is_backup_v5(path)? {
+            let file = std::fs::File::open(path)?;
+            let mut reader = BackupV5Reader::open(std::io::BufReader::new(file), |header| {
+                if header.vault_id != self.header.vault_id {
+                    return Err(Error::InvalidBackup("a backup of another vault".into()));
+                }
+                if header.recovery_nonce != recovery.nonce
+                    || header.recovery_wrapped_key.as_slice() != recovery.wrapped_key.as_slice()
+                {
+                    return Err(Error::InvalidBackup(
+                        "not opened by this vault's recovery key".into(),
+                    ));
+                }
+                Ok(key.clone())
+            })?;
+            let payload = reader.read_vault_payload()?;
+            let mut check = self.verify_backup_payload_for_check(&payload)?;
+            let retained = self.retained_attachments_in_revisions(&payload.revisions)?;
+            let (verified_attachments, _) =
+                reader.finish_attachments_and_footer(&retained, None)?;
+            check.attachments = verified_attachments;
+            return Ok(check);
+        }
+        let envelope = read_backup(path)?;
         if envelope.magic != "OSM-BACKUP" {
             return Err(Error::InvalidBackup("invalid magic".into()));
         }
@@ -2570,10 +2732,14 @@ impl Vault {
         );
         let payload: BackupPayload = serde_json::from_slice(&plaintext)
             .map_err(|_| Error::InvalidBackup("invalid payload".into()))?;
+        self.verify_backup_payload_for_check(&payload)
+    }
+
+    fn verify_backup_payload_for_check(&self, payload: &BackupPayload) -> Result<BackupCheck> {
         // What a restore checks before it writes anything, and what it
         // checks of each revision it takes in: one it would refuse is
         // refused here.
-        validate_backup_payload(&payload, &self.header.vault_id)?;
+        validate_backup_payload(payload, &self.header.vault_id)?;
         let item_of: HashMap<String, &str> = payload
             .revisions
             .iter()
@@ -2635,7 +2801,85 @@ impl Vault {
             items: items.len(),
             revisions: revisions.len(),
             held: held.len(),
+            attachments: 0,
         })
+    }
+
+    /// Computes attachment descriptors referenced by live heads or non-purged
+    /// Recently deleted heads within a verified backup revision set.
+    fn retained_attachments_in_revisions(
+        &self,
+        revisions: &[EncryptedRevision],
+    ) -> Result<BTreeMap<String, AttachmentDescriptor>> {
+        let mut by_id: HashMap<String, &EncryptedRevision> =
+            HashMap::with_capacity(revisions.len());
+        let mut referenced_parents: HashSet<&str> = HashSet::new();
+        for rev in revisions {
+            by_id.insert(rev.revision_id(), rev);
+            for p in &rev.parents {
+                referenced_parents.insert(p.as_str());
+            }
+        }
+        let mut heads_by_item: BTreeMap<&str, Vec<&EncryptedRevision>> = BTreeMap::new();
+        for (rev_id, rev) in &by_id {
+            if RESERVED_IDS.contains(&rev.item_id.as_str()) {
+                continue;
+            }
+            if !referenced_parents.contains(rev_id.as_str()) {
+                heads_by_item
+                    .entry(rev.item_id.as_str())
+                    .or_default()
+                    .push(rev);
+            }
+        }
+        let mut retained = BTreeMap::new();
+        for heads in heads_by_item.into_values() {
+            let mut has_live = false;
+            for head in &heads {
+                if !head.tombstone {
+                    has_live = true;
+                    let mut item = self.open_item(head)?;
+                    for desc in std::mem::take(&mut item.attachments) {
+                        retained.entry(desc.id.clone()).or_insert(desc);
+                    }
+                }
+            }
+            if !has_live {
+                let mut purged = false;
+                for head in &heads {
+                    if is_purged(&self.open_revision(head)?) {
+                        purged = true;
+                        break;
+                    }
+                }
+                if purged {
+                    continue;
+                }
+                let mut waiting: Vec<&str> = heads
+                    .iter()
+                    .flat_map(|h| h.parents.iter().map(String::as_str))
+                    .collect();
+                let mut seen = HashSet::new();
+                while let Some(pid) = waiting.pop() {
+                    if !seen.insert(pid) {
+                        continue;
+                    }
+                    let Some(rev) = by_id.get(pid) else {
+                        continue;
+                    };
+                    if rev.tombstone {
+                        waiting.extend(rev.parents.iter().map(String::as_str));
+                        continue;
+                    }
+                    let mut item = self.open_item(rev)?;
+                    for desc in std::mem::take(&mut item.attachments) {
+                        retained.entry(desc.id.clone()).or_insert(desc);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(retained)
     }
 
     pub fn restore_backup(
@@ -2644,7 +2888,47 @@ impl Vault {
         recovery: &RecoveryKey,
         new_password: &str,
     ) -> Result<Self> {
-        let envelope = read_backup(backup_path.as_ref())?;
+        let backup_path = backup_path.as_ref();
+        let vault_path = vault_path.as_ref();
+        if backup_v5::is_backup_v5(backup_path)? {
+            let file = std::fs::File::open(backup_path)?;
+            let mut reader = BackupV5Reader::open(std::io::BufReader::new(file), |header| {
+                let unwrapped = decrypt(
+                    recovery.expose(),
+                    &header.recovery_nonce,
+                    &key_wrap_aad(&header.vault_id, b"recovery"),
+                    &header.recovery_wrapped_key,
+                )
+                .map_err(|_| Error::InvalidCredentials)?;
+                to_key(&unwrapped)
+            })?;
+            let vault_id = reader.header().vault_id;
+            let payload = reader.read_vault_payload()?;
+            validate_backup_payload(&payload, &vault_id)?;
+
+            let final_store = BlobStore::for_vault(vault_path);
+            let mut placed_blobs: Vec<PathBuf> = Vec::new();
+            let built = Self::build_new(vault_path, |partial| {
+                let vault =
+                    Self::initialize_restored(partial, new_password, vault_id, recovery, payload)?;
+                let retained = vault.retained_attachment_descriptors()?;
+                let (_, staged) =
+                    reader.finish_attachments_and_footer(&retained, Some(&final_store))?;
+                placed_blobs = StagedAttachmentBlob::commit_all(staged)?;
+                Ok((vault, ()))
+            });
+            return match built {
+                Ok((vault, ())) => Ok(vault),
+                Err(err) => {
+                    for p in placed_blobs {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    Err(err)
+                }
+            };
+        }
+
+        let envelope = read_backup(backup_path)?;
         if envelope.magic != "OSM-BACKUP" {
             return Err(Error::InvalidBackup("invalid magic".into()));
         }
@@ -2680,7 +2964,7 @@ impl Vault {
             .map_err(|_| Error::InvalidBackup("invalid payload".into()))?;
         validate_backup_payload(&payload, &vault_id)?;
 
-        Self::build_new(vault_path.as_ref(), |partial| {
+        Self::build_new(vault_path, |partial| {
             Self::initialize_restored(partial, new_password, vault_id, recovery, payload)
                 .map(|vault| (vault, ()))
         })
@@ -5359,7 +5643,432 @@ impl Vault {
             }
         }
         report.pending = self.staged_revision_ids()?.len();
+        if report.applied > 0 {
+            let _ = self.gc_attachments();
+        }
         Ok(report)
+    }
+
+    // ------------------------------------------------------------------------
+    // Encrypted file attachments (ADR-0004)
+    // ------------------------------------------------------------------------
+
+    /// Path to this vault's sibling encrypted attachment directory (`attachments/`
+    /// beside `vault.sqlite3`, or `<stem>.attachments/` for custom filenames).
+    pub fn attachments_dir(&self) -> PathBuf {
+        attachment::attachments_dir_for(&self.path)
+    }
+
+    /// Handle to the local encrypted blob store beside this vault.
+    pub fn blob_store(&self) -> BlobStore {
+        BlobStore::for_vault(&self.path)
+    }
+
+    /// Total on-disk encrypted attachment bytes currently stored beside this vault.
+    pub fn attachment_storage_bytes(&self) -> Result<u64> {
+        self.blob_store().total_encrypted_bytes()
+    }
+
+    /// Returns every attachment descriptor referenced by any live head
+    /// (including all concurrent heads of conflicted items) or any non-purged
+    /// Recently deleted item.
+    pub fn retained_attachment_descriptors(
+        &self,
+    ) -> Result<BTreeMap<String, AttachmentDescriptor>> {
+        self.key()?;
+        let mut retained = BTreeMap::new();
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT {REVISION_COLUMNS} FROM heads h JOIN revisions r ON r.revision=h.revision \
+             WHERE h.tombstone=0 AND h.item_id NOT IN (?1, ?2, ?3)"
+        ))?;
+        let live_revs = stmt
+            .query_map(RESERVED_IDS, row_to_revision)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for rev in &live_revs {
+            let mut item = self.open_item(rev)?;
+            for desc in std::mem::take(&mut item.attachments) {
+                retained.entry(desc.id.clone()).or_insert(desc);
+            }
+        }
+        for deleted in self.deleted_items()? {
+            if let Some(mut item) = deleted.last.item {
+                for desc in std::mem::take(&mut item.attachments) {
+                    retained.entry(desc.id.clone()).or_insert(desc);
+                }
+            }
+        }
+        Ok(retained)
+    }
+
+    /// Attachment IDs retained by all live heads and non-purged Recently deleted heads.
+    pub fn retained_attachment_ids(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .retained_attachment_descriptors()?
+            .into_keys()
+            .collect())
+    }
+
+    /// Non-secret summaries of all attachments on an unlocked item's current head.
+    pub fn attachment_summaries(&self, item_id: &str) -> Result<Vec<AttachmentSummary>> {
+        let item = self.get(item_id)?.item;
+        let store = self.blob_store();
+        Ok(item
+            .attachments
+            .iter()
+            .map(|desc| desc.summary(store.has(&desc.id), false))
+            .collect())
+    }
+
+    /// Non-secret summaries for an arbitrary historical version of an item,
+    /// marking blobs neither present locally nor retained by any live/trash head
+    /// as `pruned = true`.
+    pub fn history_attachment_summaries(&self, item: &Item) -> Result<Vec<AttachmentSummary>> {
+        let retained = self.retained_attachment_ids()?;
+        let store = self.blob_store();
+        Ok(item
+            .attachments
+            .iter()
+            .map(|desc| {
+                let local = store.has(&desc.id);
+                let pruned = !local && !retained.contains(&desc.id);
+                desc.summary(local, pruned)
+            })
+            .collect())
+    }
+
+    /// Streams `plaintext_size` bytes from `reader`, encrypts into a new
+    /// `.osmblob` atomically, and commits an item revision referencing it.
+    ///
+    /// If committing the revision fails (e.g., conflict or write fence), the
+    /// newly written `.osmblob` is immediately deleted so no orphan blob remains.
+    pub fn attach_stream(
+        &mut self,
+        item_id: &str,
+        expected_revision: &str,
+        filename: &str,
+        mime_type: Option<&str>,
+        plaintext_size: u64,
+        reader: impl Read,
+    ) -> Result<(AttachmentDescriptor, RevisionInfo)> {
+        self.key()?;
+        if plaintext_size > MAX_ATTACHMENT_BYTES {
+            return Err(Error::InvalidItem("attachment exceeds 10 MiB limit".into()));
+        }
+        let current = self.get(item_id)?;
+        if current.conflict {
+            return Err(Error::Unresolved);
+        }
+        if current.revision != expected_revision {
+            return Err(Error::Conflict {
+                expected: expected_revision.to_owned(),
+                actual: current.revision,
+            });
+        }
+        if current.item.attachments.len() >= MAX_ATTACHMENTS_PER_ITEM {
+            return Err(Error::InvalidItem(format!(
+                "an item may have at most {MAX_ATTACHMENTS_PER_ITEM} attachments"
+            )));
+        }
+        // Reclaim any unreferenced blobs before checking the 512 MiB vault cap.
+        let _ = self.gc_attachments();
+
+        let store = self.blob_store();
+        let descriptor = store.write_encrypted_from_reader(
+            &self.header.vault_id,
+            filename,
+            mime_type,
+            plaintext_size,
+            now(),
+            reader,
+        )?;
+        let mut updated = current.item;
+        updated.attachments.push(descriptor.clone());
+        match self.update(updated, expected_revision) {
+            Ok(info) => Ok((descriptor, info)),
+            Err(err) => {
+                let _ = store.remove_blob(&descriptor.id);
+                Err(err)
+            }
+        }
+    }
+
+    /// Convenience wrapper attaching an in-memory byte slice to an unlocked item.
+    pub fn attach_bytes(
+        &mut self,
+        item_id: &str,
+        expected_revision: &str,
+        filename: &str,
+        mime_type: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(AttachmentDescriptor, RevisionInfo)> {
+        self.attach_stream(
+            item_id,
+            expected_revision,
+            filename,
+            mime_type,
+            bytes.len() as u64,
+            std::io::Cursor::new(bytes),
+        )
+    }
+
+    /// Streams a regular local file into a new encrypted attachment in O(1) RAM.
+    pub fn attach_file(
+        &mut self,
+        item_id: &str,
+        expected_revision: &str,
+        source_path: impl AsRef<Path>,
+        filename: Option<&str>,
+        mime_type: Option<&str>,
+    ) -> Result<(AttachmentDescriptor, RevisionInfo)> {
+        let path = source_path.as_ref();
+        let file = open_regular_file(path)?;
+        let plaintext_size = file.metadata()?.len();
+        if plaintext_size > MAX_ATTACHMENT_BYTES {
+            return Err(Error::InvalidItem("attachment exceeds 10 MiB limit".into()));
+        }
+        let derived_name = filename
+            .map(str::to_owned)
+            .or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+            .ok_or_else(|| Error::InvalidItem("invalid attachment filename".into()))?;
+        self.attach_stream(
+            item_id,
+            expected_revision,
+            &derived_name,
+            mime_type,
+            plaintext_size,
+            file,
+        )
+    }
+
+    /// Removes an attachment descriptor from an unlocked item and reclaims its
+    /// local `.osmblob` if no other live or Recently deleted head references it.
+    pub fn remove_attachment(
+        &mut self,
+        item_id: &str,
+        expected_revision: &str,
+        attachment_id: &str,
+    ) -> Result<RevisionInfo> {
+        self.key()?;
+        let current = self.get(item_id)?;
+        if current.conflict {
+            return Err(Error::Unresolved);
+        }
+        if current.revision != expected_revision {
+            return Err(Error::Conflict {
+                expected: expected_revision.to_owned(),
+                actual: current.revision,
+            });
+        }
+        let mut updated = current.item;
+        let before_len = updated.attachments.len();
+        updated.attachments.retain(|d| d.id != attachment_id);
+        if updated.attachments.len() == before_len {
+            return Err(Error::NotFound);
+        }
+        self.update(updated, expected_revision)
+    }
+
+    /// Verifies and decrypts an attachment into `writer` in O(1) RAM.
+    ///
+    /// Pre-checks the full `.osmblob` `ciphertext_sha256` before streaming
+    /// decrypted chunks so truncated or tampered blobs never emit partial output.
+    pub fn export_attachment_to_writer(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+        writer: impl Write,
+    ) -> Result<u64> {
+        let descriptor = self.find_item_attachment(item_id, attachment_id)?;
+        self.export_descriptor_to_writer(&descriptor, writer)
+    }
+
+    fn export_descriptor_to_writer(
+        &self,
+        descriptor: &AttachmentDescriptor,
+        writer: impl Write,
+    ) -> Result<u64> {
+        self.key()?;
+        descriptor.validate()?;
+        let expected_digest = parse_sha256_hex(&descriptor.ciphertext_sha256)?;
+        let store = self.blob_store();
+        // Fast O(1)-RAM integrity pre-check before emitting any plaintext bytes.
+        {
+            let file = store.open_blob(&descriptor.id)?;
+            let (header, actual_digest, _) = hash_blob_stream(file).map_err(|_| Error::Crypto)?;
+            if header.chunk_count != descriptor.chunk_count
+                || !constant_time_eq_32(&actual_digest, &expected_digest)
+            {
+                return Err(Error::Crypto);
+            }
+        }
+        let file = store.open_blob(&descriptor.id)?;
+        decrypt_blob_to_writer(&self.header.vault_id, descriptor, file, writer)
+    }
+
+    /// Streams a verified, decrypted copy of an attachment to a brand-new private
+    /// file at `dest_path` (`0600` on Unix), refusing to overwrite existing paths
+    /// or follow symlinks.
+    pub fn export_attachment_to_file(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+        dest_path: impl AsRef<Path>,
+    ) -> Result<u64> {
+        self.key()?;
+        let descriptor = self.find_item_attachment(item_id, attachment_id)?;
+        let dest = dest_path.as_ref();
+        if dest.symlink_metadata().is_ok() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        let partial = partial_path(dest);
+        let mut tmp_file = create_private_file(&partial)?;
+        let outcome = (|| -> Result<u64> {
+            let store = self.blob_store();
+            let blob_file = store.open_blob(&descriptor.id)?;
+            let written = decrypt_blob_to_writer(
+                &self.header.vault_id,
+                &descriptor,
+                blob_file,
+                &mut tmp_file,
+            )?;
+            tmp_file.sync_all()?;
+            Ok(written)
+        })();
+        drop(tmp_file);
+        match outcome {
+            Ok(written) => {
+                if let Err(err) = move_into_place(&partial, dest) {
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(err.into());
+                }
+                Ok(written)
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&partial);
+                Err(err)
+            }
+        }
+    }
+
+    /// Decrypts a small UTF-8 text attachment (`<= 64 KiB`, no NUL bytes) directly
+    /// into a `Zeroizing<String>` buffer for 30-second concealed clipboard copy
+    /// without exposing plaintext to WebView/UI state.
+    pub fn read_attachment_text(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<Zeroizing<String>> {
+        self.key()?;
+        let descriptor = self.find_item_attachment(item_id, attachment_id)?;
+        if descriptor.plaintext_size > MAX_TEXT_CLIPBOARD_ATTACHMENT_BYTES {
+            return Err(Error::InvalidItem(
+                "attachment is too large to copy as text (maximum 64 KiB)".into(),
+            ));
+        }
+        let mut raw = Zeroizing::new(Vec::with_capacity(descriptor.plaintext_size as usize));
+        self.export_descriptor_to_writer(&descriptor, &mut *raw)?;
+        if raw.contains(&0) {
+            return Err(Error::InvalidItem(
+                "attachment is not valid UTF-8 text".into(),
+            ));
+        }
+        let bytes = std::mem::take(&mut *raw);
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(Zeroizing::new(text)),
+            Err(err) => {
+                let mut bad = err.into_bytes();
+                zeroize::Zeroize::zeroize(&mut bad);
+                Err(Error::InvalidItem(
+                    "attachment is not valid UTF-8 text".into(),
+                ))
+            }
+        }
+    }
+
+    /// Re-encrypts one locally stored attachment from another unlocked vault
+    /// (e.g., an archived vault copy) into this vault's blob store under a fresh
+    /// attachment ID and key.
+    pub fn reencrypt_attachment_from(
+        &self,
+        source: &Vault,
+        descriptor: &AttachmentDescriptor,
+    ) -> Result<AttachmentDescriptor> {
+        self.key()?;
+        source.key()?;
+        self.blob_store().reencrypt_from(
+            &source.blob_store(),
+            &source.header.vault_id,
+            &self.header.vault_id,
+            descriptor,
+        )
+    }
+
+    /// Deletes local `.osmblob` files no longer referenced by any live or
+    /// non-purged Recently deleted head and sweeps `.part/`.
+    pub fn gc_attachments(&self) -> Result<GcReport> {
+        let retained = self.retained_attachment_ids()?;
+        self.blob_store().gc_unreferenced(&retained)
+    }
+
+    /// Lists attachments referenced by live or Recently deleted heads whose
+    /// verified `.osmblob` is missing locally (used by M3 pull-only sync).
+    pub fn missing_attachments(&self) -> Result<Vec<MissingAttachment>> {
+        let retained = self.retained_attachment_descriptors()?;
+        let store = self.blob_store();
+        let mut missing = Vec::new();
+        for descriptor in retained.into_values() {
+            let valid_local = store.open_blob(&descriptor.id).ok().is_some_and(|file| {
+                verify_blob_stream(&self.header.vault_id, &descriptor, file).is_ok()
+            });
+            if !valid_local {
+                missing.push(MissingAttachment { descriptor });
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Reads one opaque encrypted chunk for peer serving. Safe to call while
+    /// the vault is LOCKED (read-only, requires no decryption keys).
+    pub fn read_encrypted_attachment_chunk(
+        &self,
+        attachment_id: &str,
+        chunk_index: u64,
+    ) -> Result<BlobChunk> {
+        self.blob_store()
+            .read_encrypted_chunk(attachment_id, chunk_index)
+    }
+
+    /// Verifies and stores received encrypted chunks for an attachment that is
+    /// authorized by a currently retained live or Recently deleted head.
+    /// Refuses while locked and refuses unreferenced attachment IDs.
+    pub fn store_verified_attachment_chunks<I, E>(
+        &self,
+        attachment_id: &str,
+        chunks: I,
+    ) -> Result<u64>
+    where
+        I: IntoIterator<Item = std::result::Result<Vec<u8>, E>>,
+        Error: From<E>,
+    {
+        self.key()?;
+        let retained = self.retained_attachment_descriptors()?;
+        let descriptor = retained.get(attachment_id).ok_or(Error::NotFound)?;
+        self.blob_store()
+            .store_verified_encrypted_chunks(&self.header.vault_id, descriptor, chunks)
+    }
+
+    fn find_item_attachment(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<AttachmentDescriptor> {
+        self.key()?;
+        let mut item = self.get(item_id)?.item;
+        std::mem::take(&mut item.attachments)
+            .into_iter()
+            .find(|desc| desc.id == attachment_id)
+            .ok_or(Error::NotFound)
     }
 }
 

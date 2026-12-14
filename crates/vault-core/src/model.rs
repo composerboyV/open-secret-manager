@@ -7,7 +7,10 @@ use serde::{
 use serde_json::Value;
 use zeroize::Zeroize;
 
-use crate::passkey::Passkey;
+use crate::{
+    attachment::{AttachmentDescriptor, AttachmentDiff, MAX_ATTACHMENTS_PER_ITEM},
+    passkey::Passkey,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +41,11 @@ pub struct Item {
     /// left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passkeys: Vec<Passkey>,
+    /// Encrypted file attachment descriptors (see [`crate::attachment`]).
+    /// Omitted when empty so items without attachments serialize identically
+    /// to earlier frozen formats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDescriptor>,
     /// The fields of a later build that this one does not know, as they
     /// were read, so that an edit here writes them back rather than drops
     /// them. Empty in an item this build made. None may have the name of a
@@ -48,7 +56,7 @@ pub struct Item {
 
 /// This build's names for an item's fields, which an unknown field may not
 /// take.
-const KNOWN_FIELDS: [&str; 13] = [
+const KNOWN_FIELDS: [&str; 14] = [
     "id",
     "title",
     "kind",
@@ -61,6 +69,7 @@ const KNOWN_FIELDS: [&str; 13] = [
     "tags",
     "favorite",
     "passkeys",
+    "attachments",
     SAVED_AT,
 ];
 
@@ -151,6 +160,7 @@ impl Item {
             (before.tags != self.tags, "tags"),
             (before.favorite != self.favorite, "favorite"),
             (before.passkeys != self.passkeys, "passkeys"),
+            (before.attachments != self.attachments, "attachments"),
             (
                 before.unknown_fields != self.unknown_fields,
                 "fields of a later version",
@@ -159,6 +169,12 @@ impl Item {
         .into_iter()
         .filter_map(|(changed, name)| changed.then_some(name))
         .collect()
+    }
+
+    /// Added and removed attachment references relative to `before` (names and
+    /// sizes only, never keys or file contents).
+    pub fn attachment_diff_from(&self, before: &Item) -> AttachmentDiff {
+        crate::attachment::diff_attachments(&before.attachments, &self.attachments)
     }
 }
 
@@ -179,6 +195,8 @@ impl Drop for Item {
             tag.zeroize();
         }
         self.tags.clear();
+        self.passkeys.clear();
+        self.attachments.clear();
         for (mut name, mut value) in std::mem::take(&mut self.unknown_fields) {
             name.zeroize();
             zeroize_value(&mut value);
@@ -212,6 +230,7 @@ impl Default for Item {
             tags: Vec::new(),
             favorite: false,
             passkeys: Vec::new(),
+            attachments: Vec::new(),
             unknown_fields: BTreeMap::new(),
         }
     }
@@ -256,6 +275,11 @@ impl Item {
             return Err(crate::Error::InvalidItem(
                 "an unknown field has the name of a known one".into(),
             ));
+        }
+        if self.attachments.len() > MAX_ATTACHMENTS_PER_ITEM {
+            return Err(crate::Error::InvalidItem(format!(
+                "an item may have at most {MAX_ATTACHMENTS_PER_ITEM} attachments"
+            )));
         }
         Ok(())
     }
@@ -334,6 +358,8 @@ pub struct BackupCheck {
     pub revisions: usize,
     /// Revisions held for the owner's review.
     pub held: usize,
+    /// Verified encrypted file attachment blobs included in the backup (0 for v4).
+    pub attachments: usize,
 }
 
 /// A revision held because its author is not an authorized device. It was
@@ -499,6 +525,9 @@ pub struct ItemSummary {
     pub brand: Option<String>,
     /// How many passkeys it holds.
     pub passkeys: usize,
+    /// How many encrypted file attachments it holds.
+    #[serde(default)]
+    pub attachments: usize,
     /// Whether this item has a configured TOTP (one-time code) secret.
     pub has_totp: bool,
 }
@@ -549,6 +578,7 @@ impl From<VaultItem> for ItemSummary {
                         .map(str::to_owned)
                 }),
             passkeys: item.passkeys.len(),
+            attachments: item.attachments.len(),
             has_totp: item
                 .totp_secret
                 .as_deref()

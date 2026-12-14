@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod attachment;
+#[cfg(feature = "sqlite")]
+mod backup_v5;
 pub mod card;
 mod crypto;
 mod error;
@@ -16,6 +19,14 @@ mod storage;
 mod util;
 mod wordlist;
 
+#[cfg(feature = "sqlite")]
+pub use attachment::{attachments_dir_for, BlobStore};
+pub use attachment::{
+    AttachmentDescriptor, AttachmentDiff, AttachmentRef, AttachmentSummary, BlobChunk, BlobHeader,
+    GcReport, MissingAttachment,
+};
+#[cfg(feature = "sqlite")]
+pub use backup_v5::{BACKUP_V5_FORMAT_VERSION, BACKUP_V5_HEADER_LEN, BACKUP_V5_MAGIC};
 pub use crypto::{epoch_key_check, RecoveryKey, LOCAL_SEAL_MAGIC};
 pub use error::{Error, Result};
 pub use export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary};
@@ -72,6 +83,8 @@ impl Vault {
     }
 }
 
+#[cfg(all(test, feature = "sqlite"))]
+mod attachment_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod fault_tests;
 #[cfg(all(test, feature = "sqlite"))]

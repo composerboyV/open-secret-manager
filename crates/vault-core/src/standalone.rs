@@ -1494,6 +1494,7 @@ impl StandaloneVault {
         self.key()?;
         item.validate()?;
         passkey::check_written(&item, &[])?;
+        crate::attachment::check_written(&item, &[])?;
         if self.heads.contains_key(&item.id) {
             return Err(Error::AlreadyExists);
         }
@@ -1528,7 +1529,8 @@ impl StandaloneVault {
             return Err(Error::NotFound);
         }
         let before = self.open_item(prev_rev)?;
-        passkey::check_written(&item, &[before])?;
+        passkey::check_written(&item, std::slice::from_ref(&before))?;
+        crate::attachment::check_written(&item, &[before])?;
         let plaintext = version_plaintext(Some(&item), Some(now_unix))?;
         let rev =
             self.sign_and_seal_revision(&item.id, vec![current.clone()], &plaintext, false)?;
