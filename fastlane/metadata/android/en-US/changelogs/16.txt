@@ -1,0 +1,1 @@
+Adds bounded encrypted file attachments (up to 10 MiB per file, 16 per item, 512 MiB per vault) with streaming 256 KiB XChaCha20-Poly1305 encryption, pull-only peer blob sync over pinned post-quantum mTLS (direct or via osm-relay), SAF file picker attach/save with zero-wiped temporary files, and 30-second sensitive clipboard copy for small UTF-8 text files.

@@ -1,6 +1,6 @@
 [package]
 name = "open-secret-manager"
-version = "0.4.1"
+version = "0.5.0"
 description = "Owner-controlled local vault desktop shell"
 authors = ["Open Secret Manager contributors"]
 edition = "2021"
