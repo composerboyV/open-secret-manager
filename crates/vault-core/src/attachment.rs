@@ -1769,6 +1769,8 @@ fn replace_blob_atomically(from: &Path, to: &Path) -> Result<()> {
                 "refusing to replace symlink or non-regular blob path",
             )));
         }
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(to);
     }
     std::fs::rename(from, to)?;
     sync_parent_dir(to);

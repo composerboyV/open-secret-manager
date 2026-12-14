@@ -49,8 +49,8 @@ pub const MAX_HAVE_IDS: usize = 128;
 pub const MAX_BLOB_REQUEST_BYTES: usize = 16 * 1024;
 /// Maximum reply frame size accepted by a blob client (`256 KiB + 16 B tag + 1 KiB framing`).
 pub const MAX_BLOB_REPLY_BYTES: usize = MAX_ENCRYPTED_CHUNK_BYTES + 1024;
-/// Per-frame idle timeout during blob sync.
-const BLOB_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Per-frame idle timeout during blob sync (matches `SYNC_SILENCE` / `FRAME_TIMEOUT`).
+const BLOB_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Hard cap on total requests served on a single blob connection (covers full 512 MiB pull + Have).
 const MAX_REQUESTS_PER_CONN: usize = 2_560;
 /// Hard cap on total ciphertext bytes served on a single blob connection.
@@ -166,11 +166,7 @@ impl BlobServerConnection {
         if !self.directory.is_member(self.device) {
             return Err(Error::NotAMember);
         }
-        with_timeout(
-            BLOB_IDLE_TIMEOUT,
-            write_frame(&mut self.stream, &BlobMessage::Ready),
-        )
-        .await??;
+        write_blob_frame(&mut self.stream, &BlobMessage::Ready).await?;
 
         // 2. Read-only serving loop.
         let mut requests = 0_usize;
@@ -202,11 +198,7 @@ impl BlobServerConnection {
                         .into_iter()
                         .filter(|raw| store.has(&hex_id(raw)))
                         .collect();
-                    with_timeout(
-                        BLOB_IDLE_TIMEOUT,
-                        write_frame(&mut self.stream, &BlobMessage::HaveReply { present }),
-                    )
-                    .await??;
+                    write_blob_frame(&mut self.stream, &BlobMessage::HaveReply { present }).await?;
                 }
                 BlobMessage::GetChunk { id, chunk_index } => {
                     let id_hex = hex_id(&id);
@@ -226,8 +218,7 @@ impl BlobServerConnection {
                         }
                         Err(_) => BlobMessage::NotFound { id },
                     };
-                    with_timeout(BLOB_IDLE_TIMEOUT, write_frame(&mut self.stream, &reply))
-                        .await??;
+                    write_blob_frame(&mut self.stream, &reply).await?;
                 }
                 BlobMessage::Done => {
                     let _ = self.stream.shutdown().await;
@@ -261,7 +252,7 @@ impl MemberBlobClient {
         mut self,
         vault: &V,
     ) -> Result<BlobSyncReport> {
-        let (vault_id, store, missing) = vault
+        let state = vault
             .with(|v| -> Result<_> {
                 if !v.is_unlocked() {
                     return Err(Error::Vault(CoreError::Locked));
@@ -273,7 +264,14 @@ impl MemberBlobClient {
                 Ok((v.vault_id(), v.blob_store(), missing))
             })
             .await
-            .ok_or(NO_VAULT)??;
+            .ok_or(NO_VAULT);
+        let (vault_id, store, missing) = match state {
+            Ok(Ok(values)) => values,
+            Ok(Err(err)) | Err(err) => {
+                let _ = self.stream.shutdown().await;
+                return Err(err);
+            }
+        };
 
         self.pull_descriptors(
             vault_id,
@@ -306,17 +304,14 @@ impl MemberBlobClient {
         }
 
         // Opening Hello -> Ready
-        with_timeout(
-            BLOB_IDLE_TIMEOUT,
-            write_frame(
-                &mut self.stream,
-                &BlobMessage::Hello {
-                    protocol: BLOB_SYNC_PROTOCOL.to_owned(),
-                    vault_id,
-                },
-            ),
+        write_blob_frame(
+            &mut self.stream,
+            &BlobMessage::Hello {
+                protocol: BLOB_SYNC_PROTOCOL.to_owned(),
+                vault_id,
+            },
         )
-        .await??;
+        .await?;
         match with_timeout(
             BLOB_IDLE_TIMEOUT,
             read_frame_within::<_, BlobMessage>(&mut self.stream, MAX_BLOB_REPLY_BYTES),
@@ -337,16 +332,13 @@ impl MemberBlobClient {
             if !self.directory.is_member(self.device) {
                 return Err(Error::NotAMember);
             }
-            with_timeout(
-                BLOB_IDLE_TIMEOUT,
-                write_frame(
-                    &mut self.stream,
-                    &BlobMessage::Have {
-                        ids: batch.to_vec(),
-                    },
-                ),
+            write_blob_frame(
+                &mut self.stream,
+                &BlobMessage::Have {
+                    ids: batch.to_vec(),
+                },
             )
-            .await??;
+            .await?;
             match with_timeout(
                 BLOB_IDLE_TIMEOUT,
                 read_frame_within::<_, BlobMessage>(&mut self.stream, MAX_BLOB_REPLY_BYTES),
@@ -396,11 +388,7 @@ impl MemberBlobClient {
             }
         }
 
-        let _ = with_timeout(
-            BLOB_IDLE_TIMEOUT,
-            write_frame(&mut self.stream, &BlobMessage::Done),
-        )
-        .await;
+        let _ = write_blob_frame(&mut self.stream, &BlobMessage::Done).await;
         let _ = self.stream.shutdown().await;
         Ok(report)
     }
@@ -455,17 +443,14 @@ impl MemberBlobClient {
             let expected_plain_len = expected_plain_len_for_chunk(desc.plaintext_size, chunk_index);
             let expected_ct_len = expected_plain_len + ATTACHMENT_TAG_LEN;
 
-            with_timeout(
-                BLOB_IDLE_TIMEOUT,
-                write_frame(
-                    &mut self.stream,
-                    &BlobMessage::GetChunk {
-                        id: *id_bytes,
-                        chunk_index,
-                    },
-                ),
+            write_blob_frame(
+                &mut self.stream,
+                &BlobMessage::GetChunk {
+                    id: *id_bytes,
+                    chunk_index,
+                },
             )
-            .await??;
+            .await?;
 
             let ct = match with_timeout(
                 BLOB_IDLE_TIMEOUT,
@@ -532,6 +517,8 @@ impl MemberBlobClient {
                     "refusing symlink blob destination",
                 )));
             }
+            #[cfg(windows)]
+            let _ = std::fs::remove_file(&dest);
         }
         std::fs::rename(&sync_part, &dest)?;
         if let Some(parent) = dest.parent() {
@@ -539,6 +526,17 @@ impl MemberBlobClient {
         }
         Ok((fetched, resumed))
     }
+}
+
+async fn write_blob_frame<W: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut W,
+    message: &BlobMessage,
+) -> Result<()> {
+    with_timeout(BLOB_IDLE_TIMEOUT, async {
+        write_frame(stream, message).await?;
+        stream.flush().await.map_err(|_| Error::ConnectionClosed)
+    })
+    .await?
 }
 
 fn expected_plain_len_for_chunk(plaintext_size: u64, chunk_index: u64) -> usize {
