@@ -46,6 +46,21 @@ enum TestSupport {
         if vault != "none" {
             try? files.copyItem(at: URL(fileURLWithPath: vault), to: folder.appendingPathComponent("vault.sqlite3"))
         }
+        if let extra = environment["OSM_TEST_SECOND_VAULT"] {
+            let parts = extra.split(separator: "|", maxSplits: 2).map(String.init)
+            if parts.count == 3,
+               let created = try? createVaultSlot(dataDir: folder.path, name: parts[0], badgeColor: parts[1]) {
+                if environment["OSM_TEST_BIOMETRICS"] == "off" {
+                    BiometricUnlock(slotId: created.slotId).disable()
+                }
+                if parts[2] != "none" {
+                    try? files.copyItem(
+                        at: URL(fileURLWithPath: parts[2]),
+                        to: URL(fileURLWithPath: created.folderPath).appendingPathComponent("vault.sqlite3")
+                    )
+                }
+            }
+        }
     }
 
     static func changeWhileEditing(_ id: String) {

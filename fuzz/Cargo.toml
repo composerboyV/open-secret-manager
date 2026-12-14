@@ -125,3 +125,10 @@ path = "fuzz_targets/attachments.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vault_registry"
+path = "fuzz_targets/vault_registry.rs"
+test = false
+doc = false
+bench = false

@@ -676,8 +676,8 @@ internal fun Unlock(
     onRememberWithBiometric: (ByteArray) -> Unit,
     onUnlocked: () -> Unit = {},
 ) {
-    var password by remember { mutableStateOf("") }
-    var keepForFingerprint by remember { mutableStateOf(false) }
+    var password by remember(state.activeSlotId) { mutableStateOf("") }
+    var keepForFingerprint by remember(state.activeSlotId) { mutableStateOf(false) }
     // A fingerprint is asked for at once, when the app comes back or a
     // request's screen opens (see VaultSession.takeAskAtOnce): once, so
     // "Use the password" and the owner's own Lock leave the screen as it is.

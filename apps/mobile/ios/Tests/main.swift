@@ -379,6 +379,83 @@ do {
     check(device.state() == .unlocked, "the new password unlocks")
     device.lock()
     check(fails({ try device.password(id: "fixture-bank") }) { if case .Locked = $0 { true } else { false } }, "locking hides the passwords again")
+
+    // Multi-vault registry, simultaneous unlock, and zero-plaintext cross-vault Copy/Move with attachments (ADR-0005).
+    let mvRoot = folderURL.appendingPathComponent("mv-root-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: mvRoot, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: mvRoot) }
+    try FileManager.default.copyItem(at: folderURL.appendingPathComponent("vault.sqlite3"), to: mvRoot.appendingPathComponent("vault.sqlite3"))
+
+    let initialSlots = try listVaultSlots(dataDir: mvRoot.path)
+    check(initialSlots.count == 1 && initialSlots[0].slotId == "default" && initialSlots[0].name == "Personal", "zero-migration registry exposes single default Personal slot")
+    check(vaultBadgeColors().contains("cobalt") && vaultBadgeColors().contains("amber"), "vaultBadgeColors exposes semantic allowlist")
+
+    let workSlot = try createVaultSlot(dataDir: mvRoot.path, name: "Work", badgeColor: "amber")
+    check(workSlot.slotId != "default" && workSlot.name == "Work" && workSlot.badgeColor == "amber", "createVaultSlot registers isolated second slot")
+    let renamedWork = try renameVaultSlot(dataDir: mvRoot.path, slotId: workSlot.slotId, name: "Work Team", badgeColor: "emerald")
+    check(renamedWork.name == "Work Team" && renamedWork.badgeColor == "emerald", "renameVaultSlot updates display metadata")
+
+    let secondVaultSrc: URL? = CommandLine.arguments.count > 2 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil
+    let workSourceUrl = secondVaultSrc ?? mvRoot.appendingPathComponent("vault.sqlite3")
+    let workPassword = secondVaultSrc != nil ? password : newPassword
+    try FileManager.default.copyItem(
+        at: workSourceUrl,
+        to: URL(fileURLWithPath: workSlot.folderPath).appendingPathComponent("vault.sqlite3")
+    )
+    let mvPersonal = try Device.open(folder: mvRoot.path, keystore: NoKeystore())
+    let mvWork = try Device.open(folder: workSlot.folderPath, keystore: NoKeystore())
+    try mvPersonal.unlock(password: newPassword)
+    try mvWork.unlock(password: workPassword)
+    check(mvPersonal.state() == .unlocked && mvWork.state() == .unlocked, "two vault slots unlock simultaneously")
+
+    let mvDraft = ItemDraft(
+        title: "CrossVault Item",
+        kind: .login,
+        username: "shared-user",
+        url: "https://crossvault.example.test",
+        notes: "moved across vaults",
+        favorite: false,
+        tags: ["shared"],
+        password: "cross-vault-secret-🔑",
+        oneTimeCodeSecret: nil,
+        card: nil,
+        identity: nil,
+        customFields: []
+    )
+    let mvItemId = try mvPersonal.createItem(draft: mvDraft)
+    let mvAttFile = mvRoot.appendingPathComponent("mv-note.txt")
+    try "vault attachment bytes".write(to: mvAttFile, atomically: true, encoding: .utf8)
+    let mvItemRev = try mvPersonal.item(id: mvItemId).revision
+    _ = try mvPersonal.attachFile(itemId: mvItemId, expectedRevision: mvItemRev, sourcePath: mvAttFile.path, filename: "mv-note.txt", mimeType: "text/plain")
+    let mvRevAfterAttach = try mvPersonal.item(id: mvItemId).revision
+
+    check(fails({
+        try copyOrMoveItemBetweenDevices(source: mvPersonal, dest: mvPersonal, itemId: mvItemId, expectedRevision: mvRevAfterAttach, moveItem: false)
+    }) { if case .InvalidItem = $0 { true } else { false } }, "copying into the same vault is refused")
+
+    if secondVaultSrc != nil {
+        let copiedRes = try copyOrMoveItemBetweenDevices(source: mvPersonal, dest: mvWork, itemId: mvItemId, expectedRevision: mvRevAfterAttach, moveItem: false)
+        check(!copiedRes.moved && !copiedRes.destItemId.isEmpty, "cross-vault copy returns destination item id")
+        check(try mvWork.password(id: copiedRes.destItemId) == "cross-vault-secret-🔑", "cross-vault copy preserves secret without plaintext FFI transfer")
+        let copiedItem = try mvWork.item(id: copiedRes.destItemId)
+        let copiedAtts = copiedItem.attachments
+        let copiedAttText = copiedAtts.count == 1 ? try mvWork.readAttachmentText(itemId: copiedRes.destItemId, attachmentId: copiedAtts[0].id) : ""
+        check(copiedAtts.count == 1 && copiedAttText == "vault attachment bytes", "cross-vault copy re-encrypts attachment under destination vault")
+        check((try mvPersonal.items().contains { $0.id == mvItemId }), "cross-vault copy keeps source item")
+
+        let movedRes = try copyOrMoveItemBetweenDevices(source: mvPersonal, dest: mvWork, itemId: mvItemId, expectedRevision: mvRevAfterAttach, moveItem: true)
+        let movedItem = try mvWork.item(id: movedRes.destItemId)
+        check(movedRes.moved && movedItem.attachments.count == 1, "cross-vault move succeeds with attachment")
+        check(!(try mvPersonal.items().contains { $0.id == mvItemId }), "cross-vault move soft-deletes source item")
+        check((try mvWork.items().contains { $0.id == movedRes.destItemId }), "cross-vault move writes item into destination")
+    }
+
+    mvPersonal.lock()
+    mvWork.lock()
+    let remainingSlots = try removeVaultSlot(dataDir: mvRoot.path, slotId: workSlot.slotId)
+    let listedAfterRemove = try listVaultSlots(dataDir: mvRoot.path)
+    check(remainingSlots.count == 1 && listedAfterRemove.count == 1, "removeVaultSlot removes the second slot")
+    check(fails({ try removeVaultSlot(dataDir: mvRoot.path, slotId: "default") }) { if case .InvalidItem = $0 { true } else { false } }, "removing the last remaining vault slot is refused")
 } catch {
     print("FAILED: \(error)")
     exit(1)

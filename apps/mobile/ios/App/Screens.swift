@@ -204,6 +204,7 @@ struct RootView: View {
                         onUnlock: model.unlock,
                         onBiometrics: model.unlockWithBiometrics
                     )
+                    .id(model.activeSlotId)
                     SyncLine(model: model)
                 }
                 .padding(24)

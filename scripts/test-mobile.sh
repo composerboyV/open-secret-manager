@@ -91,6 +91,7 @@ ios)
             target/aarch64-apple-ios-sim/debug/libosm_mobile.a -framework Security -lsqlite3 \
             -o "$work/osm-vault-tests"
         cp "$frozen" "$work/device/vault.sqlite3"
+        cp crates/vault-core/fixtures/format-8/vault.sqlite3 "$work/second-vault.sqlite3"
         # A simulator of the run's own, on the internal disk: one may wait
         # without end for a file on an external disk.
         set_dir="$work/devices"
@@ -102,7 +103,7 @@ ios)
         xcrun simctl --set "$set_dir" boot "$device"
         xcrun simctl --set "$set_dir" bootstatus "$device" -b >/dev/null
         status=0
-        xcrun simctl --set "$set_dir" spawn "$device" "$work/osm-vault-tests" "$work/device" || status=$?
+        xcrun simctl --set "$set_dir" spawn "$device" "$work/osm-vault-tests" "$work/device" "$work/second-vault.sqlite3" || status=$?
         xcrun simctl --set "$set_dir" shutdown "$device" >/dev/null 2>&1 || true
         xcrun simctl --set "$set_dir" delete "$device" >/dev/null 2>&1 || true
         [ "$status" = 0 ] || exit "$status"

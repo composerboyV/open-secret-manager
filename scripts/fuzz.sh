@@ -20,7 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 [ $# -gt 0 ] && shift
-targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments}
+targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments vault_registry}
 
 python3 - <<'EOF'
 import json, os
@@ -173,6 +173,20 @@ seed("attachments", "mime-pdf", b"\x02application/pdf")
 seed("attachments", "blob-sample", b"\x03" + bytes.fromhex(att_vec["sample_blob"]["osmblob_hex"]))
 seed("attachments", "blob-empty", b"\x03" + bytes.fromhex(att_vec["empty_blob"]["osmblob_hex"]))
 seed("attachments", "decrypt-sample", b"\x04" + bytes.fromhex(att_vec["sample_blob"]["osmblob_hex"]))
+seed("vault_registry", "valid-two-slots", b"\x00" + json.dumps({
+    "schemaVersion": 1,
+    "slots": [
+        {"slotId": "default", "name": "Personal", "badgeColor": "cobalt", "createdAt": 1700000000, "order": 0},
+        {"slotId": "0123456789abcdef", "name": "Work", "badgeColor": "amber", "createdAt": 1700000001, "order": 1},
+    ],
+}).encode())
+seed("vault_registry", "traversal-slot", b"\x00" + json.dumps({
+    "schemaVersion": 1,
+    "slots": [{"slotId": "../../etc", "name": "Evil", "badgeColor": "cobalt", "createdAt": 0, "order": 0}],
+}).encode())
+seed("vault_registry", "name-bidi", b"\x01" + "Work\u202eVault".encode())
+seed("vault_registry", "slot-id-valid", b"\x020123456789abcdef")
+seed("vault_registry", "color-valid", b"\x03emerald")
 EOF
 
 # libFuzzer starts itself again to cut a corpus down, by a command line it

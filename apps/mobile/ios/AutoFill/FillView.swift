@@ -77,6 +77,7 @@ struct FillView: View {
                     onUnlock: model.unlock,
                     onBiometrics: model.unlockWithBiometrics
                 )
+                .id(model.activeSlotId)
             case .unlocked:
                 if model.multiVault {
                     FillSlotStrip(model: model)
