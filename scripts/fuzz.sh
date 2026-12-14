@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # Coverage-guided fuzzing of the parsers that take outside input
 # (`fuzz/fuzz_targets/`), with cargo-fuzz and libFuzzer on a nightly
 # toolchain:
@@ -188,6 +189,15 @@ seed("vault_registry", "name-bidi", b"\x01" + "Work\u202eVault".encode())
 seed("vault_registry", "slot-id-valid", b"\x020123456789abcdef")
 seed("vault_registry", "color-valid", b"\x03emerald")
 EOF
+
+# Generate a streaming OSM-BACKUP5 binary seed (with an encrypted attachment)
+# that opens with the format-8 fixture recovery key so `backup` reaches v5 frames.
+case " $targets " in
+    *" backup "*)
+        cargo +nightly run --locked -q -p osm-vault-core --example seed_backup_v5 -- \
+            fuzz/seeds/backup/seed-format-8-v5.osmbackup
+        ;;
+esac
 
 # libFuzzer starts itself again to cut a corpus down, by a command line it
 # does not quote, so that is done here with paths relative to the
