@@ -636,6 +636,7 @@ private struct SettingsList: View {
     @ObservedObject private var themeSettings = ThemeSettings.shared
     /// Whether this app fills logins in other apps: unknown until the system says.
     @State private var autofill: Bool?
+    @State private var confirmBreachCheck = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var currentLanguageName: String {
@@ -683,6 +684,11 @@ private struct SettingsList: View {
                     .accessibilityIdentifier("export-cxf")
                 row(L("Change this phone's password"), L("Only this phone's: other devices keep their own"), model.openPasswordChange)
                     .accessibilityIdentifier("change-password")
+                row(L("Breached password check"), breachSubtitle) {
+                    confirmBreachCheck = true
+                }
+                .disabled(model.breachChecking)
+                .accessibilityIdentifier("settings-breach-check")
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("Encrypted attachments"))
                         .foregroundStyle(.primary)
@@ -816,6 +822,24 @@ private struct SettingsList: View {
         .task(id: scenePhase) {
             if scenePhase == .active { autofill = await ASCredentialIdentityStore.shared.state().isEnabled }
         }
+        .alert(L("Check for breached passwords"), isPresented: $confirmBreachCheck) {
+            Button(L("Check now")) { model.checkBreachedPasswords() }
+                .accessibilityIdentifier("confirm-breach-check")
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order. Plaintext passwords, full hashes, usernames, and websites never leave this phone. Results stay in memory only until the vault locks."))
+        }
+    }
+
+    private var breachSubtitle: String {
+        if model.breachChecking { return L("Checking…") }
+        guard let report = model.breachReport else {
+            return L("Off by default · manual k-Anonymity check")
+        }
+        if report.checkedLogins == 0 { return L("No login passwords to check") }
+        if report.breached.isEmpty { return L("No breached passwords found (%u checked)", report.checkedLogins) }
+        if report.breached.count == 1 { return L("Checked %u logins · 1 breached", report.checkedLogins) }
+        return L("Checked %u logins · %d breached", report.checkedLogins, report.breached.count)
     }
 
     private func row(_ title: String, _ help: String, _ action: @escaping () -> Void) -> some View {

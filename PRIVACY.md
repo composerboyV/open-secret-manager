@@ -25,6 +25,15 @@ else.
   only on explicit click and the vault locks before opening the installer. On
   Android, turning on periodic checks operates independently of F-Droid and
   never downloads or installs APKs inside the app.
+- **Opt-in breached password checks (HIBP k-Anonymity).** No app ever checks
+  passwords against external breach databases on its own or in the background.
+  Only when you explicitly click **Check for breached passwords** and confirm
+  the privacy notice does the app compute each login password's SHA-1 digest in
+  memory, shuffle and deduplicate the first 5 hex characters (k-Anonymity), and
+  query `https://api.pwnedpasswords.com/range/{prefix}` over HTTPS with
+  `Add-Padding: true` and redirects disabled. Plaintext passwords, full hashes,
+  usernames, and websites never leave your device, and check results are kept
+  only in memory until the vault locks.
 - **Nothing is logged** to a file, and nothing is sent anywhere for
   diagnosis.
 

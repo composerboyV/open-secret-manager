@@ -1841,6 +1841,25 @@ impl Vault {
         Ok(check.finish())
     }
 
+    /// Builds an ephemeral HIBP k-Anonymity query plan for all live unlocked
+    /// logins without exposing passwords or full SHA-1 hashes outside Rust.
+    pub fn breach_check_plan(&self) -> Result<crate::health::BreachPlan> {
+        self.key()?;
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
+             ORDER BY item_id",
+        )?;
+        let ids = statement
+            .query_map(RESERVED_IDS, |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(statement);
+        let mut builder = crate::health::BreachPlanBuilder::default();
+        for id in &ids {
+            builder.add(&self.get(id)?.item);
+        }
+        Ok(builder.finish())
+    }
+
     /// Notes that the vault's devices agree on its membership through a
     /// control plane ([`CONTROL_ID`]), unless the vault already says so.
     /// Whether it wrote the note.

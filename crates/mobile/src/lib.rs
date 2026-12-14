@@ -433,6 +433,58 @@ impl std::fmt::Debug for PasswordHealth {
     }
 }
 
+/// Public 5-character SHA-1 prefix query plan for opt-in HIBP k-Anonymity
+/// checks (suffixes stay sealed and zeroized inside Rust).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BreachCheckPlan {
+    pub prefixes: Vec<String>,
+    pub checked_logins: u32,
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for BreachCheckPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreachCheckPlan")
+            .field("prefixes", &self.prefixes.len())
+            .field("checked_logins", &self.checked_logins)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// One login whose password appeared in public breach corpora.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BreachedLogin {
+    pub id: String,
+    pub count: u64,
+}
+
+impl std::fmt::Debug for BreachedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreachedLogin")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Ephemeral result of an opt-in HIBP k-Anonymity check (memory-only).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BreachCheckReport {
+    pub breached: Vec<BreachedLogin>,
+    pub checked_logins: u32,
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for BreachCheckReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreachCheckReport")
+            .field("breached", &self.breached.len())
+            .field("checked_logins", &self.checked_logins)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
 /// A login's passkey as its page shows it: the site and the account it is
 /// for. Never its key.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1657,6 +1709,27 @@ impl Device {
     /// Which logins hold a weak password or share one, judged now.
     pub fn password_health(&self) -> Result<PasswordHealth, MobileError> {
         self.tokio.block_on(self.inner.password_health())
+    }
+
+    /// Starts an opt-in HIBP k-Anonymity check for the unlocked vault, returning
+    /// only randomized, deduplicated 5-character SHA-1 prefixes. Suffixes stay
+    /// inside Rust and are cleared immediately if the vault locks.
+    pub fn start_breach_check(&self) -> Result<BreachCheckPlan, MobileError> {
+        self.tokio.block_on(self.inner.start_breach_check())
+    }
+
+    /// Matches fetched HIBP `/range/{prefix}` response bodies against the
+    /// active in-memory plan and immediately clears the plan.
+    pub fn finish_breach_check(
+        &self,
+        ranges: std::collections::HashMap<String, String>,
+    ) -> Result<BreachCheckReport, MobileError> {
+        self.tokio.block_on(self.inner.finish_breach_check(ranges))
+    }
+
+    /// Discards any in-flight HIBP k-Anonymity plan.
+    pub fn cancel_breach_check(&self) {
+        self.tokio.block_on(self.inner.cancel_breach_check())
     }
 
     pub fn item(&self, id: String) -> Result<ItemDetail, MobileError> {

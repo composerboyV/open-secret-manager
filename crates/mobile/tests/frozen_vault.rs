@@ -2300,3 +2300,65 @@ fn mobile_attachment_lifecycle_and_lock_boundaries() {
     assert!(device.item(first.id).unwrap().attachments.is_empty());
     assert_eq!(device.attachment_storage_bytes().unwrap(), 0);
 }
+
+#[test]
+fn mobile_breach_check_round_trip_and_lock_invalidation() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    assert!(matches!(
+        device.start_breach_check(),
+        Err(MobileError::Locked)
+    ));
+
+    device.unlock(PASSWORD.into()).unwrap();
+    let mut weak_draft = draft("Breached Site", ItemKind::Login);
+    weak_draft.password = Some("password".into());
+    let breached_id = device.create_item(weak_draft).unwrap();
+
+    let plan = device.start_breach_check().unwrap();
+    assert!(plan.prefixes.contains(&"5BAA6".to_owned()));
+    assert!(plan.checked_logins >= 1);
+
+    // Build mock HIBP padded responses where only "password" (5BAA6...) hits.
+    let mut ranges = std::collections::HashMap::new();
+    for prefix in &plan.prefixes {
+        if prefix == "5BAA6" {
+            ranges.insert(
+                prefix.clone(),
+                "1E4C9B93F3F0682250B6CF8331B7EE68FD8:777\r\n00000000000000000000000000000000000:0\r\n"
+                    .to_owned(),
+            );
+        } else {
+            ranges.insert(
+                prefix.clone(),
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:0\r\n".to_owned(),
+            );
+        }
+    }
+    let report = device.finish_breach_check(ranges.clone()).unwrap();
+    assert_eq!(report.checked_logins, plan.checked_logins);
+    assert!(report
+        .breached
+        .iter()
+        .any(|hit| hit.id == breached_id && hit.count == 777));
+
+    // Plan is consumed after finish_breach_check.
+    assert!(device.finish_breach_check(ranges.clone()).is_err());
+
+    // Locking mid-check clears the pending plan fail-closed.
+    let _plan2 = device.start_breach_check().unwrap();
+    device.lock();
+    assert!(matches!(
+        device.finish_breach_check(ranges.clone()),
+        Err(MobileError::Locked)
+    ));
+    device.unlock(PASSWORD.into()).unwrap();
+    assert!(device.finish_breach_check(ranges).is_err());
+
+    // cancel_breach_check also clears pending plan cleanly.
+    let _plan3 = device.start_breach_check().unwrap();
+    device.cancel_breach_check();
+    assert!(device
+        .finish_breach_check(std::collections::HashMap::new())
+        .is_err());
+}

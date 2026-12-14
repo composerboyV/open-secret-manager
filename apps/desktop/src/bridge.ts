@@ -2,7 +2,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -661,6 +661,15 @@ export const bridge: DesktopBridge = {
     // The preview keeps no password, so it answers with a sample: a short
     // password on the Wi-Fi login, and one shared by the two first logins.
     return { weak: [{ id: "5", reasons: ["too_short", "one_kind"] }], reused: [["1", "2"]] };
+  },
+  async checkBreachedPasswords() {
+    const invoke = native();
+    if (invoke) return (await invoke("check_breached_passwords")) as BreachCheckResult;
+    const logins = previewEntries.filter((entry) => entry.kind === "login");
+    const breached = previewAsks("breach")
+      ? [{ id: "5", count: 4821 }]
+      : [];
+    return { breached, checkedLogins: logins.length, truncated: false };
   },
   async lock() {
     const invoke = native();

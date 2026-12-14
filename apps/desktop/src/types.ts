@@ -4,6 +4,10 @@ export type WeakReason = "too_short" | "one_kind" | "common" | "holds_own_name";
 /** Which logins hold a weak password or share one: ids and reasons, never a password. */
 export type PasswordHealth = { weak: { id: string; reasons: WeakReason[] }[]; reused: string[][] };
 
+/** Opt-in HIBP k-Anonymity breach check result (ephemeral, memory-only; never passwords or hashes). */
+export type BreachedLogin = { id: string; count: number };
+export type BreachCheckResult = { breached: BreachedLogin[]; checkedLogins: number; truncated: boolean };
+
 export type EntryKind = "login" | "secure_note" | "identity" | "card";
 
 /** Ephemeral current TOTP code and countdown; the Base32 secret never leaves Rust. */
@@ -738,6 +742,8 @@ export type DesktopBridge = {
   listEntries: () => Promise<VaultEntry[]>;
   /** Which logins hold a weak password or share one, judged now in the shell. */
   passwordHealth: () => Promise<PasswordHealth>;
+  /** Opt-in manual HIBP k-Anonymity check of unlocked login passwords (never sends passwords or full hashes). */
+  checkBreachedPasswords: () => Promise<BreachCheckResult>;
   unlock: (password: string) => Promise<void>;
   createVault: (password: string) => Promise<string>;
   lock: () => Promise<void>;

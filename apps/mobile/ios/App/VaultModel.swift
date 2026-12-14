@@ -90,6 +90,12 @@ final class VaultModel: ObservableObject {
     @Published private(set) var attachmentStorageBytes: UInt64? = nil
     /// Count of active item attachments missing local encrypted blobs (awaiting peer sync).
     @Published private(set) var missingAttachmentCount: UInt32 = 0
+    /// Ephemeral in-memory result of an opt-in HIBP k-Anonymity check; cleared on lock or edits.
+    @Published private(set) var breachReport: BreachCheckReport? = nil
+    /// True while an opt-in HIBP k-Anonymity check is running.
+    @Published private(set) var breachChecking = false
+    /// Last local password-health map (without opt-in HIBP breach lines).
+    private var baseAttention: [String: [String]] = [:]
     /// The screen that changes this phone's password is open.
     @Published private(set) var passwordChange = false
     /// The FIDO CXF import screen is open.
@@ -333,12 +339,17 @@ final class VaultModel: ObservableObject {
         unreadable = snap.activeUnreadable
         slots = snap.slotUis
         unlockedSlotCount = snap.unlockedCount
+        let itemsChanged = snap.activeScreen != .unlocked || snap.items != self.items
+        if itemsChanged {
+            self.breachReport = nil
+        }
         self.items = snap.items
         if let attention = snap.attention {
-            self.attention = attention
+            self.baseAttention = attention
             if asked == healthAsked { healthStale = snap.activeScreen != .unlocked }
             healthAt = snap.activeScreen == .unlocked ? ProcessInfo.processInfo.systemUptime : nil
         }
+        self.attention = Self.mergeBreachAttention(baseAttention, breach: breachReport)
         self.sync = snap.sync
         self.rowsChanged = snap.rowsChanged
         self.attachmentStorageBytes = snap.attachmentBytes
@@ -354,6 +365,8 @@ final class VaultModel: ObservableObject {
         if let detail, !(screen == .unlocked && items.contains { $0.id == detail.id }) { self.detail = nil }
         if screen != .joining { joinCode = nil }
         if screen != .unlocked {
+            breachReport = nil
+            baseAttention = [:]
             editor = nil
             history = nil
             deleted = nil
@@ -370,6 +383,68 @@ final class VaultModel: ObservableObject {
             browserPairPrompt = nil
             browserPairTask?.cancel()
             browserPairTask = nil
+        }
+    }
+
+    private static func mergeBreachAttention(
+        _ local: [String: [String]],
+        breach: BreachCheckReport?
+    ) -> [String: [String]] {
+        guard let breach, !breach.breached.isEmpty else { return local }
+        var merged = local
+        for hit in breach.breached {
+            let line = hit.count == 1
+                ? L("Found in 1 known data breach.")
+                : L("Found in %llu known data breaches.", hit.count)
+            var existing = merged[hit.id] ?? []
+            existing.insert(line, at: 0)
+            merged[hit.id] = existing
+        }
+        return merged
+    }
+
+    /// Opt-in manual HIBP k-Anonymity check of unlocked login passwords (never runs automatically).
+    func checkBreachedPasswords() {
+        guard !breachChecking, screen == .unlocked, let activeDev = device else { return }
+        let slotId = activeSlotId
+        breachChecking = true
+        notice = nil
+        Task {
+            do {
+                let plan = try await onQueue { try activeDev.startBreachCheck() }
+                if plan.prefixes.isEmpty {
+                    let empty = BreachCheckReport(breached: [], checkedLogins: 0, truncated: false)
+                    if activeSlotId == slotId && screen == .unlocked {
+                        breachReport = empty
+                        notice = L("No login passwords to check")
+                    }
+                    breachChecking = false
+                    return
+                }
+                let ranges = try await BreachChecker.fetchRanges(prefixes: plan.prefixes)
+                let report = try await onQueue { try activeDev.finishBreachCheck(ranges: ranges) }
+                if activeSlotId == slotId && screen == .unlocked {
+                    breachReport = report
+                    attention = Self.mergeBreachAttention(baseAttention, breach: report)
+                    if report.checkedLogins == 0 {
+                        notice = L("No login passwords to check")
+                    } else if report.breached.isEmpty {
+                        notice = L("No breached passwords found (%u checked)", report.checkedLogins)
+                    } else if report.breached.count == 1 {
+                        notice = L("Checked %u logins · 1 breached", report.checkedLogins)
+                    } else {
+                        notice = L("Checked %u logins · %d breached", report.checkedLogins, report.breached.count)
+                    }
+                }
+            } catch {
+                _ = try? await onQueue { activeDev.cancelBreachCheck() }
+                if let mobileError = error as? MobileError {
+                    notice = describe(mobileError)
+                } else {
+                    notice = L("Could not complete breached password check")
+                }
+            }
+            breachChecking = false
         }
     }
 

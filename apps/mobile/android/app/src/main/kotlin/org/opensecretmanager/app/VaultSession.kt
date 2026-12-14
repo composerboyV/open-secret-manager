@@ -41,6 +41,7 @@ import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.vault.Asks
 import org.opensecretmanager.vault.AttachmentSummary
+import org.opensecretmanager.vault.BreachCheckReport
 import org.opensecretmanager.vault.BrowserPairingPrompt
 import org.opensecretmanager.vault.BrowserPairingStart
 import org.opensecretmanager.vault.CardFill
@@ -145,6 +146,10 @@ data class UiState(
     val attachmentStorageBytes: ULong? = null,
     /** Count of active item attachments missing local encrypted blobs (awaiting peer sync). */
     val missingAttachmentCount: UInt = 0u,
+    /** Ephemeral in-memory result of an opt-in HIBP k-Anonymity check; cleared on lock or edits. */
+    val breachReport: BreachCheckReport? = null,
+    /** True while an opt-in HIBP k-Anonymity check is running. */
+    val breachChecking: Boolean = false,
     /** The screen that changes this phone's password is open. */
     val passwordChange: Boolean = false,
     /** The FIDO CXF import screen is open. */
@@ -265,6 +270,8 @@ class VaultSession(private val context: Context, private val folder: File) {
     private var healthAt = 0L
     /** How many times [Device.passwordHealth] ran since the last [reopenForTests]: for tests. */
     internal val healthChecksForTests = AtomicInteger(0)
+    /** Last local password-health map (without opt-in HIBP breach lines). */
+    private var baseAttention: Map<String, List<String>> = emptyMap()
     /** Locks the vault once the time it stays unlocked for has run out. */
     private var lockLater: Job? = null
     /** Protects the private staged CXF or attachment export file while Android's system file picker is open. */
@@ -649,9 +656,11 @@ class VaultSession(private val context: Context, private val folder: File) {
         // Checked again when owed (healthStale), as a password edited alone leaves the list as it was.
         val before = _state.value
         val now = SystemClock.elapsedRealtime()
-        val attention = when {
+        val itemsChanged = activeScreen != Screen.UNLOCKED || activeId != before.activeSlotId || activeItems != before.items
+        val keptBreach = if (itemsChanged) null else before.breachReport
+        val localAttention = when {
             activeScreen != Screen.UNLOCKED || activeDevice == null -> emptyMap<String, List<String>>().also { healthStale = true }
-            !checkHealth -> before.attention
+            !checkHealth -> baseAttention
             healthStale || now - healthAt >= HEALTH_EVERY_MS || activeItems != before.items ->
                 // A failed check keeps the marks as they were and is tried again at the next read.
                 runCatching {
@@ -662,9 +671,11 @@ class VaultSession(private val context: Context, private val folder: File) {
                         healthStale = false
                         healthAt = now
                     }
-                    .getOrDefault(before.attention)
-            else -> before.attention
+                    .getOrDefault(baseAttention)
+            else -> baseAttention
         }
+        baseAttention = localAttention
+        val attention = mergeBreachAttention(localAttention, keptBreach)
         val pairedBrowsers = activeDevice?.let { runCatching { it.pairedBrowsers() }.getOrDefault(emptyList()) } ?: emptyList()
         val relayWsUrl = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
             runCatching { activeDevice.relayWsUrl().orEmpty() }.getOrDefault("")
@@ -715,7 +726,93 @@ class VaultSession(private val context: Context, private val folder: File) {
                 rowsChanged = activeScreen == Screen.UNLOCKED && activeDevice?.rowsChanged() == true,
                 attachmentStorageBytes = attachmentStorageBytes,
                 missingAttachmentCount = missingAttachmentCount,
+                breachReport = keptBreach,
             )
+        }
+    }
+
+    private fun mergeBreachAttention(
+        local: Map<String, List<String>>,
+        breach: BreachCheckReport?,
+    ): Map<String, List<String>> {
+        if (breach == null || breach.breached.isEmpty()) return local
+        val merged = LinkedHashMap<String, MutableList<String>>(local.size + breach.breached.size)
+        for ((id, lines) in local) merged[id] = lines.toMutableList()
+        for (hit in breach.breached) {
+            val line = if (hit.count == 1uL) {
+                trText("Found in 1 known data breach.")
+            } else {
+                trText("Found in {count} known data breaches.", "count" to hit.count.toString())
+            }
+            merged.getOrPut(hit.id) { mutableListOf() }.add(0, line)
+        }
+        return merged
+    }
+
+    /** Opt-in manual HIBP k-Anonymity check of unlocked login passwords (never runs automatically). */
+    fun checkBreachedPasswords() {
+        if (_state.value.breachChecking) return
+        val slotId = currentSlotId
+        _state.update { it.copy(breachChecking = true, notice = null) }
+        scope.launch {
+            var activeDev: Device? = null
+            try {
+                val plan = CompletableDeferred<org.opensecretmanager.vault.BreachCheckPlan>()
+                enqueueCall {
+                    try {
+                        val dev = deviceFor(slotId) ?: throw MobileException.Locked()
+                        activeDev = dev
+                        plan.complete(dev.startBreachCheck())
+                    } catch (error: Exception) {
+                        plan.completeExceptionally(error)
+                    }
+                }
+                val started = plan.await()
+                if (started.prefixes.isEmpty()) {
+                    val empty = BreachCheckReport(emptyList(), 0u, false)
+                    _state.update {
+                        if (it.activeSlotId != slotId || it.screen != Screen.UNLOCKED) it.copy(breachChecking = false)
+                        else it.copy(breachChecking = false, breachReport = empty, notice = trText("No login passwords to check"))
+                    }
+                    return@launch
+                }
+                val ranges = BreachChecker.fetchRanges(started.prefixes)
+                val finished = CompletableDeferred<BreachCheckReport>()
+                enqueueCall {
+                    try {
+                        val dev = activeDev ?: throw MobileException.Locked()
+                        finished.complete(dev.finishBreachCheck(ranges))
+                    } catch (error: Exception) {
+                        finished.completeExceptionally(error)
+                    }
+                }
+                val report = finished.await()
+                val summaryNotice = when {
+                    report.checkedLogins == 0u -> trText("No login passwords to check")
+                    report.breached.isEmpty() -> trText("No breached passwords found ({checked} checked)", "checked" to report.checkedLogins)
+                    report.breached.size == 1 -> trText("Checked {checked} logins · 1 breached", "checked" to report.checkedLogins)
+                    else -> trText("Checked {checked} logins · {count} breached", "checked" to report.checkedLogins, "count" to report.breached.size)
+                }
+                _state.update { current ->
+                    if (current.activeSlotId != slotId || current.screen != Screen.UNLOCKED) {
+                        current.copy(breachChecking = false)
+                    } else {
+                        current.copy(
+                            breachChecking = false,
+                            breachReport = report,
+                            attention = mergeBreachAttention(baseAttention, report),
+                            notice = summaryNotice,
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                activeDev?.let { dev -> enqueueCall { runCatching { dev.cancelBreachCheck() } } }
+                val message = when (error) {
+                    is MobileException -> describe(error)
+                    else -> trText("Could not complete breached password check")
+                }
+                _state.update { it.copy(breachChecking = false, notice = message) }
+            }
         }
     }
 

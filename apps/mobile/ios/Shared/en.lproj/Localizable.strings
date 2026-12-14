@@ -568,6 +568,20 @@
 "1 attachment waiting for sync from another device" = "1 attachment waiting for sync from another device";
 "%u attachments waiting for sync from another device" = "%u attachments waiting for sync from another device";
 
+/* Opt-in HIBP k-Anonymity breached password check */
+"Breached password check" = "Breached password check";
+"Check for breached passwords" = "Check for breached passwords";
+"Off by default · manual k-Anonymity check" = "Off by default · manual k-Anonymity check";
+"Check now" = "Check now";
+"Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order. Plaintext passwords, full hashes, usernames, and websites never leave this phone. Results stay in memory only until the vault locks." = "Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order. Plaintext passwords, full hashes, usernames, and websites never leave this phone. Results stay in memory only until the vault locks.";
+"Found in 1 known data breach." = "Found in 1 known data breach.";
+"Found in %llu known data breaches." = "Found in %llu known data breaches.";
+"No login passwords to check" = "No login passwords to check";
+"No breached passwords found (%u checked)" = "No breached passwords found (%u checked)";
+"Checked %u logins · 1 breached" = "Checked %u logins · 1 breached";
+"Checked %u logins · %d breached" = "Checked %u logins · %d breached";
+"Could not complete breached password check" = "Could not complete breached password check";
+
 /* Multi-vault workspaces (ADR-0005) */
 "Lock all" = "Lock all";
 "Vault workspaces" = "Vault workspaces";

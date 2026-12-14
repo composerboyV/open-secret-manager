@@ -448,3 +448,88 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
         finish(with: .success((http, data)))
     }
 }
+
+/// Opt-in HIBP k-Anonymity range fetcher for iOS.
+///
+/// - Default OFF: runs only when the owner taps "Breached password check" in
+///   Settings and confirms the privacy disclosure.
+/// - Sends only validated 5-character uppercase SHA-1 prefixes to
+///   `https://api.pwnedpasswords.com/range/{prefix}` with `Add-Padding: true`,
+///   redirects disabled, ephemeral URLSession, and a 256 KiB per-response cap.
+enum BreachChecker {
+    static let rangeBaseURL = "https://api.pwnedpasswords.com/range/"
+    static let maxRangeBytes = 256 * 1024
+    static let timeoutSeconds: TimeInterval = 10
+    static let maxConcurrency = 4
+
+    static func isValidPrefix(_ prefix: String) -> Bool {
+        guard prefix.utf8.count == 5 else { return false }
+        return prefix.utf8.allSatisfy { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46)
+        }
+    }
+
+    static func fetchRanges(prefixes: [String]) async throws -> [String: String] {
+        var out: [String: String] = [:]
+        out.reserveCapacity(prefixes.count)
+        var index = 0
+        while index < prefixes.count {
+            let end = min(index + maxConcurrency, prefixes.count)
+            let batch = Array(prefixes[index..<end])
+            index = end
+            try await withThrowingTaskGroup(of: (String, String).self) { group in
+                for prefix in batch {
+                    group.addTask {
+                        let body = try await fetchSingleRange(prefix: prefix)
+                        return (prefix, body)
+                    }
+                }
+                for try await (prefix, body) in group {
+                    out[prefix] = body
+                }
+            }
+        }
+        return out
+    }
+
+    private static func fetchSingleRange(prefix: String) async throws -> String {
+        guard isValidPrefix(prefix), let url = URL(string: "\(rangeBaseURL)\(prefix)") else {
+            throw UpdateCheckError.invalidURL
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeoutSeconds
+        config.timeoutIntervalForResource = timeoutSeconds
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSeconds)
+        request.httpMethod = "GET"
+        request.setValue("open-secret-manager", forHTTPHeaderField: "User-Agent")
+        request.setValue("true", forHTTPHeaderField: "Add-Padding")
+
+        let collector = BoundedFetchDelegate(maxBytes: maxRangeBytes)
+        let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+
+        let (http, data) = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                collector.start(task: task, session: session, continuation: continuation)
+            }
+        } onCancel: {
+            task.cancel()
+        }
+
+        if (300...399).contains(http.statusCode) {
+            throw UpdateCheckError.redirectDisallowed
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw UpdateCheckError.httpStatus(http.statusCode)
+        }
+        guard let body = String(data: data, encoding: .utf8) else {
+            throw UpdateCheckError.invalidResponse
+        }
+        return body
+    }
+}

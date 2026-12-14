@@ -9,7 +9,7 @@ import { ModalDialog } from "./ModalDialog";
 import { useTheme, type ThemePreference } from "./theme";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
 
 const VAULT_COLORS: readonly VaultBadgeColor[] = ["cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate"];
 const MAX_VAULT_SLOTS = 8;
@@ -85,12 +85,22 @@ const WEAK_TEXT: Record<WeakReason, MessageKey> = {
   common: "is a common one",
   holds_own_name: "holds this item's own name",
 };
-/** What each login needing attention is told, by id: a weak password and why, and that it is shared. Made from what the shell says, which names no password. */
-function attentionOf(health: PasswordHealth | null): Map<string, string[]> {
+/** What each login needing attention is told, by id: breach findings (opt-in), weak reasons, and reuse. Made from what the shell says, which names no password. */
+function attentionOf(health: PasswordHealth | null, breach: BreachCheckResult | null): Map<string, string[]> {
   const told = new Map<string, string[]>();
+  const locale = getActiveLocale() === "ko" ? "ko-KR" : undefined;
+  for (const hit of breach?.breached ?? []) {
+    const line = hit.count === 1
+      ? tStatic("Found in 1 known data breach.")
+      : tStatic("Found in {count} known data breaches.", { count: hit.count.toLocaleString(locale) });
+    told.set(hit.id, [...(told.get(hit.id) ?? []), line]);
+  }
   if (!health) return told;
   const joiner = getActiveLocale() === "ko" ? ", " : " and ";
-  for (const weak of health.weak) told.set(weak.id, [tStatic("The password {reasons}.", { reasons: weak.reasons.map((reason) => tStatic(WEAK_TEXT[reason])).join(joiner) })]);
+  for (const weak of health.weak) {
+    const line = tStatic("The password {reasons}.", { reasons: weak.reasons.map((reason) => tStatic(WEAK_TEXT[reason])).join(joiner) });
+    told.set(weak.id, [...(told.get(weak.id) ?? []), line]);
+  }
   for (const group of health.reused) for (const id of group) told.set(id, [...(told.get(id) ?? []), tStatic("The password is also used by another login.")]);
   return told;
 }
@@ -148,6 +158,9 @@ function App() {
   const [filter, setFilter] = useState<Filter>("All items");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [health, setHealth] = useState<PasswordHealth | null>(null);
+  const [breachReport, setBreachReport] = useState<BreachCheckResult | null>(null);
+  const [breachChecking, setBreachChecking] = useState(false);
+  const [breachConfirmOpen, setBreachConfirmOpen] = useState(false);
   const [sync, setSync] = useState<SyncStatus>({ state: "local", devices: 0, pending: 0, replaced: [] });
   const [devices, setDevices] = useState<DevicesInfo>({ setup: "none", members: [], epoch: 0, quorum: 0 });
   const [activeView, setActiveView] = useState<WorkspaceView | null>(null);
@@ -234,6 +247,8 @@ function App() {
     setShown(null);
     setRecoveryKey(null);
     setHealth(null);
+    setBreachReport(null);
+    setBreachConfirmOpen(false);
     setSelected("");
     void bridge.vaultProblem().then(setVaultProblem).catch(() => setVaultProblem(null));
     void bridge.syncStatus().then(setSync).catch(() => {});
@@ -378,7 +393,7 @@ function App() {
     switchView(null);
     setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false);
     setShown(null); setHistory(null); setDeleted(null);
-    setGeneratorOpen(false); setPaletteOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
+    setGeneratorOpen(false); setPaletteOpen(false); setBreachReport(null); setBreachConfirmOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
   }
   /** A lock for want of activity, which says nothing unless it ends a pairing. */
   function showIdleLocked() {
@@ -507,12 +522,37 @@ function App() {
     [entries],
   );
   useEffect(() => {
+    setBreachReport(null);
     if (locked || !loginRevisionKey) { setHealth(null); return; }
     let current = true;
     void bridge.passwordHealth().then((found) => { if (current) setHealth(found); }).catch(() => { if (current) setHealth(null); });
     return () => { current = false; };
   }, [loginRevisionKey, locked]);
-  const attention = useMemo(() => attentionOf(health), [health, locale]);
+  const attention = useMemo(() => attentionOf(health, breachReport), [health, breachReport, locale]);
+
+  async function runBreachCheck() {
+    if (locked || breachChecking) return;
+    setBreachChecking(true);
+    try {
+      const found = await bridge.checkBreachedPasswords();
+      setBreachReport(found);
+      setBreachConfirmOpen(false);
+      if (found.checkedLogins === 0) {
+        setNotice(t("No login passwords to check"));
+      } else if (found.breached.length === 0) {
+        setNotice(t("No breached passwords found ({checked} checked)", { checked: found.checkedLogins }));
+      } else if (found.breached.length === 1) {
+        setNotice(t("Checked {checked} logins · 1 breached", { checked: found.checkedLogins }));
+      } else {
+        setNotice(t("Checked {checked} logins · {count} breached", { checked: found.checkedLogins, count: found.breached.length }));
+      }
+    } catch (error) {
+      setBreachConfirmOpen(false);
+      setNotice(commandMessage(error, t("Could not complete breached password check")));
+    } finally {
+      setBreachChecking(false);
+    }
+  }
   const allTags = useMemo(() => {
     const seen = new Map<string, string>();
     for (const entry of entries) {
@@ -1367,7 +1407,7 @@ function App() {
                   ? t("Export")
                   : filterLabel;
   const themeToggleLabel = theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme");
-  const hasBlockingModal = Boolean(fill || review || heldOpen || history || addVaultOpen || manageSlot || transferOpen || generatorOpen);
+  const hasBlockingModal = Boolean(fill || review || heldOpen || history || addVaultOpen || manageSlot || transferOpen || generatorOpen || breachConfirmOpen);
 
   onGlobalKeyRef.current = (event: KeyboardEvent) => {
     const mod = event.metaKey || event.ctrlKey;
@@ -1517,7 +1557,7 @@ function App() {
         </header>
         {effectiveView === "settings" ? (
           <WorkspacePanel key="settings" view="settings" eyebrow={t("SETTINGS")} title={t("On this computer")} closeLabel={t("Close")} onClose={() => switchView(null)}>
-            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onVaultLocked={() => { setLocked(true); setActiveView(null); }} onOpenShortcuts={() => setShortcutsOpen(true)} onNotice={setNotice} />
+            <SettingsPanel localePreference={preference} onLocaleChange={setPreference} themePreference={themePreference} onThemeChange={setThemePreference} minutes={autoLockMinutes} copyTotpOnFill={copyTotpOnFill} checkUpdatesPeriodically={checkUpdatesPeriodically} biometric={biometric} locked={locked} storageRefreshKey={`${activeSlot?.slotId ?? "default"}:${entries.length}:${entries.reduce((sum, entry) => sum + (entry.attachments ?? 0), 0)}`} breachReport={breachReport} breachChecking={breachChecking} onChange={(minutes) => void changeAutoLock(minutes)} onCopyTotpOnFill={(enabled) => void changeCopyTotpOnFill(enabled)} onCheckUpdatesPeriodically={(enabled) => void changeCheckUpdatesPeriodically(enabled)} onBiometricChange={setBiometric} onPasswordChanged={loadBiometric} onVaultLocked={() => { setLocked(true); setActiveView(null); }} onOpenShortcuts={() => setShortcutsOpen(true)} onOpenBreachCheck={() => setBreachConfirmOpen(true)} onNotice={setNotice} />
           </WorkspacePanel>
         ) : effectiveView === "devices" ? (
           <WorkspacePanel key="devices" view="devices" eyebrow={t("DEVICES")} title={t("Devices and sync")} closeLabel={t("Close")} onClose={() => switchView(null)}>
@@ -1555,6 +1595,7 @@ function App() {
             {!locked && availableUpdate?.available && <div className="backup-reminder" role="status"><ShieldCheck size={13} aria-hidden="true" /><span>{t("Desktop {latest} is available", { latest: availableUpdate.latest })}</span><button onClick={() => switchView("settings")}>{t("Review")}</button></div>}
             {!locked && backupAge?.due && <div className="backup-reminder" role="status"><HardDriveDownload size={13} aria-hidden="true" /><span>{backupAge.days === null ? t("No backup of this vault yet") : t("Last backup {days} days ago, from {where}", { days: backupAge.days, where: backupAge.device ? t("device {device}", { device: backupAge.device }) : t("this computer") })}</span><button onClick={() => switchView("backup")} disabled={previewMode}>{t("Back up")}</button></div>}
             {!locked && held.length > 0 && <div className="conflict-banner held-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{held.length === 1 ? t("{count} change is held for review", { count: held.length }) : t("{count} changes are held for review", { count: held.length })}</strong><span>{t("Written by a device that is not one of this vault's devices. Not part of your vault until you decide.")}</span></div><button className="conflict-action" onClick={() => setHeldOpen(true)}>{t("Review")}</button></div>}
+            {!locked && filter === "Needs attention" && <div className="backup-reminder" role="status" data-testid="breach-reminder"><ShieldCheck size={13} aria-hidden="true" /><span>{breachReport ? (breachReport.checkedLogins === 0 ? t("No login passwords to check") : breachReport.breached.length === 0 ? t("No breached passwords found ({checked} checked)", { checked: breachReport.checkedLogins }) : breachReport.breached.length === 1 ? t("Checked {checked} logins · 1 breached", { checked: breachReport.checkedLogins }) : t("Checked {checked} logins · {count} breached", { checked: breachReport.checkedLogins, count: breachReport.breached.length })) : t("Check against known breaches (opt-in)")}</span><button disabled={breachChecking} onClick={() => setBreachConfirmOpen(true)}>{breachChecking ? t("Checking…") : breachReport ? t("Check again…") : t("Check…")}</button></div>}
             <label className="search-box"><Search size={17} aria-hidden="true" /><input ref={searchRef} aria-label={t("Search vault")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search your vault")} /><kbd aria-hidden="true">⌘ K</kbd></label>
             {!locked && allTags.length > 0 && <div className="tag-bar" role="group" aria-label={t("Filter by tag")}>{allTags.map((tag) => {
               const on = selectedTag?.toLowerCase() === tag.toLowerCase();
@@ -1571,6 +1612,16 @@ function App() {
       {generatorOpen && <ModalDialog className="generator-modal" eyebrow={t("TOOLS")} title={t("Password generator")} closeLabel={t("Close")} onClose={() => setGeneratorOpen(false)}>{generator && <Generator choice={generator} onChoice={(choice) => void changeGenerator(choice)} onCopy={(value) => void copyGenerated(value)} />}</ModalDialog>}
       {paletteOpen && !locked && <ModalDialog className="generator-modal palette-modal" eyebrow={t("COMMAND PALETTE")} title={t("Quick search and commands")} closeLabel={t("Close")} onClose={() => setPaletteOpen(false)}><CommandPalettePanel entries={entries} slots={vaultSlots} activeSlotId={activeSlot?.slotId ?? null} unlockedSlotCount={unlockedSlotCount} canCopyPassword={Boolean(shown?.hasPassword)} canCopyTotp={Boolean(shown?.hasTotp)} devicesUnavailable={devicesUnavailable} onClose={() => setPaletteOpen(false)} onSelectEntry={(id) => { switchView(null); setEditor(null); setFilter("All items"); setSelectedTag(null); setSelected(id); }} onSelectSlot={(slotId) => void selectSlot(slotId)} onNewItem={() => { switchView(null); setEditor({ mode: "create" }); }} onCopyPassword={() => void copySecret("password")} onCopyTotp={() => void copySecret("code")} onOpenGenerator={() => setGeneratorOpen(true)} onOpenSettings={() => switchView("settings")} onOpenDevices={() => switchView("devices")} onLock={() => void lock()} onLockAll={() => void lockAll()} onOpenShortcuts={() => setShortcutsOpen(true)} /></ModalDialog>}
       {shortcutsOpen && <ModalDialog className="generator-modal" eyebrow={t("SHORTCUTS")} title={t("Keyboard shortcuts")} closeLabel={t("Close")} onClose={() => setShortcutsOpen(false)}><KeyboardShortcutsPanel /></ModalDialog>}
+      {breachConfirmOpen && !locked && <ModalDialog className="generator-modal" eyebrow={t("BREACH CHECK")} title={t("Check for breached passwords")} closeLabel={t("Close")} onClose={() => { if (!breachChecking) setBreachConfirmOpen(false); }}>
+        <div className="device-panel">
+          <p className="review-hint">{t("Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order.")}</p>
+          <p className="review-hint">{t("Plaintext passwords, full hashes, usernames, and websites never leave this device. Results stay in memory only until the vault locks.")}</p>
+          <div className="form-actions">
+            <button type="button" className="secondary" disabled={breachChecking} onClick={() => setBreachConfirmOpen(false)}>{t("Cancel")}</button>
+            <button type="button" className="generate-button" disabled={breachChecking} onClick={() => void runBreachCheck()}>{breachChecking ? t("Checking…") : t("Check now")}</button>
+          </div>
+        </div>
+      </ModalDialog>}
       {review && <ModalDialog className="generator-modal modal-wide" eyebrow={t("RESOLVE CONFLICT")} title={review.title} closeLabel={t("Close")} onClose={() => setReview(null)}><p className="review-hint">{t("These versions were changed independently. Keep one; it replaces all of them.")}{review.versions.some((version) => version.differs.includes("passkeys")) && t(" The passkeys of every version are kept, whichever you keep; remove one afterwards if you mean to.")}</p><div className="version-list">{review.versions.map((version) => <div key={version.revision} className="version-card"><div className="version-meta"><strong>{version.thisDevice ? t("This device") : t("Device {device}", { device: version.device })}</strong><code>{version.revision.slice(0, 10)}</code></div>{version.deleted ? <span className="version-deleted">{t("Deleted this item")}</span> : <dl><dt>{t("Title")}</dt><dd>{version.title}</dd><dt>{t("Username")}</dt><dd>{version.username || "—"}</dd><dt>{t("Website")}</dt><dd>{version.url || "—"}</dd>{review.versions.some((candidate) => (candidate.attachments?.length ?? 0) > 0) && <><dt>{t("Attachments")}</dt><dd>{version.attachments && version.attachments.length > 0 ? version.attachments.map((attachment) => `${attachment.filename} (${formatBytes(attachment.plaintextSize)})`).join(", ") : t("None")}</dd></>}{version.differs.length > 0 && <><dt>{t("Differs in")}</dt><dd>{version.differs.join(", ")}</dd></>}</dl>}<button className="generate-button" onClick={() => void keepVersion(version.revision)}>{version.deleted ? t("Keep deletion") : t("Keep this version")}</button></div>)}</div></ModalDialog>}
       {heldOpen && !locked && held.length > 0 && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HELD FOR REVIEW")} title={t("Changes from outside this vault")} closeLabel={t("Close")} onClose={() => setHeldOpen(false)}><HeldPanel held={held} otherDevices={sync.devices > 0} onDecide={(change, keep) => void decideHeld(change, keep)} /></ModalDialog>}
       {history && !locked && <ModalDialog className="generator-modal modal-wide" eyebrow={t("HISTORY")} title={history.title} closeLabel={t("Close")} onClose={() => setHistory(null)}><HistoryPanel versions={history.versions} onRestore={(revision) => void restore(history.id, revision, history.versions.filter((version) => version.current).map((version) => version.revision), t("Version restored"))} /></ModalDialog>}
@@ -3024,7 +3075,7 @@ function DeletedPanel({ items, onRestore, onDismiss, onEmpty }: { items: Deleted
 }
 
 /** What the owner sets on this computer. */
-function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onVaultLocked, onOpenShortcuts, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onVaultLocked: () => void; onOpenShortcuts: () => void; onNotice: (text: string) => void }) {
+function SettingsPanel({ localePreference, onLocaleChange, themePreference, onThemeChange, minutes, copyTotpOnFill, checkUpdatesPeriodically, biometric, locked, storageRefreshKey, breachReport, breachChecking, onChange, onCopyTotpOnFill, onCheckUpdatesPeriodically, onBiometricChange, onPasswordChanged, onVaultLocked, onOpenShortcuts, onOpenBreachCheck, onNotice }: { localePreference: LocalePreference; onLocaleChange: (next: LocalePreference) => void; themePreference: ThemePreference; onThemeChange: (next: ThemePreference) => void; minutes: number; copyTotpOnFill: boolean; checkUpdatesPeriodically: boolean; biometric: BiometricUnlockStatus; locked: boolean; storageRefreshKey: string; breachReport: BreachCheckResult | null; breachChecking: boolean; onChange: (minutes: number) => void; onCopyTotpOnFill: (enabled: boolean) => void; onCheckUpdatesPeriodically: (enabled: boolean) => void; onBiometricChange: (status: BiometricUnlockStatus) => void; onPasswordChanged: () => void; onVaultLocked: () => void; onOpenShortcuts: () => void; onOpenBreachCheck: () => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   return <div className="entry-form">
     <label>{t("Language")}<select aria-label={t("Language")} value={localePreference} onChange={(event) => onLocaleChange(event.target.value as LocalePreference)}>
@@ -3045,6 +3096,18 @@ function SettingsPanel({ localePreference, onLocaleChange, themePreference, onTh
     <p className="review-hint">{t("When a login has a 2FA code, copies the current code to the clipboard for 30 seconds right after filling it in a browser (cleared on lock and kept out of clipboard history).")}</p>
     {biometric.available && <BiometricUnlockSection status={biometric} locked={locked} onChange={onBiometricChange} onNotice={onNotice} />}
     <AttachmentStorageSection locked={locked} refreshKey={storageRefreshKey} />
+    <h3 className="settings-heading">{t("Breached password check")}</h3>
+    {locked ? (
+      <p className="review-hint">{t("Unlock the vault to check for breached passwords.")}</p>
+    ) : (
+      <div className="storage-card" data-testid="settings-breach-check">
+        <p className="review-hint">{t("Off by default and never runs automatically. Checks your login passwords against Have I Been Pwned using k-Anonymity only when you click below.")}</p>
+        {breachReport && (
+          <p className="review-hint"><strong>{breachReport.checkedLogins === 0 ? t("No login passwords to check") : breachReport.breached.length === 0 ? t("No breached passwords found ({checked} checked)", { checked: breachReport.checkedLogins }) : breachReport.breached.length === 1 ? t("Checked {checked} logins · 1 breached", { checked: breachReport.checkedLogins }) : t("Checked {checked} logins · {count} breached", { checked: breachReport.checkedLogins, count: breachReport.breached.length })}</strong>{breachReport.truncated ? ` · ${t("Stopped at the 500-prefix safety cap.")}` : ""}</p>
+        )}
+        <div className="form-actions"><button type="button" className="secondary" disabled={breachChecking} onClick={onOpenBreachCheck}><ShieldCheck size={15} aria-hidden="true" /> {breachChecking ? t("Checking…") : t("Check for breached passwords…")}</button></div>
+      </div>
+    )}
     <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
     <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>
     <div className="form-actions"><button type="button" className="secondary" onClick={onOpenShortcuts}><Keyboard size={15} aria-hidden="true" /> {t("View keyboard shortcuts…")}</button></div>

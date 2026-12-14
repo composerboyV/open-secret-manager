@@ -1012,6 +1012,32 @@ private fun SettingsScreen(
     onManageVault: (VaultSlotUi) -> Unit,
 ) {
     BackHandler { place.settings = false }
+    var confirmBreachCheck by remember { mutableStateOf(false) }
+    if (confirmBreachCheck) {
+        AlertDialog(
+            onDismissRequest = { confirmBreachCheck = false },
+            title = { Text(tr("Check for breached passwords")) },
+            text = {
+                Text(
+                    tr(
+                        "Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order. Plaintext passwords, full hashes, usernames, and websites never leave this phone. Results stay in memory only until the vault locks.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmBreachCheck = false
+                        session.checkBreachedPasswords()
+                    },
+                    modifier = Modifier.testTag("confirm-breach-check"),
+                ) { Text(tr("Check now")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBreachCheck = false }) { Text(tr("Cancel")) }
+            },
+        )
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1083,6 +1109,21 @@ private fun SettingsScreen(
                 { SettingRow(tr("Import FIDO CXF"), tr("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
                 { SettingRow(tr("Export as FIDO CXF"), tr("Save an unencrypted FIDO CXF 1.0 JSON copy"), Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
                 { SettingRow(tr("Change this phone's password"), null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
+                {
+                    val breachSub = when {
+                        state.breachChecking -> tr("Checking…")
+                        state.breachReport == null -> tr("Off by default · manual k-Anonymity check")
+                        state.breachReport.checkedLogins == 0u -> tr("No login passwords to check")
+                        state.breachReport.breached.isEmpty() -> tr("No breached passwords found ({checked} checked)", "checked" to state.breachReport.checkedLogins)
+                        state.breachReport.breached.size == 1 -> tr("Checked {checked} logins · 1 breached", "checked" to state.breachReport.checkedLogins)
+                        else -> tr("Checked {checked} logins · {count} breached", "checked" to state.breachReport.checkedLogins, "count" to state.breachReport.breached.size)
+                    }
+                    SettingRow(
+                        tr("Breached password check"),
+                        breachSub,
+                        Modifier.clickable(enabled = !state.breachChecking) { confirmBreachCheck = true }.testTag("settings-breach-check"),
+                    ) { Chevron() }
+                },
                 { AttachmentStorageRow(state.attachmentStorageBytes, state.missingAttachmentCount) },
                 { Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { SyncLine(state.sync, session) } },
             ),

@@ -41,14 +41,15 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    AttachmentSummary, BrowserPairingPrompt, BrowserPairingStart, CardDetail, CardFill,
-    CxfExportSummary, CxfImportSummary, DeletedEntry, DeviceState, DraftGuard, HistoryEntry,
-    IdentityDetail, IdentityFill, ImportWarning, IosPasskeyAssertion, IosPasskeyAssertionRequest,
-    IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary,
-    MobileError, OneTimeCode, PairedBrowserInfo, PasskeyCaller, PasskeyChoice, PasskeyCreation,
-    PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit, RemoteBrowserKind,
-    RemoteBrowserRequest, RemotePasskeyOption, ReusedPassword, SaveCandidate, SyncState,
-    SyncStatus, WeakPassword, Weakness,
+    AttachmentSummary, BreachCheckPlan, BreachCheckReport, BreachedLogin, BrowserPairingPrompt,
+    BrowserPairingStart, CardDetail, CardFill, CxfExportSummary, CxfImportSummary, DeletedEntry,
+    DeviceState, DraftGuard, HistoryEntry, IdentityDetail, IdentityFill, ImportWarning,
+    IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
+    IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary, MobileError, OneTimeCode,
+    PairedBrowserInfo, PasskeyCaller, PasskeyChoice, PasskeyCreation, PasskeyRefusal,
+    PasskeySignIn, PasswordHealth, RebasedEdit, RemoteBrowserKind, RemoteBrowserRequest,
+    RemotePasskeyOption, ReusedPassword, SaveCandidate, SyncState, SyncStatus, WeakPassword,
+    Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -174,6 +175,14 @@ pub(crate) struct Runtime {
     /// Parsed FIDO CXF import awaiting owner confirmation; cleared on lock.
     /// Lock order: always acquire `vault` before `pending_import`.
     pending_import: Mutex<Option<osm_vault_core::ImportPreview>>,
+    /// Ephemeral HIBP k-Anonymity plan bound to one unlock session; cleared on lock.
+    /// Lock order: always acquire `vault` before `pending_breach`.
+    pending_breach: Mutex<
+        Option<(
+            osm_vault_core::UnlockSession,
+            osm_vault_core::health::BreachPlan,
+        )>,
+    >,
     peers: Mutex<PeerStore>,
     addresses: AddressBook,
     browsers: BrowserRegistry,
@@ -308,6 +317,7 @@ impl Runtime {
             port,
             vault: Mutex::new(vault),
             pending_import: Mutex::new(None),
+            pending_breach: Mutex::new(None),
             peers: Mutex::new(peers),
             addresses,
             browsers,
@@ -416,6 +426,7 @@ impl Runtime {
             vault.lock();
         }
         self.pending_import.lock().await.take();
+        self.pending_breach.lock().await.take();
     }
 
     pub(crate) async fn change_password(
@@ -484,6 +495,62 @@ impl Runtime {
                 .map(|ids| ReusedPassword { ids })
                 .collect(),
         })
+    }
+
+    pub(crate) async fn start_breach_check(&self) -> Result<BreachCheckPlan, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        let session = vault.unlock_session().ok_or(MobileError::Locked)?;
+        let plan = vault.breach_check_plan()?;
+        let out = BreachCheckPlan {
+            prefixes: plan.prefixes().to_vec(),
+            checked_logins: u32::try_from(plan.checked_logins()).unwrap_or(u32::MAX),
+            truncated: plan.truncated(),
+        };
+        *self.pending_breach.lock().await = Some((session, plan));
+        Ok(out)
+    }
+
+    pub(crate) async fn finish_breach_check(
+        &self,
+        ranges: std::collections::HashMap<String, String>,
+    ) -> Result<BreachCheckReport, MobileError> {
+        let plan = {
+            let vault = self.vault.lock().await;
+            let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+            let current = vault.unlock_session().ok_or(MobileError::Locked)?;
+            let Some((expected, plan)) = self.pending_breach.lock().await.take() else {
+                return Err(MobileError::Network {
+                    reason: "breach check session expired".into(),
+                });
+            };
+            if current != expected {
+                return Err(MobileError::Locked);
+            }
+            plan
+        };
+        let ordered: std::collections::BTreeMap<String, String> = ranges.into_iter().collect();
+        let report = plan
+            .match_all(&ordered)
+            .map_err(|err| MobileError::Network {
+                reason: err.to_string(),
+            })?;
+        Ok(BreachCheckReport {
+            breached: report
+                .breached
+                .into_iter()
+                .map(|hit| BreachedLogin {
+                    id: hit.id,
+                    count: hit.count,
+                })
+                .collect(),
+            checked_logins: u32::try_from(report.checked_logins).unwrap_or(u32::MAX),
+            truncated: report.truncated,
+        })
+    }
+
+    pub(crate) async fn cancel_breach_check(&self) {
+        self.pending_breach.lock().await.take();
     }
 
     pub(crate) async fn item(&self, id: &str) -> Result<ItemDetail, MobileError> {

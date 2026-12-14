@@ -640,6 +640,20 @@ object I18n {
         "1 attachment waiting for sync from another device" to "다른 기기에서 동기화 대기 중인 첨부 파일 1개",
         "{count} attachments waiting for sync from another device" to "다른 기기에서 동기화 대기 중인 첨부 파일 {count}개",
 
+        // Opt-in HIBP k-Anonymity breached password check
+        "Breached password check" to "유출 비밀번호 점검",
+        "Check for breached passwords" to "유출된 비밀번호 점검",
+        "Off by default · manual k-Anonymity check" to "기본 꺼짐 · 수동 k-Anonymity 점검",
+        "Check now" to "지금 점검",
+        "Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order. Plaintext passwords, full hashes, usernames, and websites never leave this phone. Results stay in memory only until the vault locks." to "각 로그인 비밀번호의 SHA-1 해시 앞 5자리만 무작위 순서로 패딩(Add-Padding)을 적용해 api.pwnedpasswords.com에 전송합니다. 비밀번호 평문, 전체 해시, 사용자 이름, 웹사이트는 휴대폰 밖으로 절대 전송되지 않으며 결과는 잠금 전까지 메모리에만 유지됩니다.",
+        "Found in 1 known data breach." to "알려진 데이터 유출에서 1회 발견된 비밀번호입니다.",
+        "Found in {count} known data breaches." to "알려진 데이터 유출에서 {count}회 발견된 비밀번호입니다.",
+        "No login passwords to check" to "점검할 로그인 비밀번호가 없습니다",
+        "No breached passwords found ({checked} checked)" to "유출된 비밀번호 없음 ({checked}개 확인)",
+        "Checked {checked} logins · 1 breached" to "로그인 {checked}개 확인 · 1개 유출됨",
+        "Checked {checked} logins · {count} breached" to "로그인 {checked}개 확인 · {count}개 유출됨",
+        "Could not complete breached password check" to "유출 비밀번호 점검을 완료할 수 없습니다",
+
         // Multi-vault workspaces (ADR-0005)
         "Vault workspaces" to "볼트 워크스페이스",
         "Add vault" to "볼트 추가",

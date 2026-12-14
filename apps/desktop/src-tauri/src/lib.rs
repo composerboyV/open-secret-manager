@@ -8,6 +8,7 @@ mod backup;
 #[cfg(test)]
 mod backup_tests;
 mod biometric;
+mod breach;
 mod browser;
 #[cfg(all(test, unix))]
 mod browser_tests;
@@ -2292,6 +2293,7 @@ pub fn run() {
             idle::lock_when_idle,
             list_entries,
             password_health,
+            breach::check_breached_passwords,
             generate_password,
             copy_generated,
             copy_invitation,

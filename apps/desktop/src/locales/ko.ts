@@ -1087,6 +1087,28 @@ export const KO_MESSAGES = {
   "{used} of {max} used": "{max} 중 {used} 사용 중",
   "Up to {maxFile} per file · up to 16 files per item": "파일당 최대 {maxFile} · 항목당 최대 16개",
   "Attachments are encrypted inside this vault's local storage with independent per-attachment keys. Removed attachments are reclaimed automatically.": "첨부 파일은 파일별 독립 키로 이 볼트의 로컬 저장소에 암호화되어 보관됩니다. 제거된 첨부 파일의 공간은 자동으로 회수됩니다.",
+  // Opt-in HIBP k-Anonymity breached password check
+  "BREACH CHECK": "유출 비밀번호 점검",
+  "Breached password check": "유출 비밀번호 점검",
+  "Check for breached passwords": "유출된 비밀번호 점검",
+  "Check for breached passwords…": "유출 비밀번호 점검…",
+  "Check against known breaches (opt-in)": "알려진 유출 내역 점검 (선택 기능)",
+  "Check…": "점검…",
+  "Check again…": "다시 점검…",
+  "Check now": "지금 점검",
+  "Unlock the vault to check for breached passwords.": "유출 비밀번호를 점검하려면 볼트 잠금을 해제하세요.",
+  "Off by default and never runs automatically. Checks your login passwords against Have I Been Pwned using k-Anonymity only when you click below.": "기본적으로 꺼져 있으며 자동으로 실행되지 않습니다. 아래 버튼을 눌렀을 때만 k-Anonymity 방식으로 Have I Been Pwned 유출 여부를 확인합니다.",
+  "Sends only the first 5 characters of each login password's SHA-1 hash (k-Anonymity with padding) to api.pwnedpasswords.com in randomized order.": "각 로그인 비밀번호의 SHA-1 해시 앞 5자리만 무작위 순서로 패딩(Add-Padding)을 적용해 api.pwnedpasswords.com에 전송합니다.",
+  "Plaintext passwords, full hashes, usernames, and websites never leave this device. Results stay in memory only until the vault locks.": "비밀번호 평문, 전체 해시, 사용자 이름, 웹사이트 주소는 기기 밖으로 절대 전송되지 않으며 결과는 잠금 전까지 메모리에만 유지됩니다.",
+  "Found in 1 known data breach.": "알려진 데이터 유출에서 1회 발견된 비밀번호입니다.",
+  "Found in {count} known data breaches.": "알려진 데이터 유출에서 {count}회 발견된 비밀번호입니다.",
+  "No breached passwords found ({checked} checked)": "유출된 비밀번호 없음 ({checked}개 확인)",
+  "Checked {checked} logins · {count} breached": "로그인 {checked}개 확인 · {count}개 유출됨",
+  "Checked {checked} logins · 1 breached": "로그인 {checked}개 확인 · 1개 유출됨",
+  "Stopped at the 500-prefix safety cap.": "안전 제한(500개 프리픽스)까지 확인했습니다.",
+  "No login passwords to check": "점검할 로그인 비밀번호가 없습니다",
+  "Could not complete breached password check": "유출 비밀번호 점검을 완료할 수 없습니다",
+
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;

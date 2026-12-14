@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use hmac::{Hmac, Mac};
+use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use url::{Host, Url};
 use zeroize::Zeroizing;
@@ -186,6 +187,293 @@ pub fn password_health<'a>(items: impl IntoIterator<Item = &'a Item>) -> Passwor
         check.add(item);
     }
     check.finish()
+}
+
+/// Hard cap on distinct 5-character SHA-1 prefixes queried in a single
+/// opt-in HIBP k-Anonymity check so huge vaults remain bounded and polite.
+pub const MAX_BREACH_PREFIXES: usize = 500;
+
+/// Maximum accepted response body size for a single HIBP `/range/{prefix}`
+/// response (typical padded responses are ~40–60 KiB).
+pub const MAX_HIBP_RANGE_BYTES: usize = 256 * 1024;
+
+/// Errors returned while parsing or matching HIBP k-Anonymity responses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BreachParseError {
+    #[error("HIBP range response exceeded the size limit")]
+    ResponseTooLarge,
+    #[error("invalid SHA-1 prefix")]
+    InvalidPrefix,
+    #[error("malformed HIBP range response line")]
+    MalformedLine,
+    #[error("missing HIBP response for one or more prefixes")]
+    MissingPrefix,
+}
+
+/// A login whose password appeared in known public breach corpora, with the
+/// occurrence count reported by HIBP (never the password or hash).
+#[derive(Clone, PartialEq, Eq)]
+pub struct BreachedLogin {
+    pub id: String,
+    pub count: u64,
+}
+
+impl std::fmt::Debug for BreachedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreachedLogin")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Result of an opt-in HIBP k-Anonymity check (ephemeral, memory-only).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct BreachReport {
+    /// Breached logins sorted by item ID.
+    pub breached: Vec<BreachedLogin>,
+    /// Number of login items whose password prefix was checked.
+    pub checked_logins: usize,
+    /// True when the vault had more than [`MAX_BREACH_PREFIXES`] distinct
+    /// SHA-1 prefixes and the check stopped at the cap.
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for BreachReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreachReport")
+            .field("breached", &self.breached.len())
+            .field("checked_logins", &self.checked_logins)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+type BreachSuffixMap = BTreeMap<String, Vec<(String, Zeroizing<[u8; 35]>)>>;
+
+/// Ephemeral k-Anonymity query plan. Holds only 5-char public prefixes and
+/// zeroized 35-char SHA-1 suffixes (never plaintext passwords); suffixes never
+/// leave Rust.
+pub struct BreachPlan {
+    prefixes: Vec<String>,
+    by_prefix: BreachSuffixMap,
+    checked_logins: usize,
+    truncated: bool,
+}
+
+impl std::fmt::Debug for BreachPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreachPlan")
+            .field("prefixes", &self.prefixes.len())
+            .field("checked_logins", &self.checked_logins)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// Incremental builder for [`BreachPlan`] so each decrypted item is dropped
+/// immediately after hashing its password.
+#[derive(Default)]
+pub struct BreachPlanBuilder {
+    by_prefix: BreachSuffixMap,
+}
+
+impl BreachPlanBuilder {
+    /// Records a login item's SHA-1 prefix and zeroized suffix; ignores
+    /// non-login items and empty passwords.
+    pub fn add(&mut self, item: &Item) {
+        if item.kind != ItemKind::Login || item.password.is_empty() {
+            return;
+        }
+        let mut digest = Zeroizing::new([0u8; 20]);
+        digest.copy_from_slice(&Sha1::digest(item.password.as_bytes()));
+        let hex = Zeroizing::new(encode_upper_hex_20(&digest));
+        let prefix = std::str::from_utf8(&hex[..5])
+            .expect("uppercase ASCII hex")
+            .to_owned();
+        let mut suffix = Zeroizing::new([0u8; 35]);
+        suffix.copy_from_slice(&hex[5..40]);
+        self.by_prefix
+            .entry(prefix)
+            .or_default()
+            .push((item.id.clone(), suffix));
+    }
+
+    /// Finalizes the plan with CSPRNG-shuffled deduplicated prefixes capped at
+    /// [`MAX_BREACH_PREFIXES`].
+    pub fn finish(mut self) -> BreachPlan {
+        let mut prefixes: Vec<String> = self.by_prefix.keys().cloned().collect();
+        shuffle_csprng(&mut prefixes);
+        let truncated = prefixes.len() > MAX_BREACH_PREFIXES;
+        if truncated {
+            let dropped: Vec<String> = prefixes.drain(MAX_BREACH_PREFIXES..).collect();
+            for prefix in dropped {
+                self.by_prefix.remove(&prefix);
+            }
+        }
+        let checked_logins = self.by_prefix.values().map(Vec::len).sum();
+        BreachPlan {
+            prefixes,
+            by_prefix: self.by_prefix,
+            checked_logins,
+            truncated,
+        }
+    }
+}
+
+impl BreachPlan {
+    /// Deduplicated, CSPRNG-shuffled 5-character uppercase SHA-1 prefixes to
+    /// query against `https://api.pwnedpasswords.com/range/{prefix}`.
+    pub fn prefixes(&self) -> &[String] {
+        &self.prefixes
+    }
+
+    /// Number of login items covered by [`Self::prefixes`].
+    pub fn checked_logins(&self) -> usize {
+        self.checked_logins
+    }
+
+    /// True if more than [`MAX_BREACH_PREFIXES`] distinct prefixes existed.
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Matches a single HIBP `/range/{prefix}` response body against the local
+    /// suffixes for `prefix`, ignoring `Add-Padding: true` `:0` entries.
+    pub fn match_range(
+        &self,
+        prefix: &str,
+        response_body: &str,
+    ) -> Result<Vec<BreachedLogin>, BreachParseError> {
+        if !is_valid_sha1_prefix(prefix) {
+            return Err(BreachParseError::InvalidPrefix);
+        }
+        let parsed = parse_hibp_range(response_body)?;
+        let Some(candidates) = self.by_prefix.get(prefix) else {
+            return Ok(Vec::new());
+        };
+        let mut hits = Vec::new();
+        for (id, suffix) in candidates {
+            let mut matched_count: u64 = 0;
+            for (cand_suffix, count) in &parsed {
+                if ct_eq_35(suffix, cand_suffix) {
+                    matched_count = *count;
+                }
+            }
+            if matched_count > 0 {
+                hits.push(BreachedLogin {
+                    id: id.clone(),
+                    count: matched_count,
+                });
+            }
+        }
+        hits.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(hits)
+    }
+
+    /// Matches every planned prefix against `ranges`, failing closed if any
+    /// planned prefix is absent or malformed.
+    pub fn match_all(
+        &self,
+        ranges: &BTreeMap<String, String>,
+    ) -> Result<BreachReport, BreachParseError> {
+        let mut breached = Vec::new();
+        for prefix in &self.prefixes {
+            let body = ranges.get(prefix).ok_or(BreachParseError::MissingPrefix)?;
+            breached.extend(self.match_range(prefix, body)?);
+        }
+        breached.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(BreachReport {
+            breached,
+            checked_logins: self.checked_logins,
+            truncated: self.truncated,
+        })
+    }
+}
+
+/// Builds an ephemeral HIBP k-Anonymity query plan for `items`.
+pub fn breach_check_plan<'a>(items: impl IntoIterator<Item = &'a Item>) -> BreachPlan {
+    let mut builder = BreachPlanBuilder::default();
+    for item in items {
+        builder.add(item);
+    }
+    builder.finish()
+}
+
+/// Validates that `prefix` is exactly 5 uppercase ASCII hex characters.
+pub fn is_valid_sha1_prefix(prefix: &str) -> bool {
+    prefix.len() == 5
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+}
+
+fn parse_hibp_range(body: &str) -> Result<Vec<([u8; 35], u64)>, BreachParseError> {
+    if body.len() > MAX_HIBP_RANGE_BYTES {
+        return Err(BreachParseError::ResponseTooLarge);
+    }
+    let mut entries = Vec::new();
+    for raw_line in body.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        let (suffix_str, count_str) = line
+            .split_once(':')
+            .ok_or(BreachParseError::MalformedLine)?;
+        if suffix_str.len() != 35 || !suffix_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(BreachParseError::MalformedLine);
+        }
+        let count: u64 = count_str
+            .parse()
+            .map_err(|_| BreachParseError::MalformedLine)?;
+        // HIBP `Add-Padding: true` pads responses with synthetic `:0` entries.
+        if count == 0 {
+            continue;
+        }
+        let mut suffix = [0u8; 35];
+        for (dst, byte) in suffix.iter_mut().zip(suffix_str.bytes()) {
+            *dst = byte.to_ascii_uppercase();
+        }
+        entries.push((suffix, count));
+    }
+    Ok(entries)
+}
+
+fn encode_upper_hex_20(digest: &[u8; 20]) -> [u8; 40] {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = [0u8; 40];
+    for (idx, &byte) in digest.iter().enumerate() {
+        out[idx * 2] = HEX[(byte >> 4) as usize];
+        out[idx * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    out
+}
+
+fn ct_eq_35(a: &[u8; 35], b: &[u8; 35]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..35 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn shuffle_csprng<T>(items: &mut [T]) {
+    let len = items.len();
+    if len <= 1 {
+        return;
+    }
+    for i in (1..len).rev() {
+        let bound = (i + 1) as u64;
+        // Rejection sampling avoids modulo bias over u64.
+        let threshold = u64::MAX - (u64::MAX % bound);
+        let j = loop {
+            let candidate = u64::from_le_bytes(crate::crypto::random_array::<8>());
+            if candidate < threshold {
+                break (candidate % bound) as usize;
+            }
+        };
+        items.swap(i, j);
+    }
 }
 
 /// Schemes whose host is a name in the domain system, so that its
@@ -1022,5 +1310,90 @@ mod tests {
         ] {
             assert!(generate_passphrase(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn hibp_k_anonymity_plan_matches_known_sha1_ignores_padding_and_redacts_debug() {
+        let mut pwned1 = Item::new("GitHub");
+        pwned1.id = "item-a".into();
+        pwned1.password = "password".into();
+        let mut pwned2 = Item::new("GitLab");
+        pwned2.id = "item-b".into();
+        pwned2.password = "password".into();
+        let mut safe = Item::new("Bank");
+        safe.id = "item-c".into();
+        safe.password = "X9!kQ#2mZ$7pL@4wR".into();
+        let mut note = Item::new("Note");
+        note.id = "item-d".into();
+        note.kind = ItemKind::SecureNote;
+        note.password = "password".into();
+        let mut empty = Item::new("Empty");
+        empty.id = "item-e".into();
+
+        let plan = breach_check_plan([&pwned1, &pwned2, &safe, &note, &empty]);
+        assert_eq!(plan.checked_logins(), 3);
+        assert!(!plan.truncated());
+        // "password" -> SHA-1 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
+        // Deduplicated: 2 unique prefixes for 3 logins.
+        assert_eq!(plan.prefixes().len(), 2);
+        assert!(plan.prefixes().contains(&"5BAA6".to_owned()));
+        assert!(plan.prefixes().iter().all(|p| is_valid_sha1_prefix(p)));
+
+        // Debug never leaks hash suffixes or passwords.
+        let dbg = format!("{plan:?}");
+        assert!(!dbg.contains("1E4C9B93"));
+        assert!(!dbg.contains("password"));
+
+        let mut ranges = BTreeMap::new();
+        for prefix in plan.prefixes() {
+            if prefix == "5BAA6" {
+                ranges.insert(
+                    prefix.clone(),
+                    "00000000000000000000000000000000000:0\r\n\
+                     1e4c9b93f3f0682250b6cf8331b7ee68fd8:9545824\r\n\
+                     FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:0\n"
+                        .into(),
+                );
+            } else {
+                // Only Add-Padding `:0` entries -> must NOT match as breached.
+                ranges.insert(
+                    prefix.clone(),
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:0\r\n".into(),
+                );
+            }
+        }
+        let report = plan.match_all(&ranges).unwrap();
+        assert_eq!(report.checked_logins, 3);
+        assert!(!report.truncated);
+        assert_eq!(report.breached.len(), 2);
+        assert_eq!(report.breached[0].id, "item-a");
+        assert_eq!(report.breached[0].count, 9_545_824);
+        assert_eq!(report.breached[1].id, "item-b");
+        assert_eq!(report.breached[1].count, 9_545_824);
+        assert!(!format!("{report:?}").contains("item-a"));
+
+        // Fail-closed error cases.
+        assert_eq!(
+            plan.match_range("5baa6", ""),
+            Err(BreachParseError::InvalidPrefix)
+        );
+        assert_eq!(
+            plan.match_range("5BAA6", "NOTHEX:12"),
+            Err(BreachParseError::MalformedLine)
+        );
+        assert_eq!(
+            plan.match_range("5BAA6", "1E4C9B93F3F0682250B6CF8331B7EE68FD8:notnum"),
+            Err(BreachParseError::MalformedLine)
+        );
+        let huge = "A".repeat(MAX_HIBP_RANGE_BYTES + 1);
+        assert_eq!(
+            plan.match_range("5BAA6", &huge),
+            Err(BreachParseError::ResponseTooLarge)
+        );
+        ranges.remove("5BAA6");
+        assert_eq!(
+            plan.match_all(&ranges),
+            Err(BreachParseError::MissingPrefix)
+        );
     }
 }
