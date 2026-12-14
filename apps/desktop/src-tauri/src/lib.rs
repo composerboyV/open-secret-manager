@@ -30,6 +30,7 @@ mod settings;
 #[cfg(test)]
 mod side_files_tests;
 mod update;
+mod workspaces;
 
 use std::{
     path::{Path, PathBuf},
@@ -41,38 +42,98 @@ use osm_vault_core::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::Manager as _;
-use tokio::sync::Mutex;
 use zeroize::{Zeroize, Zeroizing};
 
-/// Lock order, where more than one is needed: `vault`, then `archive`,
-/// then the network's invitation store, then its peer store. Network waits
-/// (handshakes, the owner reading a pairing code) never hold any of them.
-/// The browser session's own locks are taken last and never held across a
-/// wait.
+/// Lock order, where more than one is needed: `workspaces` (`RwLock`, held only
+/// briefly and NEVER across `.await`), then `slot.vault` (in canonical `slot_id`
+/// order when locking two vaults), then `slot.archive` / `slot.import`, then the
+/// network's invitation store, then its peer store. Network waits (handshakes,
+/// the owner reading a pairing code) never hold any of them. The browser
+/// session's own locks are taken last and never held across a wait.
 struct AppState {
-    vault: Arc<Mutex<Option<Vault>>>,
-    /// A copy of a vault put away earlier that the owner has opened.
-    archive: Mutex<Option<archive::Opened>>,
-    path: PathBuf,
-    network: network::Network,
-    /// Where a request from a browser waits for the owner.
+    /// Device-wide browser link shared across all unlocked vault slots.
     browser: browser::Browser,
-    /// The backup the owner picked to restore, until it is restored.
-    chosen_backup: std::sync::Mutex<Option<PathBuf>>,
-    /// Files picked in the New/Edit Item editor under opaque tokens until saved
-    /// or discarded. Never exposes filesystem paths to the WebView.
-    pending_attachments: attachments::PendingAttachments,
-    /// What an export the owner chose would add, until the import is
-    /// confirmed or dropped. Locking drops it.
-    import: Mutex<Option<osm_vault_core::ImportPreview>>,
-    /// What this computer last saw the vault's file hold, kept where the
-    /// file cannot set it back.
-    rows_seen: rows_seen::Checkpoint,
-    /// Rate limit on `password_health` calls from the window, preventing
-    /// automated oracle probing of stored passwords across the bridge.
-    health_budget: std::sync::Mutex<HealthBudget>,
-    /// Opt-in biometric / Windows Hello vault unlock backed by the OS keystore.
-    biometric: biometric::BiometricUnlock,
+    /// Shared data directory (`<data_dir>`) holding `vaults.json`, `settings.json`,
+    /// `browser-link`, and `vaults/`.
+    data_dir: PathBuf,
+    /// Keystore implementation used when opening additional vault slots.
+    keystore: Arc<dyn osm_vault_peer::Keystore>,
+    /// Rollback-checkpoint store used when opening additional vault slots.
+    rows_seen_store: Arc<dyn rows_seen::RowsSeen>,
+    /// Biometric backend template used when opening additional vault slots.
+    biometric_template: biometric::BiometricUnlock,
+    /// Configured multi-vault slots and active workspace selection (ADR-0005).
+    workspaces: std::sync::RwLock<workspaces::Workspaces>,
+}
+
+impl AppState {
+    pub(crate) fn active_slot(&self) -> Arc<workspaces::VaultSlot> {
+        self.workspaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active()
+    }
+
+    pub(crate) fn slot(&self, slot_id: &str) -> Result<Arc<workspaces::VaultSlot>, CommandError> {
+        self.workspaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(slot_id)
+    }
+
+    pub(crate) fn all_slots(
+        &self,
+    ) -> Vec<(osm_vault_core::VaultSlotMeta, Arc<workspaces::VaultSlot>)> {
+        self.workspaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .ordered()
+    }
+
+    pub(crate) fn active_slot_id(&self) -> String {
+        self.workspaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_slot_id
+            .clone()
+    }
+
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Anchor file path inside `<data_dir>` for device-wide files such as `settings.json`.
+    pub(crate) fn settings_anchor(&self) -> PathBuf {
+        self.data_dir.join(osm_vault_core::VAULT_FILE_NAME)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_single_slot_test(
+        vault: Option<Vault>,
+        path: PathBuf,
+        network: network::Network,
+        browser: browser::Browser,
+        rows_seen: rows_seen::Checkpoint,
+        biometric: biometric::BiometricUnlock,
+    ) -> Self {
+        let data_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let slot = Arc::new(workspaces::VaultSlot::from_parts(
+            osm_vault_core::DEFAULT_SLOT_ID.to_owned(),
+            vault,
+            path,
+            network,
+            rows_seen,
+            biometric.clone(),
+        ));
+        Self {
+            browser,
+            data_dir,
+            keystore: Arc::new(osm_vault_peer::NoKeystore),
+            rows_seen_store: Arc::new(rows_seen::MemoryRowsSeen::default()),
+            biometric_template: biometric,
+            workspaces: std::sync::RwLock::new(workspaces::Workspaces::single_for_test(slot)),
+        }
+    }
 }
 
 struct HealthCache {
@@ -220,7 +281,8 @@ async fn change_password(
     let current_password = Zeroizing::new(current_password);
     let new_password = Zeroizing::new(new_password);
     check_new_password(&new_password)?;
-    let mut vault = state.vault.clone().lock_owned().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
         let vault = vault.as_mut().ok_or_else(|| CommandError {
             code: "vault_missing",
@@ -235,19 +297,19 @@ async fn change_password(
         message: error.to_string(),
     })??;
     // The stored biometric password was for the old password and must be wiped.
-    state.biometric.disable(&state.path);
+    slot.biometric.disable(&slot.path);
     Ok(())
 }
 
 #[tauri::command]
 async fn vault_status(state: tauri::State<'_, AppState>) -> Result<&'static str, CommandError> {
-    Ok(
-        match state.vault.lock().await.as_ref().map(Vault::is_unlocked) {
-            Some(true) => "unlocked",
-            Some(false) => "locked",
-            None => "missing",
-        },
-    )
+    let slot = state.active_slot();
+    let status = match slot.vault.lock().await.as_ref().map(Vault::is_unlocked) {
+        Some(true) => "unlocked",
+        Some(false) => "locked",
+        None => "missing",
+    };
+    Ok(status)
 }
 
 /// Creates `dir` (and parents) and restricts `dir` to owner-only (`0o700`) on Unix.
@@ -375,51 +437,42 @@ pub(crate) async fn lock_everything_with_app<R: tauri::Runtime>(app: &tauri::App
 }
 
 async fn lock_everything_state(state: &AppState) -> bool {
-    if let Ok(mut budget) = state.health_budget.lock() {
-        budget.clear_cache();
-    }
-    state.pending_attachments.clear();
-    let was_open = {
-        let mut vault = state.vault.lock().await;
-        let unlocked = vault.as_ref().is_some_and(Vault::is_unlocked);
-        if let Some(vault) = vault.as_mut() {
-            if unlocked {
-                state.rows_seen.keep_up(vault);
-            }
-            vault.lock();
+    let mut any_open = false;
+    for (_, slot) in state.all_slots() {
+        if slot.lock_state().await {
+            any_open = true;
         }
-        let archive = state.archive.lock().await.take();
-        state.import.lock().await.take();
-        unlocked || archive.is_some()
-    };
-    // Drop `vault`/`archive`/`import` locks before cancelling pairing so we
-    // never invert lock order with `start_invite` (`invite -> vault`).
-    state.network.cancel_pairing().await;
-    was_open
+    }
+    any_open
 }
 
 /// Why the vault file on this device cannot be opened, if one is here and
 /// cannot be: damaged, written by a later version, or not a vault.
 #[tauri::command]
 async fn vault_problem(state: tauri::State<'_, AppState>) -> Result<Option<String>, CommandError> {
-    let vault = state.vault.lock().await;
-    if vault.is_some() || state.path.symlink_metadata().is_err() {
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
+    if vault.is_some() || slot.path.symlink_metadata().is_err() {
         return Ok(None);
     }
-    Ok(Vault::open(&state.path)
-        .err()
-        .map(|error| error.to_string()))
+    Ok(Vault::open(&slot.path).err().map(|error| error.to_string()))
 }
 
 #[tauri::command]
-async fn lock_vault(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    lock_everything(&state).await;
+async fn lock_vault<R: tauri::Runtime>(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle<R>,
+) -> Result<(), CommandError> {
+    lock_everything_with_app(&app).await;
+    workspaces::emit_workspaces_changed(&app);
+    let _ = state;
     Ok(())
 }
 
 #[tauri::command]
 async fn list_entries(state: tauri::State<'_, AppState>) -> Result<Vec<ItemSummary>, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     vault
         .as_ref()
         .ok_or_else(|| CommandError {
@@ -461,7 +514,8 @@ async fn password_health(
     state: tauri::State<'_, AppState>,
 ) -> Result<PasswordHealth, CommandError> {
     use osm_vault_core::health::Weakness;
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -473,12 +527,12 @@ async fn password_health(
         });
     };
     let revisions = login_revisions(vault)?;
-    if let Ok(budget) = state.health_budget.lock() {
+    if let Ok(budget) = slot.health_budget.lock() {
         if let Some(hit) = budget.cached_for(session, &revisions) {
             return Ok(hit);
         }
     }
-    let allowed = state
+    let allowed = slot
         .health_budget
         .lock()
         .map(|mut budget| budget.take())
@@ -510,7 +564,7 @@ async fn password_health(
             .collect(),
         reused: health.reused,
     };
-    if let Ok(mut budget) = state.health_budget.lock() {
+    if let Ok(mut budget) = slot.health_budget.lock() {
         budget.store_cache(session, revisions, result.clone());
     }
     Ok(result)
@@ -524,7 +578,7 @@ fn generate_password(choice: settings::GeneratorChoice) -> Result<String, Comman
 }
 
 /// Copies a password the generator made, for 30 seconds, as an item's are.
-/// Requires the vault to be unlocked.
+/// Requires the active vault to be unlocked.
 #[tauri::command]
 async fn copy_generated<R: tauri::Runtime>(
     value: String,
@@ -532,7 +586,8 @@ async fn copy_generated<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
     let value = Zeroizing::new(value);
-    if !state
+    let slot = state.active_slot();
+    if !slot
         .vault
         .lock()
         .await
@@ -549,7 +604,7 @@ async fn copy_generated<R: tauri::Runtime>(
 
 /// Copies a one-time pairing invitation code via the OS secret-clipboard path
 /// (excluded from clipboard history/cloud sync, auto-cleared in 30 seconds,
-/// and cleared immediately on lock). Requires the vault to be unlocked.
+/// and cleared immediately on lock). Requires the active vault to be unlocked.
 #[tauri::command]
 async fn copy_invitation<R: tauri::Runtime>(
     code: String,
@@ -557,7 +612,8 @@ async fn copy_invitation<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
     let code = Zeroizing::new(code);
-    if !state
+    let slot = state.active_slot();
+    if !slot
         .vault
         .lock()
         .await
@@ -578,8 +634,9 @@ async fn copy_totp<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     let code = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(|| CommandError {
             code: "locked",
             message: "vault is locked".into(),
@@ -607,7 +664,8 @@ async fn current_totp(
     id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<osm_vault_core::TotpCode, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -631,8 +689,9 @@ async fn copy_password<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     let password = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(|| CommandError {
             code: "locked",
             message: "vault is locked".into(),
@@ -657,8 +716,9 @@ async fn copy_field<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     let value = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(|| CommandError {
             code: "locked",
             message: "vault is locked".into(),
@@ -1539,7 +1599,8 @@ async fn get_entry(
     id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<EntryDetail, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -1585,10 +1646,11 @@ async fn create_entry<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<ItemSummary, CommandError> {
     input.validate_bounds()?;
+    let slot = state.active_slot();
     let pending_tokens = std::mem::take(&mut input.pending_attachments);
-    let pending = state.pending_attachments.resolve(&pending_tokens)?;
+    let pending = slot.pending_attachments.resolve(&pending_tokens)?;
     let summary = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(|| CommandError {
             code: "locked",
             message: "vault is locked".into(),
@@ -1606,11 +1668,12 @@ async fn create_entry<R: tauri::Runtime>(
             })
             .collect();
         vault.put_with_attachments(item, &files)?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
         vault.get(&id)?.into()
     };
-    state.pending_attachments.consume(&pending_tokens);
-    network::schedule_sync(&app);
+    slot.pending_attachments.consume(&pending_tokens);
+    network::schedule_sync_slot(&app, &slot);
+    workspaces::emit_workspaces_changed(&app);
     Ok(summary)
 }
 
@@ -1623,11 +1686,12 @@ async fn update_entry<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<ItemSummary, CommandError> {
     input.validate_bounds()?;
+    let slot = state.active_slot();
     let pending_tokens = std::mem::take(&mut input.pending_attachments);
     let remove_ids = std::mem::take(&mut input.remove_attachments);
-    let pending = state.pending_attachments.resolve(&pending_tokens)?;
+    let pending = slot.pending_attachments.resolve(&pending_tokens)?;
     let summary = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(|| CommandError {
             code: "locked",
             message: "vault is locked".into(),
@@ -1650,11 +1714,11 @@ async fn update_entry<R: tauri::Runtime>(
             })
             .collect();
         vault.update_with_attachments(item, &expected_revision, &files)?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
         vault.get(&id)?.into()
     };
-    state.pending_attachments.consume(&pending_tokens);
-    network::schedule_sync(&app);
+    slot.pending_attachments.consume(&pending_tokens);
+    network::schedule_sync_slot(&app, &slot);
     Ok(summary)
 }
 
@@ -1670,14 +1734,15 @@ async fn remove_passkey<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<ItemSummary, CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault.as_mut().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
     })?;
     vault.remove_passkey_for_rp(&id, &expected_revision, &rp_id, &credential_id)?;
-    state.rows_seen.keep_up(vault);
-    network::schedule_sync(&app);
+    slot.rows_seen.keep_up(vault);
+    network::schedule_sync_slot(&app, &slot);
     Ok(vault.get(&id)?.into())
 }
 
@@ -1690,13 +1755,15 @@ async fn delete_entry<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault.as_mut().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
     })?;
     vault.delete(&id, &expected_revision)?;
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
+    workspaces::emit_workspaces_changed(&app);
     Ok(())
 }
 
@@ -1774,7 +1841,8 @@ async fn list_versions(
     id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<VersionSummary>, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -1793,7 +1861,8 @@ async fn resolve_entry<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault.as_mut().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -1813,7 +1882,7 @@ async fn resolve_entry<R: tauri::Runtime>(
             actual: "<superseded>".into(),
         })?;
     vault.resolve(&id, kept.item, &heads)?;
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
     Ok(())
 }
 
@@ -1868,7 +1937,8 @@ fn changed_fields(held: &Item, current: &Item) -> Vec<&'static str> {
 
 #[tauri::command]
 async fn list_held(state: tauri::State<'_, AppState>) -> Result<Vec<HeldChange>, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -1917,13 +1987,14 @@ async fn accept_held<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault.as_mut().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
     })?;
     vault.accept_quarantined(&revision)?;
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
     Ok(())
 }
 
@@ -1935,13 +2006,14 @@ async fn discard_held<R: tauri::Runtime>(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault.as_mut().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
     })?;
     if vault.discard_quarantined(&revision)?.is_some() {
-        network::schedule_sync(&app);
+        network::schedule_sync_slot(&app, &slot);
     }
     Ok(())
 }
@@ -1956,15 +2028,16 @@ async fn create_vault<R: tauri::Runtime>(
     // reach.
     let password = Zeroizing::new(password);
     check_new_password(&password)?;
+    let slot = state.active_slot();
     let recovery = {
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         if vault.is_some() {
             return Err(CommandError {
                 code: "vault_exists",
                 message: "vault is already configured".into(),
             });
         }
-        let path = state.path.clone();
+        let path = slot.path.clone();
         let (created, recovery) =
             tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
                 if let Some(parent) = path.parent() {
@@ -1985,13 +2058,14 @@ async fn create_vault<R: tauri::Runtime>(
                 code: "storage",
                 message: error.to_string(),
             })??;
-        state.rows_seen.keep_up(&created);
-        state.biometric.disable(&state.path);
+        slot.rows_seen.keep_up(&created);
+        slot.biometric.disable(&slot.path);
         *vault = Some(created);
         recovery
     };
     idle::arm_backstop(&app);
-    network::after_create(&app).await;
+    network::after_create_slot(&app, &slot).await;
+    workspaces::emit_workspaces_changed(&app);
     Ok(recovery)
 }
 
@@ -2002,8 +2076,9 @@ async fn unlock_vault<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(), CommandError> {
     let password = Zeroizing::new(password);
+    let slot = state.active_slot();
     {
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         vault = tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
             {
                 let inner = vault.as_mut().ok_or_else(|| CommandError {
@@ -2022,14 +2097,15 @@ async fn unlock_vault<R: tauri::Runtime>(
         // Check rollback state atomically inside the same unlock lock before
         // any concurrent sync or command can observe or append rows.
         if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
-            state.rows_seen.check(vault);
+            slot.rows_seen.check(vault);
         }
     }
     idle::arm_backstop(&app);
     // The vault is brought in line with committed membership before
     // anything received while locked is verified; then this device catches
     // up with the others.
-    network::after_unlock(&app).await;
+    network::after_unlock_slot(&app, &slot).await;
+    workspaces::emit_workspaces_changed(&app);
     Ok(())
 }
 
@@ -2037,12 +2113,14 @@ async fn unlock_vault<R: tauri::Runtime>(
 /// joined from another one starts without it.
 #[tauri::command]
 async fn recovery_status(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
-    Ok(state
+    let slot = state.active_slot();
+    let enabled = slot
         .vault
         .lock()
         .await
         .as_ref()
-        .is_some_and(Vault::recovery_enabled))
+        .is_some_and(Vault::recovery_enabled);
+    Ok(enabled)
 }
 
 /// The recovery key of a vault made on this device that the owner has not
@@ -2051,7 +2129,8 @@ async fn recovery_status(state: tauri::State<'_, AppState>) -> Result<bool, Comm
 async fn pending_recovery_key(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<String>, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -2066,7 +2145,8 @@ async fn pending_recovery_key(
 /// been told of.
 #[tauri::command]
 async fn rows_changed(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     Ok(vault
         .as_ref()
         .is_some_and(|vault| vault.is_unlocked() && vault.rows_changed()))
@@ -2077,20 +2157,22 @@ async fn rows_changed(state: tauri::State<'_, AppState>) -> Result<bool, Command
 /// every such unlock.
 #[tauri::command]
 async fn rows_unchecked(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     Ok(vault
         .as_ref()
-        .is_some_and(|vault| vault.is_unlocked() && state.rows_seen.unchecked(vault)))
+        .is_some_and(|vault| vault.is_unlocked() && slot.rows_seen.unchecked(vault)))
 }
 
 /// The owner has seen that records were taken out: stop saying so. What
 /// the file holds now is what this computer takes it to hold from here on.
 #[tauri::command]
 async fn confirm_rows_changed(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     if let Some(vault) = vault.as_mut() {
         vault.confirm_rows_changed()?;
-        state.rows_seen.accept(vault);
+        slot.rows_seen.accept(vault);
     }
     Ok(())
 }
@@ -2099,7 +2181,8 @@ async fn confirm_rows_changed(state: tauri::State<'_, AppState>) -> Result<(), C
 /// Requires the vault to be unlocked.
 #[tauri::command]
 async fn confirm_recovery_key(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault
         .as_mut()
         .filter(|vault| vault.is_unlocked())
@@ -2120,7 +2203,8 @@ async fn enable_recovery(
 ) -> Result<(), CommandError> {
     let recovery_key = Zeroizing::new(recovery_key);
     let recovery = osm_vault_core::RecoveryKey::parse(recovery_key.trim())?;
-    let mut vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let mut vault = slot.vault.lock().await;
     let vault = vault.as_mut().ok_or_else(|| CommandError {
         code: "locked",
         message: "vault is locked".into(),
@@ -2155,10 +2239,18 @@ fn run_refused(context: tauri::Context<tauri::Wry>, vault_path: &Path, problem: 
 pub fn run() {
     let context = tauri::generate_context!();
     let path = default_vault_path();
-    network::finish_interrupted_recovery(&path);
-    let network = match network::Network::open(&path, std::sync::Arc::new(keystore::SystemKeystore))
-    {
-        Ok(network) => network,
+    let data_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let keystore: Arc<dyn osm_vault_peer::Keystore> = Arc::new(keystore::SystemKeystore);
+    let rows_seen_store: Arc<dyn rows_seen::RowsSeen> =
+        Arc::new(rows_seen::KeychainRowsSeen::default());
+    let biometric_template = biometric::BiometricUnlock::system();
+    let workspaces = match workspaces::Workspaces::load(
+        &data_dir,
+        keystore.clone(),
+        rows_seen_store.clone(),
+        &biometric_template,
+    ) {
+        Ok(ws) => ws,
         Err(problem) => return run_refused(context, &path, problem.message),
     };
     let browser = browser::Browser::open(&path);
@@ -2167,19 +2259,12 @@ pub fn run() {
         .manage(idle::IdleLock::default())
         .manage(update::StagedUpdateState::default())
         .manage(AppState {
-            vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-            archive: Mutex::new(None),
-            path,
-            network,
             browser,
-            chosen_backup: std::sync::Mutex::new(None),
-            pending_attachments: attachments::PendingAttachments::default(),
-            import: Mutex::new(None),
-            rows_seen: rows_seen::Checkpoint::new(std::sync::Arc::new(
-                rows_seen::KeychainRowsSeen::default(),
-            )),
-            health_budget: std::sync::Mutex::new(HealthBudget::default()),
-            biometric: biometric::BiometricUnlock::system(),
+            data_dir,
+            keystore,
+            rows_seen_store,
+            biometric_template,
+            workspaces: std::sync::RwLock::new(workspaces),
         })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -2192,6 +2277,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             startup_problem,
+            workspaces::list_vault_slots,
+            workspaces::select_vault_slot,
+            workspaces::create_vault_slot,
+            workspaces::rename_vault_slot,
+            workspaces::remove_vault_slot,
+            workspaces::lock_vault_slot,
+            workspaces::lock_all_vaults,
+            workspaces::copy_or_move_item_to_vault,
             vault_status,
             vault_problem,
             lock_vault,
@@ -2937,23 +3030,19 @@ mod tests {
     ) -> tauri::App<tauri::test::MockRuntime> {
         let network =
             network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let browser = browser::Browser::open(&path);
         tauri::test::mock_builder()
             .manage(clipboard)
-            .manage(AppState {
-                vault: Arc::new(Mutex::new(vault)),
-                archive: Mutex::new(None),
-                browser: browser::Browser::open(&path),
+            .manage(AppState::for_single_slot_test(
+                vault,
                 path,
                 network,
-                chosen_backup: std::sync::Mutex::new(None),
-                pending_attachments: attachments::PendingAttachments::default(),
-                import: Mutex::new(None),
-                rows_seen: rows_seen::Checkpoint::new(std::sync::Arc::new(
+                browser,
+                rows_seen::Checkpoint::new(std::sync::Arc::new(
                     rows_seen::MemoryRowsSeen::default(),
                 )),
-                health_budget: std::sync::Mutex::new(HealthBudget::default()),
-                biometric: biometric::BiometricUnlock::disabled_for_tests(),
-            })
+                biometric::BiometricUnlock::disabled_for_tests(),
+            ))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap()
     }
@@ -2976,7 +3065,7 @@ mod tests {
         vault.lock();
 
         let app = mock_copy_app(Some(vault), path, TestClipboard::default());
-        let vault_ref = app.state::<AppState>().vault.clone();
+        let vault_ref = app.state::<AppState>().active_slot().vault.clone();
         let dispatch_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let checks = dispatch_checks.clone();
         app.state::<TestClipboard>().set_on_copy(move |_| {
@@ -3000,6 +3089,7 @@ mod tests {
 
         // Unlock vault.
         app.state::<AppState>()
+            .active_slot()
             .vault
             .lock()
             .await
@@ -3047,7 +3137,7 @@ mod tests {
         vault.lock();
 
         let app = mock_copy_app(Some(vault), path, TestClipboard::default());
-        let vault_ref = app.state::<AppState>().vault.clone();
+        let vault_ref = app.state::<AppState>().active_slot().vault.clone();
         let dispatch_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let checks = dispatch_checks.clone();
         app.state::<TestClipboard>().set_on_copy(move |_| {
@@ -3084,6 +3174,7 @@ mod tests {
         );
 
         app.state::<AppState>()
+            .active_slot()
             .vault
             .lock()
             .await
@@ -3135,7 +3226,7 @@ mod tests {
         vault.lock();
 
         let app = mock_copy_app(Some(vault), path, TestClipboard::default());
-        let vault_ref = app.state::<AppState>().vault.clone();
+        let vault_ref = app.state::<AppState>().active_slot().vault.clone();
         let dispatch_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let checks = dispatch_checks.clone();
         app.state::<TestClipboard>().set_on_copy(move |_| {
@@ -3171,6 +3262,7 @@ mod tests {
         assert!(app.state::<TestClipboard>().copied().is_empty());
 
         app.state::<AppState>()
+            .active_slot()
             .vault
             .lock()
             .await
@@ -3255,6 +3347,7 @@ mod tests {
         assert_eq!(app.state::<TestClipboard>().clear_last_calls(), 1);
         assert!(!app
             .state::<AppState>()
+            .active_slot()
             .vault
             .lock()
             .await

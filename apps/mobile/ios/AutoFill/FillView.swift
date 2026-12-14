@@ -68,6 +68,9 @@ struct FillView: View {
             case .opening:
                 Text("Opening…")
             case .locked:
+                if model.multiVault {
+                    FillSlotStrip(model: model)
+                }
                 UnlockFields(
                     biometric: model.biometric,
                     busy: model.busy != nil,
@@ -75,6 +78,9 @@ struct FillView: View {
                     onBiometrics: model.unlockWithBiometrics
                 )
             case .unlocked:
+                if model.multiVault {
+                    FillSlotStrip(model: model)
+                }
                 if model.generating {
                     GenerateLoginChoices(model: model)
                 } else if model.passkeyCreate != nil {
@@ -148,7 +154,8 @@ private struct Logins: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("make-strong-password")
             }
-            Rows(logins: model.offered, onChoose: model.fill)
+            Rows(logins: model.offered, showVaultBadge: model.multiVault, onChoose: model.fill)
+            LockedVaultHint(lockedCount: model.lockedVaultCount)
             if let all = model.all {
                 Text(warning)
                     .foregroundStyle(.red)
@@ -159,11 +166,11 @@ private struct Logins: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("fill-search")
-                Rows(logins: all.filter { login in
-                    query.isEmpty || login.title.localizedCaseInsensitiveContains(query)
-                        || login.username.localizedCaseInsensitiveContains(query)
-                        || login.url.localizedCaseInsensitiveContains(query)
-                }, onChoose: model.fillChosen)
+                Rows(logins: all.filter { entry in
+                    query.isEmpty || entry.item.title.localizedCaseInsensitiveContains(query)
+                        || entry.item.username.localizedCaseInsensitiveContains(query)
+                        || entry.item.url.localizedCaseInsensitiveContains(query)
+                }, showVaultBadge: model.multiVault, onChoose: model.fillChosen)
             } else if case .app = model.requester {
                 Button(model.offered.isEmpty ? L("Choose a login for this app…") : L("Choose another login…")) {
                     Task { await model.chooseAny() }
@@ -197,8 +204,11 @@ private struct SaveChoices: View {
                 Text(saving.username.isEmpty ? L("None") : saving.username).accessibilityIdentifier("save-username")
                 Text("The password the form sent is not shown.").font(.caption).foregroundStyle(.secondary)
             }
-            if let already = model.candidates.first(where: \.hasThisPassword) {
-                Text(L("Already saved, in %@", already.title)).font(.headline).accessibilityIdentifier("already-saved")
+            if let already = model.candidates.first(where: { $0.candidate.hasThisPassword }) {
+                Text(L("Already saved, in %@", already.candidate.title)).font(.headline).accessibilityIdentifier("already-saved")
+                if model.multiVault {
+                    VaultBadge(name: already.vaultName, colorKey: already.badgeColor)
+                }
                 Button("Done", action: model.finishSave)
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("done")
@@ -206,20 +216,29 @@ private struct SaveChoices: View {
                 if !model.candidates.isEmpty {
                     Divider()
                     Text("Update a login").font(.headline).accessibilityAddTraits(.isHeader)
-                    ForEach(model.candidates, id: \.id) { candidate in
+                    ForEach(model.candidates) { entry in
+                        let candidate = entry.candidate
                         let label = candidate.username.isEmpty
                             ? L("Update the password of %@", candidate.title)
                             : L("Update the password of %@ (%@)", candidate.title, candidate.username)
-                        Button(label) { model.update(candidate) }
-                            .buttonStyle(.bordered)
-                            .disabled(model.busy != nil)
-                            .accessibilityIdentifier("update:\(candidate.title)")
+                        Button { model.update(entry) } label: {
+                            HStack(spacing: 8) {
+                                Text(label)
+                                if model.multiVault {
+                                    VaultBadge(name: entry.vaultName, colorKey: entry.badgeColor)
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("update:\(candidate.title)")
                     }
                 }
                 Divider()
                 Text(model.candidates.isEmpty ? L("Save a new login") : L("Or save a new login"))
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
+                FillTargetVaultPicker(model: model)
                 TextField("Title", text: titleBinding)
                     .osmField()
                     .accessibilityIdentifier("save-title")
@@ -258,7 +277,7 @@ private struct InsertChoices: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let chosen = model.insertingFrom {
-                Text(chosen.item.title).font(.headline).accessibilityIdentifier("insert-item")
+                Text(chosen.entry.item.title).font(.headline).accessibilityIdentifier("insert-item")
                 ForEach(chosen.fields) { field in
                     Button { model.insert(field) } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -288,16 +307,23 @@ private struct InsertChoices: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("fill-search")
-                ForEach(model.offered.filter { item in
-                    query.isEmpty || item.title.localizedCaseInsensitiveContains(query)
-                        || item.username.localizedCaseInsensitiveContains(query)
-                        || item.url.localizedCaseInsensitiveContains(query)
-                }, id: \.id) { item in
-                    Button { model.chooseToInsert(item) } label: {
+                LockedVaultHint(lockedCount: model.lockedVaultCount)
+                ForEach(model.offered.filter { entry in
+                    query.isEmpty || entry.item.title.localizedCaseInsensitiveContains(query)
+                        || entry.item.username.localizedCaseInsensitiveContains(query)
+                        || entry.item.url.localizedCaseInsensitiveContains(query)
+                }) { entry in
+                    let item = entry.item
+                    Button { model.chooseToInsert(entry) } label: {
                         HStack(spacing: 12) {
                             ItemAvatar(title: item.title, kind: item.kind, size: 36)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title).font(.body.weight(.semibold))
+                                HStack(spacing: 6) {
+                                    Text(item.title).font(.body.weight(.semibold))
+                                    if model.multiVault {
+                                        VaultBadge(name: entry.vaultName, colorKey: entry.badgeColor)
+                                    }
+                                }
                                 let below = item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding) : item.username
                                 if !below.isEmpty { Text(below).font(.caption).foregroundStyle(.secondary) }
                             }
@@ -316,16 +342,23 @@ private struct InsertChoices: View {
 }
 
 private struct Rows: View {
-    let logins: [ItemSummary]
-    let onChoose: (ItemSummary) -> Void
+    let logins: [AttributedFillItem]
+    let showVaultBadge: Bool
+    let onChoose: (AttributedFillItem) -> Void
 
     var body: some View {
-        ForEach(logins, id: \.id) { login in
-            Button { onChoose(login) } label: {
+        ForEach(logins) { entry in
+            let login = entry.item
+            Button { onChoose(entry) } label: {
                 HStack(spacing: 12) {
                     ItemAvatar(title: login.title, kind: login.kind, size: 36)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(login.title).font(.body.weight(.semibold))
+                        HStack(spacing: 6) {
+                            Text(login.title).font(.body.weight(.semibold))
+                            if showVaultBadge {
+                                VaultBadge(name: entry.vaultName, colorKey: entry.badgeColor)
+                            }
+                        }
                         if !login.username.isEmpty {
                             Text(login.username).font(.caption).foregroundStyle(.secondary)
                         }
@@ -416,6 +449,7 @@ private struct PasskeyCreateChoices: View {
                         .accessibilityIdentifier("passkey-account")
                 }
                 Divider()
+                FillTargetVaultPicker(model: model)
                 PasskeyTargetRow(
                     title: L("A new login for %@", creation.rpId),
                     subtitle: nil,
@@ -435,6 +469,9 @@ private struct PasskeyCreateChoices: View {
                     .disabled(model.busy != nil)
                     .accessibilityIdentifier("save-passkey")
             }
+        }
+        .onChange(of: model.targetSlotId) { _, _ in
+            targetLoginId = nil
         }
     }
 }
@@ -479,16 +516,22 @@ private struct PasskeySignInChoices: View {
             if let error = model.passkeyError {
                 Explanation(title: L("Passkey request refused"), detail: error)
             } else if let signIn = model.passkeyAssertion {
-                if !signIn.passkeys.isEmpty {
+                if !model.attributedPasskeys.isEmpty {
                     Text("Passkeys").font(.headline).accessibilityAddTraits(.isHeader)
-                    ForEach(signIn.passkeys, id: \.credentialId) { choice in
-                        Button { model.signInWithPasskey(choice) } label: {
+                    ForEach(model.attributedPasskeys) { entry in
+                        let choice = entry.choice
+                        Button { model.signInWithPasskey(entry) } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "person.badge.key.fill")
                                     .foregroundStyle(OSM.accent)
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(choice.title).font(.body)
+                                    HStack(spacing: 6) {
+                                        Text(choice.title).font(.body)
+                                        if model.multiVault {
+                                            VaultBadge(name: entry.vaultName, colorKey: entry.badgeColor)
+                                        }
+                                    }
                                     let account = [choice.userName, choice.userDisplayName]
                                         .filter { !$0.isEmpty }
                                         .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
@@ -507,16 +550,18 @@ private struct PasskeySignInChoices: View {
                         .accessibilityIdentifier("passkey:\(choice.title)")
                         Divider()
                     }
+                    LockedVaultHint(lockedCount: model.lockedVaultCount)
                 } else if model.passkeyOnly {
                     Explanation(
                         title: L("No passkey for %@", signIn.rpId),
                         detail: L("Your vault has no passkey matching this site's request.")
                     )
                     .accessibilityIdentifier("no-passkeys")
+                    LockedVaultHint(lockedCount: model.lockedVaultCount)
                 }
             }
             if !model.passkeyOnly {
-                let hasPasskeys = !(model.passkeyAssertion?.passkeys.isEmpty ?? true)
+                let hasPasskeys = !model.attributedPasskeys.isEmpty
                 let showLogins: Bool = {
                     if !hasPasskeys || !model.offered.isEmpty || model.all != nil { return true }
                     if case .app = model.requester { return true }
@@ -549,7 +594,7 @@ private struct GenerateLoginChoices: View {
 
     private var existingUsernames: [String] {
         var seen: Set<String> = []
-        return model.offered.map(\.username).filter { !$0.isEmpty && seen.insert($0).inserted }
+        return model.offered.map(\.item.username).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     var body: some View {
@@ -596,20 +641,29 @@ private struct GenerateLoginChoices: View {
             if !model.generateCandidates.isEmpty {
                 Divider()
                 Text("Update a login").font(.headline).accessibilityAddTraits(.isHeader)
-                ForEach(model.generateCandidates, id: \.id) { candidate in
+                ForEach(model.generateCandidates) { entry in
+                    let candidate = entry.candidate
                     let label = candidate.username.isEmpty
                         ? L("Update the password of %@ & fill", candidate.title)
                         : L("Update the password of %@ (%@) & fill", candidate.title, candidate.username)
-                    Button(label) { model.updateAndFill(candidate, username: username, password: password) }
-                        .buttonStyle(.bordered)
-                        .disabled(password.isEmpty || model.busy != nil)
-                        .accessibilityIdentifier("generate-update:\(candidate.title)")
+                    Button { model.updateAndFill(entry, username: username, password: password) } label: {
+                        HStack(spacing: 8) {
+                            Text(label)
+                            if model.multiVault {
+                                VaultBadge(name: entry.vaultName, colorKey: entry.badgeColor)
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(password.isEmpty || model.busy != nil)
+                    .accessibilityIdentifier("generate-update:\(candidate.title)")
                 }
             }
             Divider()
             Text(model.generateCandidates.isEmpty ? L("Save as a new login") : L("Or save as a new login"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
+            FillTargetVaultPicker(model: model)
             TextField("Title", text: titleBinding)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("generate-title")
@@ -638,6 +692,73 @@ private struct GenerateLoginChoices: View {
             L("Saved before filling so it is never lost. Offered to %@ again, and to no other app.", name)
         case .refused, .unnamed:
             L("Saved before filling so it is never lost. This app does not say which site it belongs to: to fill it later, you choose it, warned.")
+        }
+    }
+}
+
+/// Vault slot switcher inside the iOS AutoFill extension so the owner can unlock
+/// one or multiple vaults on demand without leaving the sheet.
+private struct FillSlotStrip: View {
+    @ObservedObject var model: FillModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.slots) { slot in
+                    let isSelected = slot.slotId == model.activeSlotId
+                    Button {
+                        model.selectSlot(slot.slotId)
+                    } label: {
+                        HStack(spacing: 6) {
+                            VaultDot(colorKey: slot.badgeColor, size: 8)
+                            Text(slot.locked ? "\(slot.name) · \(L("Locked"))" : slot.name)
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(isSelected ? OSM.accent : .primary)
+                        .background(isSelected ? OSM.accent.opacity(0.14) : OSM.card, in: Capsule())
+                        .overlay(Capsule().stroke(isSelected ? OSM.accent : OSM.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("autofill-slot:\(slot.slotId)")
+                }
+            }
+        }
+    }
+}
+
+/// Explicit destination vault selector when saving a login or passkey with 2+ unlocked vaults.
+private struct FillTargetVaultPicker: View {
+    @ObservedObject var model: FillModel
+
+    var body: some View {
+        if model.unlockedSlots.count > 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("Save to vault")).font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(model.unlockedSlots) { slot in
+                            let selected = model.targetSlotId == slot.slotId
+                            Button {
+                                model.selectTargetSlot(slot.slotId)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    VaultDot(colorKey: slot.badgeColor, size: 8)
+                                    Text(slot.name).font(.caption.weight(selected ? .semibold : .regular))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(selected ? OSM.accent : .primary)
+                                .background(selected ? OSM.accent.opacity(0.14) : OSM.card, in: Capsule())
+                                .overlay(Capsule().stroke(selected ? OSM.accent : OSM.hairline, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("save-vault:\(slot.slotId)")
+                        }
+                    }
+                }
+            }
         }
     }
 }

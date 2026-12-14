@@ -254,12 +254,18 @@ impl Checkpoint {
 }
 
 /// What is kept rises to what the unlocked vault's file holds.
-pub async fn keep_up<R: Runtime>(app: &AppHandle<R>) {
-    let state = app.state::<AppState>();
-    let vault = state.vault.lock().await;
+pub(crate) async fn keep_up_slot(slot: &crate::workspaces::VaultSlot) {
+    let vault = slot.vault.lock().await;
     if let Some(vault) = vault.as_ref().filter(|vault| vault.is_unlocked()) {
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
     }
+}
+
+/// What is kept rises to what the active unlocked vault's file holds.
+#[allow(dead_code)]
+pub async fn keep_up<R: Runtime>(app: &AppHandle<R>) {
+    let slot = app.state::<AppState>().active_slot();
+    keep_up_slot(&slot).await;
 }
 
 #[cfg(test)]

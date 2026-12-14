@@ -2459,6 +2459,162 @@ impl Drop for Device {
     }
 }
 
+/// Non-secret display metadata and directory path for one independent vault slot
+/// on this phone (ADR-0005).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct VaultSlotInfo {
+    pub slot_id: String,
+    pub name: String,
+    pub badge_color: String,
+    pub order: u32,
+    /// Directory passed to [`Device::open`] for this slot.
+    pub folder_path: String,
+}
+
+/// Outcome of copying or moving an item across two unlocked vaults on this phone.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TransferItemResult {
+    pub dest_item_id: String,
+    pub moved: bool,
+}
+
+fn slot_info_from(
+    registry: &osm_vault_core::VaultRegistry,
+    meta: &osm_vault_core::VaultSlotMeta,
+) -> Result<VaultSlotInfo, MobileError> {
+    let folder = registry.slot_dir(&meta.slot_id)?;
+    Ok(VaultSlotInfo {
+        slot_id: meta.slot_id.clone(),
+        name: meta.name.clone(),
+        badge_color: meta.badge_color.clone(),
+        order: meta.order,
+        folder_path: folder.to_string_lossy().into_owned(),
+    })
+}
+
+/// Canonical allowlist of semantic vault badge color keys.
+#[uniffi::export]
+pub fn vault_badge_colors() -> Vec<String> {
+    osm_vault_core::VAULT_BADGE_COLORS
+        .iter()
+        .map(|c| (*c).to_owned())
+        .collect()
+}
+
+/// Lists all configured vault slots inside `data_dir` without modifying disk
+/// (zero-migration: when `vaults.json` is absent, returns the single built-in
+/// `"default"` slot pointing directly at `data_dir`).
+#[uniffi::export]
+pub fn list_vault_slots(data_dir: String) -> Result<Vec<VaultSlotInfo>, MobileError> {
+    let registry = osm_vault_core::VaultRegistry::load(&data_dir)?;
+    registry
+        .slots()
+        .iter()
+        .map(|meta| slot_info_from(&registry, meta))
+        .collect()
+}
+
+/// Creates a new isolated vault slot (`0700` folder under `<data_dir>/vaults/<slot_id>`)
+/// and persists `vaults.json` (`0600` atomic write). Enforces the 8-slot device cap.
+#[uniffi::export]
+pub fn create_vault_slot(
+    data_dir: String,
+    name: String,
+    badge_color: Option<String>,
+) -> Result<VaultSlotInfo, MobileError> {
+    let mut registry = osm_vault_core::VaultRegistry::load(&data_dir)?;
+    let meta = registry.create_slot(&name, badge_color.as_deref())?;
+    slot_info_from(&registry, &meta)
+}
+
+/// Renames and optionally recolors an existing vault slot in `vaults.json`.
+#[uniffi::export]
+pub fn rename_vault_slot(
+    data_dir: String,
+    slot_id: String,
+    name: String,
+    badge_color: Option<String>,
+) -> Result<VaultSlotInfo, MobileError> {
+    let mut registry = osm_vault_core::VaultRegistry::load(&data_dir)?;
+    let meta = registry.update_slot(&slot_id, &name, badge_color.as_deref())?;
+    slot_info_from(&registry, &meta)
+}
+
+/// Removes a vault slot from `vaults.json` and deletes its local vault files.
+/// Refuses to remove the last remaining slot on this phone. Callers must close
+/// (go offline / drop) any open [`Device`] for `slot_id` before removing it.
+#[uniffi::export]
+pub fn remove_vault_slot(
+    data_dir: String,
+    slot_id: String,
+) -> Result<Vec<VaultSlotInfo>, MobileError> {
+    let mut registry = osm_vault_core::VaultRegistry::load(&data_dir)?;
+    let slot_dir = registry.slot_dir(&slot_id)?;
+    let _removed = registry.remove_slot(&slot_id)?;
+
+    if slot_id == osm_vault_core::DEFAULT_SLOT_ID {
+        let vault_path = slot_dir.join("vault.sqlite3");
+        let blobs_dir = osm_vault_core::BlobStore::for_vault(&vault_path)
+            .root()
+            .to_path_buf();
+        if blobs_dir.exists() {
+            let _ = std::fs::remove_dir_all(&blobs_dir);
+        }
+        for base in [
+            "vault.sqlite3",
+            "peers.sqlite3",
+            "control.sqlite3",
+            "browsers.sqlite3",
+        ] {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let _ = std::fs::remove_file(slot_dir.join(format!("{base}{suffix}")));
+            }
+        }
+        for name in ["app-logins.json", "removed"] {
+            let _ = std::fs::remove_file(slot_dir.join(name));
+        }
+    } else {
+        let vaults_root = PathBuf::from(&data_dir).join(osm_vault_core::VAULTS_SUBDIR);
+        if slot_dir.starts_with(&vaults_root) && slot_dir.exists() {
+            let _ = std::fs::remove_dir_all(&slot_dir);
+        }
+    }
+
+    registry
+        .slots()
+        .iter()
+        .map(|meta| slot_info_from(&registry, meta))
+        .collect()
+}
+
+/// Copies or moves an item (including secrets, passkeys, and ADR-0004 encrypted
+/// attachments re-encrypted under fresh keys) directly inside Rust between two
+/// simultaneously unlocked [`Device`]s. Plaintext never crosses the FFI bridge.
+#[uniffi::export]
+pub fn copy_or_move_item_between_devices(
+    source: Arc<Device>,
+    dest: Arc<Device>,
+    item_id: String,
+    expected_revision: String,
+    move_item: bool,
+) -> Result<TransferItemResult, MobileError> {
+    let dest_item_id = source.tokio.block_on(Runtime::copy_or_move_item(
+        &source.inner,
+        &dest.inner,
+        &item_id,
+        &expected_revision,
+        move_item,
+    ))?;
+    dest.tokio.block_on(dest.inner.sync_soon());
+    if move_item {
+        source.tokio.block_on(source.inner.sync_soon());
+    }
+    Ok(TransferItemResult {
+        dest_item_id,
+        moved: move_item,
+    })
+}
+
 /// Summary of the highest published `android-vX.Y.Z` GitHub release parsed
 /// from the GitHub Releases API JSON response (ADR-0003).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]

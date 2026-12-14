@@ -15,7 +15,7 @@ use crate::{
 
 async fn unlock(app: &AppHandle<tauri::test::MockRuntime>) {
     let state = app.state::<AppState>();
-    let mut vault = state.vault.lock().await;
+    let mut vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_mut().unwrap().unlock(PASSWORD).unwrap();
 }
 
@@ -190,7 +190,7 @@ fn fido_cxf_export_requires_password_refuses_overwrite_and_round_trips_through_i
         );
         assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
 
-        lock_vault(handle.state()).await.unwrap();
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
         assert_eq!(
             code(
                 export::write(

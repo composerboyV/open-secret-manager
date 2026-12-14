@@ -33,6 +33,7 @@ import org.opensecretmanager.vault.Asks
 import org.opensecretmanager.vault.Device
 import org.opensecretmanager.vault.ItemSummary
 import org.opensecretmanager.vault.PasskeySignIn
+import org.opensecretmanager.vault.VaultSlotInfo
 import org.opensecretmanager.vault.checkPasskeyRequest
 
 /**
@@ -87,8 +88,10 @@ class PasskeyProviderService : CredentialProviderService() {
         val passkeys = PasskeyEntries.askedPasskeys(this, request)
         val passwords = PasskeyEntries.askedPasswords(this, request)
         if (passkeys.isEmpty() && passwords.isEmpty()) return callback.onResult(BeginGetCredentialResponse())
-        (application as VaultApp).session.offeredCredentials({ device ->
-            PasskeyEntries.query(device, passkeys, passwords)
+        val session = (application as VaultApp).session
+        val multiVault = session.state.value.slots.size > 1
+        session.offeredCredentialsAll({ unlocked, _ ->
+            PasskeyEntries.queryAll(unlocked, passkeys, passwords)
         }) { found ->
             callback.onResult(
                 if (found == null) {
@@ -101,7 +104,7 @@ class PasskeyProviderService : CredentialProviderService() {
                         ),
                     )
                 } else {
-                    PasskeyEntries.response(this, passkeys, passwords, found)
+                    PasskeyEntries.responseMulti(this, passkeys, passwords, found, multiVault)
                 },
             )
         }
@@ -214,6 +217,97 @@ internal object PasskeyEntries {
                     request.first,
                 )
                     .setDisplayName(login.title.takeIf { it.isNotEmpty() && it != login.username })
+                    .build()
+            }
+        }
+        return BeginGetCredentialResponse(credentialEntries = passkeyEntries + passwordEntries)
+    }
+
+    internal data class QueriedMulti(
+        val passkeys: List<List<Triple<String, String, PasskeySignIn>>>,
+        val passwords: List<List<Triple<String, String, ItemSummary>>>,
+    )
+
+    /** Reads matching passkeys and password logins across ALL simultaneously unlocked slots. */
+    fun queryAll(
+        unlocked: List<Pair<VaultSlotInfo, Device>>,
+        passkeys: List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>>,
+        passwords: List<Pair<BeginGetPasswordOption, PasskeyAsker>>,
+    ): QueriedMulti = QueriedMulti(
+        passkeys = passkeys.map { (option, asker) ->
+            unlocked.mapNotNull { (info, dev) ->
+                runCatching { dev.passkeySignIn(option.requestJson, asker.caller) }.getOrNull()
+                    ?.let { Triple(info.slotId, info.name, it) }
+            }
+        },
+        passwords = passwords.map { (option, asker) ->
+            val allowed = option.allowedUserIds
+            unlocked.flatMap { (info, dev) ->
+                val offered = runCatching { dev.offer(asker.requester.asked(), Asks.LOGIN).logins }.getOrDefault(emptyList())
+                (if (allowed.isEmpty()) offered else offered.filter { it.username in allowed })
+                    .map { Triple(info.slotId, info.name, it) }
+            }
+        },
+    )
+
+    /** Multi-vault Credential Manager entries tagging `[VaultName]` when 2+ slots exist. */
+    fun responseMulti(
+        context: Context,
+        passkeys: List<Pair<BeginGetPublicKeyCredentialOption, PasskeyAsker>>,
+        passwords: List<Pair<BeginGetPasswordOption, PasskeyAsker>>,
+        found: QueriedMulti,
+        multiVault: Boolean,
+    ): BeginGetCredentialResponse {
+        val apps = PasskeyApps(context)
+        val passkeyEntries: List<CredentialEntry> = passkeys.zip(found.passkeys).flatMap { (request, perSlot) ->
+            val asker = request.second
+            val app = asker.requester as? Requester.App
+            perSlot.flatMap { (slotId, vaultName, signIn) ->
+                if (app != null && !apps.allowed(app, signIn.rpId) && !asker.linkedTo(signIn.rpId)) {
+                    emptyList()
+                } else {
+                    signIn.passkeys.map { passkey ->
+                        val intent = Intent(context, PasskeyActivity::class.java)
+                            .setAction(PasskeyActivity.GET)
+                            .putExtra(PasskeyActivity.ITEM, passkey.itemId)
+                            .putExtra(PasskeyActivity.CREDENTIAL, passkey.credentialId)
+                            .putExtra(PasskeyActivity.SLOT_ID, slotId)
+                        val baseDisplay = passkey.userDisplayName.takeIf { it.isNotEmpty() && it != passkey.userName }
+                        val display = when {
+                            multiVault && baseDisplay != null -> "$baseDisplay · [$vaultName]"
+                            multiVault -> "[$vaultName]"
+                            else -> baseDisplay
+                        }
+                        PublicKeyCredentialEntry(
+                            context,
+                            passkey.userName.ifEmpty { passkey.title },
+                            pending(context, intent),
+                            request.first,
+                            displayName = display,
+                        )
+                    }
+                }
+            }
+        }
+        val passwordEntries: List<CredentialEntry> = passwords.zip(found.passwords).flatMap { (request, logins) ->
+            logins.map { (slotId, vaultName, login) ->
+                val intent = Intent(context, PasskeyActivity::class.java)
+                    .setAction(PasskeyActivity.GET_PASSWORD)
+                    .putExtra(PasskeyActivity.ITEM, login.id)
+                    .putExtra(PasskeyActivity.SLOT_ID, slotId)
+                val baseDisplay = login.title.takeIf { it.isNotEmpty() && it != login.username }
+                val display = when {
+                    multiVault && baseDisplay != null -> "$baseDisplay · [$vaultName]"
+                    multiVault -> "[$vaultName]"
+                    else -> baseDisplay
+                }
+                PasswordCredentialEntry.Builder(
+                    context,
+                    login.username.ifEmpty { login.title },
+                    pending(context, intent),
+                    request.first,
+                )
+                    .setDisplayName(display)
                     .build()
             }
         }

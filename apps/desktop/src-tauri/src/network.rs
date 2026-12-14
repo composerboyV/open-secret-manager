@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     qr::{qr_of, QrInfo},
+    workspaces::VaultSlot,
     AppState, CommandError,
 };
 
@@ -367,6 +368,30 @@ impl Network {
         }
     }
 
+    pub(crate) fn status_snapshot(&self) -> SyncStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.cancel_pairing().await;
+        if let Some(control) = self.control.lock().await.take() {
+            control.stop().await;
+        }
+        if let Ok(in_memory) = PeerStore::open_in_memory() {
+            *self.peers.lock().await = in_memory;
+        }
+        if let Ok(in_memory) = InvitationStore::open_in_memory(InvitationPolicy::default()) {
+            *self.invitations.lock().await = in_memory;
+        }
+        *self
+            .addresses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = AddressBook::default();
+    }
+
     /// Deletes the control-plane database of a node that never became part
     /// of a control plane.
     fn delete_control_database(&self) {
@@ -461,6 +486,53 @@ fn archive_vault_files(vault_path: &Path, vault_first: bool) -> std::io::Result<
     let archive = new_archive(vault_path.parent().unwrap_or(Path::new(".")))?;
     move_vault_files(vault_path, &archive, vault_first)?;
     Ok(archive)
+}
+
+/// Moves a slot's vault files into a new archive folder under `archive_parent`.
+pub(crate) fn archive_slot_into(
+    vault_path: &Path,
+    archive_parent: &Path,
+) -> std::io::Result<PathBuf> {
+    let archive = new_archive(archive_parent)?;
+    move_vault_files(vault_path, &archive, true)?;
+    Ok(archive)
+}
+
+/// Removes only the files belonging to the vault slot at `vault_path` without
+/// touching device-wide files (such as `vaults.json`, `settings.json`, or
+/// sibling slot directories) in its parent directory.
+pub(crate) fn remove_slot_files(vault_path: &Path) -> std::io::Result<()> {
+    let directory = vault_path.parent().unwrap_or(Path::new("."));
+    let vault_name = vault_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut names: Vec<&str> = VAULT_FILES.to_vec();
+    names.push(&vault_name);
+    names.extend([
+        "backups.json",
+        "biometric-unlock.json",
+        RESET_NOTE,
+        LEFT_NOTE,
+        PUTTING_AWAY,
+        RECOVERED,
+        RECOVERED_PARTIAL,
+    ]);
+    for name in names {
+        for suffix in ["-wal", "-shm", "-journal", ""] {
+            let path = directory.join(format!("{name}{suffix}"));
+            if std::fs::symlink_metadata(&path).is_ok() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let attachments = osm_vault_core::attachments_dir_for(vault_path);
+    if std::fs::symlink_metadata(&attachments)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+    {
+        let _ = std::fs::remove_dir_all(&attachments);
+    }
+    Ok(())
 }
 
 /// Renames a file of the vault. On Windows a file that is open cannot be
@@ -668,20 +740,37 @@ pub fn finish_interrupted_recovery(vault_path: &Path) {
     }
 }
 
-fn network<R: Runtime>(app: &AppHandle<R>) -> &Network {
-    &app.state::<AppState>().inner().network
+fn is_active_slot<R: Runtime>(app: &AppHandle<R>, slot: &VaultSlot) -> bool {
+    app.state::<AppState>().active_slot_id() == slot.slot_id
 }
 
-fn update_status<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&mut SyncStatus)) {
+fn emit_if_active<R: Runtime, S: Serialize + Clone>(
+    app: &AppHandle<R>,
+    slot: &VaultSlot,
+    event: &str,
+    payload: S,
+) {
+    if is_active_slot(app, slot) {
+        let _ = app.emit(event, payload);
+    }
+}
+
+fn update_status<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &VaultSlot,
+    change: impl FnOnce(&mut SyncStatus),
+) {
     let snapshot = {
-        let mut status = network(app)
+        let mut status = slot
+            .network
             .status
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         change(&mut status);
         status.clone()
     };
-    let _ = app.emit("sync-status", snapshot);
+    emit_if_active(app, slot, "sync-status", snapshot);
+    crate::workspaces::emit_workspaces_changed(app);
 }
 
 fn node_options() -> NodeOptions {
@@ -699,25 +788,27 @@ fn node_options() -> NodeOptions {
     }
 }
 
-/// Starts this device's control-plane node and listener, if they are not
+/// Starts this slot's control-plane node and listener, if they are not
 /// running: the node under `device` in the control plane of `vault_id`.
 async fn start_control<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
     vault_id: [u8; 32],
     device: DeviceId,
 ) -> Result<Arc<Control>, CommandError> {
-    let started = start_control_node(app, vault_id, device).await;
-    network(app).note_keystore(started)
+    let started = start_control_node(app, slot, vault_id, device).await;
+    slot.network.note_keystore(started)
 }
 
 async fn start_control_node<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
     vault_id: [u8; 32],
     device: DeviceId,
 ) -> Result<Arc<Control>, CommandError> {
-    let net = network(app);
-    let mut slot = net.control.lock().await;
-    if let Some(control) = slot.as_ref() {
+    let net = &slot.network;
+    let mut control_guard = net.control.lock().await;
+    if let Some(control) = control_guard.as_ref() {
         return Ok(control.clone());
     }
     let endpoint = {
@@ -729,9 +820,7 @@ async fn start_control_node<R: Runtime>(
             .clone();
         MemberEndpoint::new(vault_id, &mut peers, addresses).map_err(network_error)?
     };
-    endpoint.set_blob_store(Some(osm_vault_core::BlobStore::for_vault(
-        &app.state::<AppState>().path,
-    )));
+    endpoint.set_blob_store(Some(osm_vault_core::BlobStore::for_vault(&slot.path)));
     let node = start_node(net.control_path(), device, &endpoint, node_options())
         .await
         .map_err(network_error)?;
@@ -753,18 +842,23 @@ async fn start_control_node<R: Runtime>(
     });
     let tasks = vec![
         tauri::async_runtime::spawn(serve_members(listener, endpoint, node, Some(sync))),
-        tauri::async_runtime::spawn(receive(app.clone(), control.clone(), incoming)),
-        tauri::async_runtime::spawn(watch(app.clone(), control.clone())),
+        tauri::async_runtime::spawn(receive(
+            app.clone(),
+            slot.clone(),
+            control.clone(),
+            incoming,
+        )),
+        tauri::async_runtime::spawn(watch(app.clone(), slot.clone(), control.clone())),
     ];
     *control
         .tasks
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = tasks;
-    *slot = Some(control.clone());
-    drop(slot);
+    *control_guard = Some(control.clone());
+    drop(control_guard);
     // The relay the vault named when it was last unlocked here, if any.
     let cached = net.peers.lock().await.relay_code().ok().flatten();
-    use_relay(app, &control, cached).await;
+    use_relay(slot, &control, cached).await;
     // Tell the members this device already knows where it listens now.
     let announcer = control.clone();
     let announce = tauri::async_runtime::spawn(async move {
@@ -780,8 +874,8 @@ async fn start_control_node<R: Runtime>(
 
 /// Stops the control plane and forgets a node that never joined one. Used
 /// when a join is abandoned.
-async fn abandon_control<R: Runtime>(app: &AppHandle<R>) {
-    let net = network(app);
+async fn abandon_control(slot: &VaultSlot) {
+    let net = &slot.network;
     if let Some(control) = net.control.lock().await.take() {
         control.stop().await;
     }
@@ -789,60 +883,71 @@ async fn abandon_control<R: Runtime>(app: &AppHandle<R>) {
     net.delete_control_database();
 }
 
-/// The port this device accepts its vault's members on.
+/// The port this device accepts its active vault's members on.
 #[cfg(test)]
 pub async fn listen_port<R: Runtime>(app: &AppHandle<R>) -> Option<u16> {
-    network(app).control().await?.endpoint.listen_port()
+    app.state::<AppState>()
+        .active_slot()
+        .network
+        .control()
+        .await?
+        .endpoint
+        .listen_port()
 }
 
 /// Records `address` as where this device last saw `device` listen.
 #[cfg(test)]
 pub async fn observe_address<R: Runtime>(app: &AppHandle<R>, device: &str, address: &str) {
-    let control = network(app).control().await.unwrap();
+    let control = app
+        .state::<AppState>()
+        .active_slot()
+        .network
+        .control()
+        .await
+        .unwrap();
     let device = device_id_from_bytes(parse_device(device).unwrap());
     control.endpoint.addresses().observe(device, address);
 }
 
-/// Stops this device's control plane, as closing the app does.
+/// Stops every slot's control plane, as closing the app does.
 #[cfg(test)]
 pub async fn shutdown<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(control) = network(app).control.lock().await.take() {
-        control.stop().await;
+    for (_, slot) in app.state::<AppState>().all_slots() {
+        if let Some(control) = slot.network.control.lock().await.take() {
+            control.stop().await;
+        }
     }
 }
 
-/// Stops this device's control plane and closes every database file the
+/// Stops every slot's control plane and closes every database file the
 /// simulated app opened, as ending the process does. Needed on Windows before
 /// another simulated app opens or moves files in the same folder.
 #[cfg(test)]
 pub async fn close_all<R: Runtime>(app: &AppHandle<R>) {
     crate::idle::disarm(app);
-    shutdown(app).await;
-    let state = app.state::<AppState>();
-    *state.vault.lock().await = None;
-    let net = &state.network;
-    if let Ok(in_memory) = PeerStore::open_in_memory() {
-        *net.peers.lock().await = in_memory;
+    for (_, slot) in app.state::<AppState>().all_slots() {
+        slot.network.shutdown().await;
+        *slot.vault.lock().await = None;
     }
-    if let Ok(in_memory) = InvitationStore::open_in_memory(InvitationPolicy::default()) {
-        *net.invitations.lock().await = in_memory;
-    }
-    *net.addresses
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = AddressBook::default();
 }
 
-/// At launch: resumes the control plane this device belongs to, locked or
-/// not, and clears what an abandoned join left behind.
+/// At launch: resumes the control plane for every configured vault slot,
+/// locked or not, and clears what any abandoned join left behind.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
+    for (_, slot) in app.state::<AppState>().all_slots() {
+        start_slot(app, slot);
+    }
+}
+
+/// Starts background sync and control-plane maintenance for one vault slot.
+pub(crate) fn start_slot<R: Runtime>(app: &AppHandle<R>, slot: Arc<VaultSlot>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let net = network(&app);
+        let net = &slot.network;
         let (unreadable, identity) = {
-            let app_state = app.state::<AppState>();
-            let vault = app_state.vault.lock().await;
+            let vault = slot.vault.lock().await;
             (
-                vault.is_none() && app_state.path.symlink_metadata().is_ok(),
+                vault.is_none() && slot.path.symlink_metadata().is_ok(),
                 vault
                     .as_ref()
                     .and_then(|vault| Some((vault.vault_id(), vault.device_id()?))),
@@ -863,18 +968,19 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         // The app stopped after learning this device was removed and
         // before it was reset: finish that.
         if net.is_removed() {
-            let _ = reset_removed(&app).await;
+            let _ = reset_removed(&app, &slot).await;
             return;
         }
         if !net.control_path().exists() {
             return;
         }
-        let control = match start_control(&app, vault_id, device_id_from_bytes(device)).await {
+        let control = match start_control(&app, &slot, vault_id, device_id_from_bytes(device)).await
+        {
             Ok(control) => control,
             Err(error) => {
                 // Left as it is, most likely a later version's: this
                 // device does not take part, and says why.
-                update_status(&app, |status| {
+                update_status(&app, &slot, |status| {
                     status.state = "error";
                     status.message = Some(if error.code.starts_with("keystore_") {
                         error.message
@@ -889,42 +995,42 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         // to no control plane: an in-place join was abandoned.
         let initialized = control.node.raft().is_initialized().await.unwrap_or(true);
         if !initialized && control.node.state().epoch == 0 {
-            abandon_control(&app).await;
+            abandon_control(&slot).await;
             return;
         }
-        maintain(&app, &control).await;
+        maintain(&app, &slot, &control).await;
     });
 }
 
-/// Runs the sync connections other members open to this device.
+/// Runs the sync connections other members open to this slot.
 async fn receive<R: Runtime>(
     app: AppHandle<R>,
+    slot: Arc<VaultSlot>,
     control: Arc<Control>,
     mut incoming: mpsc::Receiver<MemberSync>,
 ) {
     while let Some(connection) = incoming.recv().await {
-        update_status(&app, |status| status.state = "syncing");
+        update_status(&app, &slot, |status| status.state = "syncing");
         let peer = connection.device();
-        let state = app.state::<AppState>();
         let result = connection
-            .run_shared(&*state.vault, &control.node.state())
+            .run_shared(&*slot.vault, &control.node.state())
             .await;
         let ok = result.is_ok();
-        finish_sync(&app, result.map(|report| vec![report])).await;
+        finish_sync(&app, &slot, result.map(|report| vec![report])).await;
         if ok {
-            pull_missing_blobs_from_peer(&app, &control, peer).await;
+            pull_missing_blobs_from_peer(&app, &slot, &control, peer).await;
         }
     }
 }
 
 async fn pull_missing_blobs_from_peer<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &VaultSlot,
     control: &Control,
     device: DeviceId,
 ) {
-    let state = app.state::<AppState>();
     let needs_pull = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         vault
             .as_ref()
             .filter(|v| v.is_unlocked())
@@ -935,9 +1041,9 @@ async fn pull_missing_blobs_from_peer<R: Runtime>(
         return;
     }
     if let Ok(client) = control.endpoint.connect_blobs(device).await {
-        if let Ok(report) = client.pull_missing_shared(&*state.vault).await {
+        if let Ok(report) = client.pull_missing_shared(&*slot.vault).await {
             if report.downloaded > 0 {
-                let _ = app.emit("vault-changed", ());
+                emit_if_active(app, slot, "vault-changed", ());
             }
         }
     }
@@ -946,7 +1052,7 @@ async fn pull_missing_blobs_from_peer<R: Runtime>(
 /// Keeps the vault in line with committed membership: whenever applied
 /// state changes, and at intervals in case a member said this device was
 /// removed. Ends, stopping the control plane, once it was.
-async fn watch<R: Runtime>(app: AppHandle<R>, control: Arc<Control>) {
+async fn watch<R: Runtime>(app: AppHandle<R>, slot: Arc<VaultSlot>, control: Arc<Control>) {
     let mut applied = control.node.subscribe();
     loop {
         tokio::select! {
@@ -954,16 +1060,16 @@ async fn watch<R: Runtime>(app: AppHandle<R>, control: Arc<Control>) {
                 if changed.is_err() {
                     return;
                 }
-                maintain(&app, &control).await;
+                maintain(&app, &slot, &control).await;
             }
             _ = tokio::time::sleep(WATCH_INTERVAL) => {
                 if control.endpoint.told_removed() {
-                    maintain(&app, &control).await;
+                    maintain(&app, &slot, &control).await;
                 }
             }
         }
-        if network(&app).is_removed() {
-            // The reset that follows stops this device's control plane.
+        if slot.network.is_removed() {
+            // The reset that follows stops this slot's control plane.
             return;
         }
     }
@@ -973,18 +1079,17 @@ async fn watch<R: Runtime>(app: AppHandle<R>, control: Arc<Control>) {
 /// that only stops writes under a superseded key. Unlocked, it also takes
 /// in authors, removals, and epoch keys, then verifies what was received
 /// and waiting, and gives members the keys they lack.
-async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
-    let net = network(app);
+async fn maintain<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>, control: &Control) {
+    let net = &slot.network;
     let state = control.node.state();
     control.endpoint.forget_departed(&state);
-    let app_state = app.state::<AppState>();
     let mut removed = control.endpoint.told_removed();
     let mut grants = Vec::new();
     let mut vault_changed = false;
     let mut pending = None;
     let mut failure = None;
     {
-        let mut vault = app_state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         if let Some(vault) = vault.as_mut() {
             match control::reconcile(vault, &state) {
                 Ok(reconciled) => removed |= reconciled.removed,
@@ -1012,7 +1117,7 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
                     Err(error) => failure = Some(error.to_string()),
                 }
                 if vault_changed {
-                    app_state.rows_seen.keep_up(vault);
+                    slot.rows_seen.keep_up(vault);
                 }
                 if let Ok(Some(pq_reg)) = control::pq_key_registration_request(vault, &state) {
                     grants.push(pq_reg);
@@ -1026,7 +1131,7 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
                     && control.node.current_leader() == Some(control.device)
                     && vault.note_managed().unwrap_or(false)
                 {
-                    app_state.rows_seen.keep_up(vault);
+                    slot.rows_seen.keep_up(vault);
                 }
             }
         }
@@ -1036,10 +1141,10 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
     control.submit_grants_in_background(grants);
     if removed {
         net.mark_removed();
-        reset_soon(app);
+        reset_soon(app, slot.clone());
     }
     let devices = control.endpoint.sync_peers().len();
-    update_status(app, |status| {
+    update_status(app, slot, |status| {
         status.devices = devices;
         if let Some(pending) = pending {
             status.pending = pending;
@@ -1059,20 +1164,16 @@ async fn maintain<R: Runtime>(app: &AppHandle<R>, control: &Control) {
             status.state = "idle";
         }
     });
-    let _ = app.emit("devices-changed", ());
+    emit_if_active(app, slot, "devices-changed", ());
     if vault_changed {
-        let _ = app.emit("vault-changed", ());
+        emit_if_active(app, slot, "vault-changed", ());
     }
-    refresh_relay(app, control).await;
+    refresh_relay(slot, control).await;
 }
 
 /// Uses the relay `code` names, or none: starts, changes, or stops this
-/// device's use of it. A code that does not read as one is not used.
-async fn use_relay<R: Runtime>(
-    app: &AppHandle<R>,
-    control: &Control,
-    code: Option<Zeroizing<String>>,
-) {
+/// slot's use of it. A code that does not read as one is not used.
+async fn use_relay(slot: &VaultSlot, control: &Control, code: Option<Zeroizing<String>>) {
     let running = control
         .relay
         .lock()
@@ -1089,7 +1190,7 @@ async fn use_relay<R: Runtime>(
     let Ok(relay_code) = RelayCode::decode(&code) else {
         return;
     };
-    let Ok(identity) = network(app).peers.lock().await.transport_identity() else {
+    let Ok(identity) = slot.network.peers.lock().await.transport_identity() else {
         return;
     };
     let (relay, relayed) = Relay::start(relay_code, identity);
@@ -1110,13 +1211,12 @@ async fn use_relay<R: Runtime>(
     });
 }
 
-/// While the vault is unlocked, brings this device's relay in line with the
+/// While the vault is unlocked, brings this slot's relay in line with the
 /// vault's: keeps its code in the peer store for when the vault is locked,
 /// and uses it.
-async fn refresh_relay<R: Runtime>(app: &AppHandle<R>, control: &Control) {
+async fn refresh_relay(slot: &VaultSlot, control: &Control) {
     let wanted = {
-        let state = app.state::<AppState>();
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         match vault.as_ref().filter(|vault| vault.is_unlocked()) {
             Some(vault) => match (vault.relay(), vault.has_relay_setting()) {
                 (Ok(wanted), Ok(said)) if said || wanted.is_some() => wanted,
@@ -1128,12 +1228,12 @@ async fn refresh_relay<R: Runtime>(app: &AppHandle<R>, control: &Control) {
         }
     };
     {
-        let mut peers = network(app).peers.lock().await;
+        let mut peers = slot.network.peers.lock().await;
         if peers.relay_code().ok().flatten().as_deref() != wanted.as_deref() {
             let _ = peers.set_relay_code(wanted.as_deref().map(String::as_str));
         }
     }
-    use_relay(app, control, wanted).await;
+    use_relay(slot, control, wanted).await;
 }
 
 /// Sets the relay the vault's devices use, from the code `osm-relay`
@@ -1144,6 +1244,7 @@ pub async fn set_relay<R: Runtime>(
     code: Option<String>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = app.state::<AppState>().active_slot();
     let code = code
         .map(Zeroizing::new)
         .map(|code| Zeroizing::new(code.trim().to_owned()))
@@ -1155,26 +1256,28 @@ pub async fn set_relay<R: Runtime>(
         })?;
     }
     {
-        let state = app.state::<AppState>();
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault
             .as_mut()
             .filter(|vault| vault.is_unlocked())
             .ok_or_else(locked)?;
         vault.set_relay(code.as_deref().map(String::as_str))?;
     }
-    if let Some(control) = network(&app).control().await {
-        refresh_relay(&app, &control).await;
+    if let Some(control) = slot.network.control().await {
+        refresh_relay(&slot, &control).await;
     }
-    schedule_sync(&app);
-    let _ = app.emit("devices-changed", ());
+    schedule_sync_slot(&app, &slot);
+    emit_if_active(&app, &slot, "devices-changed", ());
     Ok(())
 }
 
 /// Founds the vault's control plane with this device as its first member.
-async fn found<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
-    let founded = found_control(app).await;
-    let net = network(app);
+async fn found<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
+) -> Result<Arc<Control>, CommandError> {
+    let founded = found_control(app, slot).await;
+    let net = &slot.network;
     if founded.is_ok() {
         // This device now holds the vault's control plane: a new vault's,
         // after starting over.
@@ -1183,12 +1286,14 @@ async fn found<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandEr
     net.note_keystore(founded)
 }
 
-async fn found_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
-    let net = network(app);
+async fn found_control<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
+) -> Result<Arc<Control>, CommandError> {
+    let net = &slot.network;
     let (vault_id, device, founding) = {
         // Both guards first: a `&Vault` cannot be held across an await.
-        let app_state = app.state::<AppState>();
-        let vault = app_state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let mut peers = net.peers.lock().await;
         let vault = vault
             .as_ref()
@@ -1198,7 +1303,7 @@ async fn found_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, C
         let founding = control::Founding::prepare(vault, &mut peers).map_err(network_error)?;
         (vault.vault_id(), device_id_from_bytes(device), founding)
     };
-    let control = start_control(app, vault_id, device).await?;
+    let control = start_control(app, slot, vault_id, device).await?;
     founding
         .commit(&control.node)
         .await
@@ -1210,15 +1315,15 @@ async fn found_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, C
         .await
         .clear_legacy_peers()
         .map_err(network_error)?;
-    maintain(app, &control).await;
+    maintain(app, slot, &control).await;
     Ok(control)
 }
 
 /// Whether this device was paired by an older build, before vaults had a
 /// control plane. The owner then chooses which of the two devices founds
 /// it; the other joins with the vault it has.
-async fn paired_before<R: Runtime>(app: &AppHandle<R>) -> bool {
-    network(app)
+async fn paired_before(slot: &VaultSlot) -> bool {
+    slot.network
         .peers
         .lock()
         .await
@@ -1228,15 +1333,18 @@ async fn paired_before<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// Sets this vault up for device management if nothing stands in the way:
 /// a vault that was never paired is founded here without asking.
-async fn ensure_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>> {
-    let net = network(app);
+async fn ensure_control<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
+) -> Option<Arc<Control>> {
+    let net = &slot.network;
     net.control_missing.store(false, Ordering::SeqCst);
     let joining = net.join.lock().await.is_some();
     let mut running = net.control().await;
     // A control database there that did not start at launch, as when the
     // keystore did not answer then, is started again: that founds nothing.
     if running.is_none() && !joining && !net.is_removed() && net.control_path().exists() {
-        running = restart_control(app).await;
+        running = restart_control(app, slot).await;
     }
     if let Some(control) = running {
         // Founding was interrupted before genesis: finish it, as this
@@ -1244,17 +1352,17 @@ async fn ensure_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>> 
         // made before control planes. Otherwise this genesis-less database
         // is not the vault's control plane.
         if control.node.state().epoch == 0 && !joining {
-            let owner_chose = paired_before(app).await;
-            if !may_found(app, owner_chose).await {
+            let owner_chose = paired_before(slot).await;
+            if !may_found(slot, owner_chose).await {
                 // Its node is not the vault's control plane: it stops, and
                 // takes nothing in.
                 if let Some(control) = net.control.lock().await.take() {
                     control.stop().await;
                 }
-                mark_control_missing(app).await;
+                mark_control_missing(slot).await;
                 return None;
             }
-            let _ = found(app).await;
+            let _ = found(app, slot).await;
         }
         return Some(control);
     }
@@ -1270,25 +1378,27 @@ async fn ensure_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>> 
     }
     // A pair made before control planes waits for the owner to choose
     // which device sets one up, unless the vault says it has one.
-    if paired_before(app).await && !is_managed(app).await {
+    if paired_before(slot).await && !is_managed(slot).await {
         return None;
     }
-    if !may_found(app, false).await {
-        mark_control_missing(app).await;
+    if !may_found(slot, false).await {
+        mark_control_missing(slot).await;
         return None;
     }
-    found(app).await.ok()
+    found(app, slot).await.ok()
 }
 
-/// Starts the control database this device has, founding nothing.
-async fn restart_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>> {
+/// Starts the control database this slot has, founding nothing.
+async fn restart_control<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
+) -> Option<Arc<Control>> {
     let (vault_id, device) = {
-        let app_state = app.state::<AppState>();
-        let vault = app_state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().filter(|vault| vault.is_unlocked())?;
         (vault.vault_id(), device_id_from_bytes(vault.device_id()?))
     };
-    start_control(app, vault_id, device).await.ok()
+    start_control(app, slot, vault_id, device).await.ok()
 }
 
 /// This device holds no control plane of a vault with other devices: it
@@ -1296,21 +1406,25 @@ async fn restart_control<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Control>>
 /// one, so that the owner confirming rows taken out of its file, the note
 /// among them, does not have the next unlock take it for a pair made
 /// before control planes.
-async fn mark_control_missing<R: Runtime>(app: &AppHandle<R>) {
-    network(app).control_missing.store(true, Ordering::SeqCst);
-    let app_state = app.state::<AppState>();
-    let mut vault = app_state.vault.lock().await;
+async fn mark_control_missing(slot: &VaultSlot) {
+    slot.network.control_missing.store(true, Ordering::SeqCst);
+    let mut vault = slot.vault.lock().await;
     if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
         if vault.note_managed().unwrap_or(false) {
-            app_state.rows_seen.keep_up(vault);
+            slot.rows_seen.keep_up(vault);
         }
     }
 }
 
-/// Whether a control plane runs on this device, for tests.
+/// Whether a control plane runs on the active slot, for tests.
 #[cfg(test)]
 pub(crate) async fn control_running<R: Runtime>(app: &AppHandle<R>) -> bool {
-    network(app).control().await.is_some()
+    app.state::<AppState>()
+        .active_slot()
+        .network
+        .control()
+        .await
+        .is_some()
 }
 
 /// Starts this device's control plane as a founding stopped before genesis
@@ -1318,10 +1432,10 @@ pub(crate) async fn control_running<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// writer of the folder put there.
 #[cfg(test)]
 pub(crate) async fn found_without_genesis<R: Runtime>(app: &AppHandle<R>) {
-    let net = network(app);
+    let slot = app.state::<AppState>().active_slot();
+    let net = &slot.network;
     let (vault_id, device, founding) = {
-        let app_state = app.state::<AppState>();
-        let vault = app_state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let mut peers = net.peers.lock().await;
         let vault = vault.as_ref().filter(|vault| vault.is_unlocked()).unwrap();
         let founding = control::Founding::prepare(vault, &mut peers).unwrap();
@@ -1331,7 +1445,7 @@ pub(crate) async fn found_without_genesis<R: Runtime>(app: &AppHandle<R>) {
             founding,
         )
     };
-    let control = start_control(app, vault_id, device).await.unwrap();
+    let control = start_control(app, &slot, vault_id, device).await.unwrap();
     founding
         .commit_membership_only(&control.node)
         .await
@@ -1341,9 +1455,8 @@ pub(crate) async fn found_without_genesis<R: Runtime>(app: &AppHandle<R>) {
 /// Whether the unlocked vault says its devices agree on its membership
 /// through a control plane, or cannot be taken at its word that they do
 /// not: a file whose rows were taken out may have lost the note.
-async fn is_managed<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let app_state = app.state::<AppState>();
-    let vault = app_state.vault.lock().await;
+async fn is_managed(slot: &VaultSlot) -> bool {
+    let vault = slot.vault.lock().await;
     vault
         .as_ref()
         .filter(|vault| vault.is_unlocked())
@@ -1360,9 +1473,8 @@ fn says_managed(vault: &osm_vault_core::Vault) -> bool {
 /// `owner_chose`, for a pair made before control planes, which the vault
 /// does not say has one. A vault of other devices whose control database
 /// is gone may hold an author the others removed while it was locked.
-async fn may_found<R: Runtime>(app: &AppHandle<R>, owner_chose: bool) -> bool {
-    let app_state = app.state::<AppState>();
-    let vault = app_state.vault.lock().await;
+async fn may_found(slot: &VaultSlot, owner_chose: bool) -> bool {
+    let vault = slot.vault.lock().await;
     let Some(vault) = vault.as_ref().filter(|vault| vault.is_unlocked()) else {
         return false;
     };
@@ -1375,49 +1487,49 @@ async fn may_found<R: Runtime>(app: &AppHandle<R>, owner_chose: bool) -> bool {
     alone || (owner_chose && !says_managed(vault))
 }
 
-/// After this device creates a vault: its control plane starts with this
-/// device as the only member. If that fails now, the next unlock does it.
-pub async fn after_create<R: Runtime>(app: &AppHandle<R>) {
-    network(app).clear_reset_note();
-    let _ = ensure_control(app).await;
+/// After this device creates a vault in `slot`: its control plane starts with
+/// this device as the only member. If that fails now, the next unlock does it.
+pub(crate) async fn after_create_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>) {
+    slot.network.clear_reset_note();
+    let _ = ensure_control(app, slot).await;
 }
 
-/// After unlock: the vault is first brought in line with committed
+/// After unlock in `slot`: the vault is first brought in line with committed
 /// membership, only then is what arrived while locked verified, and then
 /// this device catches up with the others. Rollback checking
 /// (`rows_seen.check`) already ran atomically under the unlock lock.
-pub async fn after_unlock<R: Runtime>(app: &AppHandle<R>) {
-    match ensure_control(app).await {
-        Some(control) => maintain(app, &control).await,
+pub(crate) async fn after_unlock_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>) {
+    match ensure_control(app, slot).await {
+        Some(control) => maintain(app, slot, &control).await,
         // A control database there but not running, as one that would not
         // open, one being joined, or a removed device's, is no control
         // plane to judge against: what arrived waits, unjudged. Joining
         // and resetting judge it when they finish.
-        None if network(app).control_path().exists() => {}
+        None if slot.network.control_path().exists() => {}
         // The vault's devices agree on its membership elsewhere: nothing
         // here can say who may write.
-        None if network(app).control_missing() => {}
+        None if slot.network.control_missing() => {}
         None => {
             // No control plane yet, so no membership to judge against.
-            let app_state = app.state::<AppState>();
-            let mut vault = app_state.vault.lock().await;
+            let mut vault = slot.vault.lock().await;
             if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
                 if vault
                     .process_staged()
                     .is_ok_and(|processed| processed.applied > 0 || processed.quarantined > 0)
                 {
-                    app_state.rows_seen.keep_up(vault);
+                    slot.rows_seen.keep_up(vault);
                 }
             }
         }
     }
-    let _ = app.emit("vault-changed", ());
-    schedule_sync(app);
+    emit_if_active(app, slot, "vault-changed", ());
+    schedule_sync_slot(app, slot);
 }
 
 /// Records how a sync ended, for one or more sessions.
 async fn finish_sync<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
     result: Result<Vec<osm_vault_peer::SyncReport>, osm_vault_peer::Error>,
 ) {
     let changed = result.as_ref().is_ok_and(|reports| {
@@ -1426,11 +1538,10 @@ async fn finish_sync<R: Runtime>(
             .any(|report| report.applied > 0 || report.quarantined > 0)
     });
     let unlocked = {
-        let state = app.state::<AppState>();
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         if let Some(vault) = vault.as_ref().filter(|vault| vault.is_unlocked()) {
             if changed {
-                state.rows_seen.keep_up(vault);
+                slot.rows_seen.keep_up(vault);
             }
             true
         } else {
@@ -1441,7 +1552,7 @@ async fn finish_sync<R: Runtime>(
         Ok(reports) => {
             let received: usize = reports.iter().map(|report| report.received).sum();
             let pending = reports.iter().map(|report| report.pending).max();
-            update_status(app, |status| {
+            update_status(app, slot, |status| {
                 if status.state == "removed" {
                     return;
                 }
@@ -1457,23 +1568,23 @@ async fn finish_sync<R: Runtime>(
                 }
             });
             if changed {
-                let _ = app.emit("vault-changed", ());
+                emit_if_active(app, slot, "vault-changed", ());
             }
             // What arrived may have set or changed the vault's relay.
-            if let Some(control) = network(app).control().await {
-                refresh_relay(app, &control).await;
+            if let Some(control) = slot.network.control().await {
+                refresh_relay(slot, &control).await;
             }
         }
         Err(osm_vault_peer::Error::Removed) => {
-            network(app).mark_removed();
-            update_status(app, |status| {
+            slot.network.mark_removed();
+            update_status(app, slot, |status| {
                 status.state = "removed";
                 status.message = Some("this device was removed from the vault".into());
             });
-            let _ = app.emit("devices-changed", ());
-            reset_soon(app);
+            emit_if_active(app, slot, "devices-changed", ());
+            reset_soon(app, slot.clone());
         }
-        Err(error) => update_status(app, |status| {
+        Err(error) => update_status(app, slot, |status| {
             if status.state != "removed" {
                 status.state = "error";
                 status.message = Some(error.to_string());
@@ -1482,9 +1593,12 @@ async fn finish_sync<R: Runtime>(
     }
 }
 
-/// Syncs with every other member. At most one round runs at a time.
-async fn sync_with_members<R: Runtime>(app: &AppHandle<R>) -> Result<(), CommandError> {
-    let net = network(app);
+/// Syncs `slot` with every other member. At most one round runs at a time.
+async fn sync_with_members<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
+) -> Result<(), CommandError> {
+    let net = &slot.network;
     if net.is_removed() {
         return Err(network_error(osm_vault_peer::Error::Removed));
     }
@@ -1505,14 +1619,13 @@ async fn sync_with_members<R: Runtime>(app: &AppHandle<R>) -> Result<(), Command
         .map(|device| hex(&device_id_to_bytes(*device)))
         .collect();
     if !peers.is_empty() {
-        update_status(app, |status| status.state = "syncing");
+        update_status(app, slot, |status| status.state = "syncing");
     }
     for device in peers {
         let session = async {
             let connection = control.endpoint.connect_sync(device).await?;
-            let state = app.state::<AppState>();
             connection
-                .run_shared(&*state.vault, &control.node.state())
+                .run_shared(&*slot.vault, &control.node.state())
                 .await
         };
         let id = hex(&device_id_to_bytes(device));
@@ -1520,7 +1633,7 @@ async fn sync_with_members<R: Runtime>(app: &AppHandle<R>) -> Result<(), Command
             Ok(report) => {
                 answered.push(id);
                 reports.push(report);
-                pull_missing_blobs_from_peer(app, &control, device).await;
+                pull_missing_blobs_from_peer(app, slot, &control, device).await;
             }
             Err(osm_vault_peer::Error::Removed)
                 if control.endpoint.told_removed()
@@ -1544,7 +1657,7 @@ async fn sync_with_members<R: Runtime>(app: &AppHandle<R>) -> Result<(), Command
             }
         }
     }
-    update_status(app, |status| {
+    update_status(app, slot, |status| {
         // A member that could not be reached this time stays as it was.
         status
             .replaced
@@ -1573,39 +1686,41 @@ async fn sync_with_members<R: Runtime>(app: &AppHandle<R>) -> Result<(), Command
     if control.endpoint.sync_peers().is_empty() && result.is_ok() {
         return Ok(());
     }
-    finish_sync(app, result).await;
+    finish_sync(app, slot, result).await;
     outcome
 }
 
-/// Syncs shortly after a local change. A newer change restarts the wait.
-pub fn schedule_sync<R: Runtime>(app: &AppHandle<R>) {
-    let net = network(app);
-    let generation = net.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
+/// Syncs `slot` shortly after a local change. A newer change restarts the wait.
+pub(crate) fn schedule_sync_slot<R: Runtime>(app: &AppHandle<R>, slot: &Arc<VaultSlot>) {
+    let generation = slot.network.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
+    let slot = slot.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SYNC_DELAY).await;
-        if network(&app).sync_generation.load(Ordering::SeqCst) == generation {
+        if slot.network.sync_generation.load(Ordering::SeqCst) == generation {
             // Every write of the owner's, and every unlock, leads here.
-            crate::rows_seen::keep_up(&app).await;
-            let _ = sync_with_members(&app).await;
-            crate::rows_seen::keep_up(&app).await;
+            crate::rows_seen::keep_up_slot(&slot).await;
+            let _ = sync_with_members(&app, &slot).await;
+            crate::rows_seen::keep_up_slot(&slot).await;
         }
     });
 }
 
+#[cfg(test)]
+pub fn schedule_sync<R: Runtime>(app: &AppHandle<R>) {
+    let slot = app.state::<AppState>().active_slot();
+    schedule_sync_slot(app, &slot);
+}
+
 #[tauri::command]
 pub async fn sync_status(state: tauri::State<'_, AppState>) -> Result<SyncStatus, CommandError> {
-    Ok(state
-        .network
-        .status
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone())
+    Ok(state.active_slot().network.status_snapshot())
 }
 
 #[tauri::command]
 pub async fn sync_now<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError> {
-    sync_with_members(&app).await
+    let slot = app.state::<AppState>().active_slot();
+    sync_with_members(&app, &slot).await
 }
 
 #[derive(Serialize)]
@@ -1715,9 +1830,9 @@ fn parse_device(text: &str) -> Result<[u8; 16], CommandError> {
 /// The vault's devices as committed membership records them.
 #[tauri::command]
 pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, CommandError> {
-    let net = network(&app);
-    let this_device = app
-        .state::<AppState>()
+    let slot = app.state::<AppState>().active_slot();
+    let net = &slot.network;
+    let this_device = slot
         .vault
         .lock()
         .await
@@ -1753,7 +1868,7 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
     let Some(control) = net.control().await else {
         return Ok(empty(if !has_vault {
             "none"
-        } else if paired_before(&app).await {
+        } else if paired_before(&slot).await {
             // Its choices stay, whatever the keystore said last: a choice
             // the keystore refuses says so when it is made.
             "paired-before"
@@ -1842,10 +1957,10 @@ pub async fn devices<R: Runtime>(app: AppHandle<R>) -> Result<DevicesInfo, Comma
     })
 }
 
-/// The running control plane of a vault that is unlocked and still a
+/// The running control plane of a vault slot that is unlocked and still a
 /// member, for commands that change membership.
-async fn member_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, CommandError> {
-    let net = network(app);
+async fn member_control(slot: &VaultSlot) -> Result<Arc<Control>, CommandError> {
+    let net = &slot.network;
     if net.is_removed() {
         return Err(network_error(osm_vault_peer::Error::Removed));
     }
@@ -1875,20 +1990,21 @@ async fn member_control<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Control>, 
 /// joins by invitation, keeping its vault.
 #[tauri::command]
 pub async fn found_control_plane<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError> {
-    let net = network(&app);
+    let slot = app.state::<AppState>().active_slot();
+    let net = &slot.network;
     if net.control().await.is_some() || net.join.lock().await.is_some() {
         return Err(CommandError {
             code: "already_managed",
             message: "device management is already set up or being joined".into(),
         });
     }
-    if !may_found(&app, true).await {
+    if !may_found(&slot, true).await {
         return Err(CommandError {
             code: "control_missing",
             message: "this vault's devices already agree on its membership through a control plane this device does not hold: start over from this device's copy".into(),
         });
     }
-    found(&app).await.map(|_| ())
+    found(&app, &slot).await.map(|_| ())
 }
 
 /// Removes a device: the others agree on it and move to a new key, which
@@ -1898,11 +2014,11 @@ pub async fn remove_device<R: Runtime>(
     device: String,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let control = member_control(&app).await?;
+    let slot = app.state::<AppState>().active_slot();
+    let control = member_control(&slot).await?;
     let device = parse_device(&device)?;
     let request = {
-        let app_state = app.state::<AppState>();
-        let vault = app_state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault
             .as_ref()
             .filter(|vault| vault.is_unlocked())
@@ -1912,7 +2028,7 @@ pub async fn remove_device<R: Runtime>(
     control::submit(&control.node, request)
         .await
         .map_err(network_error)?;
-    let _ = app.emit("devices-changed", ());
+    emit_if_active(&app, &slot, "devices-changed", ());
     Ok(())
 }
 
@@ -1920,7 +2036,8 @@ pub async fn remove_device<R: Runtime>(
 /// a key.
 #[tauri::command]
 pub async fn cancel_enrollment<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError> {
-    let control = member_control(&app).await?;
+    let slot = app.state::<AppState>().active_slot();
+    let control = member_control(&slot).await?;
     let pending = control
         .node
         .state()
@@ -1933,8 +2050,7 @@ pub async fn cancel_enrollment<R: Runtime>(app: AppHandle<R>) -> Result<(), Comm
             message: "no device is waiting to be enrolled".into(),
         })?;
     let request = {
-        let app_state = app.state::<AppState>();
-        let vault = app_state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault
             .as_ref()
             .filter(|vault| vault.is_unlocked())
@@ -1944,7 +2060,7 @@ pub async fn cancel_enrollment<R: Runtime>(app: AppHandle<R>) -> Result<(), Comm
     control::submit(&control.node, request)
         .await
         .map_err(network_error)?;
-    let _ = app.emit("devices-changed", ());
+    emit_if_active(&app, &slot, "devices-changed", ());
     Ok(())
 }
 
@@ -1954,10 +2070,10 @@ pub async fn cancel_enrollment<R: Runtime>(app: AppHandle<R>) -> Result<(), Comm
 /// post-quantum recipient key).
 #[tauri::command]
 pub async fn rotate_vault_key<R: Runtime>(app: AppHandle<R>) -> Result<u64, CommandError> {
-    let control = member_control(&app).await?;
+    let slot = app.state::<AppState>().active_slot();
+    let control = member_control(&slot).await?;
     let request = {
-        let app_state = app.state::<AppState>();
-        let vault = app_state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault
             .as_ref()
             .filter(|vault| vault.is_unlocked())
@@ -1967,9 +2083,9 @@ pub async fn rotate_vault_key<R: Runtime>(app: AppHandle<R>) -> Result<u64, Comm
     control::submit(&control.node, request)
         .await
         .map_err(network_error)?;
-    maintain(&app, &control).await;
+    maintain(&app, &slot, &control).await;
     let epoch = control.node.state().epoch;
-    let _ = app.emit("devices-changed", ());
+    emit_if_active(&app, &slot, "devices-changed", ());
     Ok(epoch)
 }
 
@@ -2002,8 +2118,9 @@ pub async fn recover_vault<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Recovered, CommandError> {
+    let slot = state.active_slot();
     let password = zeroize::Zeroizing::new(password);
-    let net = &state.network;
+    let net = &slot.network;
     if net.join.lock().await.is_some() {
         return Err(CommandError {
             code: "joining",
@@ -2025,8 +2142,8 @@ pub async fn recover_vault<R: Runtime>(
     // becomes the new vault's password. Offload Argon2id to the blocking pool
     // and verify rollback state inside the same lock before forking.
     {
-        let mut vault = state.vault.clone().lock_owned().await;
-        let path = state.path.clone();
+        let mut vault = slot.vault.clone().lock_owned().await;
+        let path = slot.path.clone();
         let verify_password = password.clone();
         vault = tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
             {
@@ -2048,7 +2165,7 @@ pub async fn recover_vault<R: Runtime>(
             message: error.to_string(),
         })??;
         if let Some(inner) = vault.as_mut() {
-            state.rows_seen.check(inner);
+            slot.rows_seen.check(inner);
             if inner.rows_changed() {
                 return Err(CommandError {
                     code: "rows_changed",
@@ -2069,7 +2186,7 @@ pub async fn recover_vault<R: Runtime>(
     // already has, then stop taking part in the old vault.
     if let Some(control) = net.control().await {
         if !net.is_removed() && !net.control_missing() {
-            maintain(&app, &control).await;
+            maintain(&app, &slot, &control).await;
         }
     }
     if let Some(control) = net.control.lock().await.take() {
@@ -2079,7 +2196,7 @@ pub async fn recover_vault<R: Runtime>(
     let directory = net.directory.clone();
     let (partial, complete) = (directory.join(RECOVERED_PARTIAL), directory.join(RECOVERED));
     let (recovery_key, report) = {
-        let vault = state.vault.clone().lock_owned().await;
+        let vault = slot.vault.clone().lock_owned().await;
         let fork_password = password.clone();
         tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
             let inner = vault
@@ -2105,7 +2222,7 @@ pub async fn recover_vault<R: Runtime>(
     };
 
     let archive = {
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         let archive = {
             let mut invitations = net.invitations.lock().await;
             let mut peers = net.peers.lock().await;
@@ -2113,10 +2230,10 @@ pub async fn recover_vault<R: Runtime>(
             // has its own transport identity and address book.
             *vault = None;
             with_stores_closed(net, &mut peers, &mut invitations, || {
-                replace_with_recovered(&state.path).map_err(storage_error)
+                replace_with_recovered(&slot.path).map_err(storage_error)
             })?
         };
-        let path = state.path.clone();
+        let path = slot.path.clone();
         let unlock_password = password.clone();
         let recovered =
             tokio::task::spawn_blocking(move || -> Result<osm_vault_core::Vault, CommandError> {
@@ -2129,8 +2246,8 @@ pub async fn recover_vault<R: Runtime>(
                 code: "storage",
                 message: error.to_string(),
             })??;
-        state.rows_seen.keep_up(&recovered);
-        state.biometric.disable(&state.path);
+        slot.rows_seen.keep_up(&recovered);
+        slot.biometric.disable(&slot.path);
         *vault = Some(recovered);
         archive
     };
@@ -2139,7 +2256,7 @@ pub async fn recover_vault<R: Runtime>(
     // The new vault is this device's alone: nothing of the old one's
     // control plane is missing from it.
     net.control_missing.store(false, Ordering::SeqCst);
-    update_status(&app, |status| {
+    update_status(&app, &slot, |status| {
         *status = SyncStatus {
             state: "local",
             ..SyncStatus::default()
@@ -2149,9 +2266,10 @@ pub async fn recover_vault<R: Runtime>(
     // vault is already the new one: if that cannot be done now, as when
     // the keystore does not answer, Devices says why and the next unlock
     // tries again, and the owner is still shown the new recovery key.
-    let _ = found(&app).await;
-    let _ = app.emit("vault-changed", ());
-    let _ = app.emit("devices-changed", ());
+    let _ = found(&app, &slot).await;
+    emit_if_active(&app, &slot, "vault-changed", ());
+    emit_if_active(&app, &slot, "devices-changed", ());
+    crate::workspaces::emit_workspaces_changed(&app);
     Ok(Recovered {
         recovery_key,
         items: report.items,
@@ -2177,24 +2295,24 @@ pub struct Restored {
     pub(crate) archive: String,
 }
 
-/// Makes a new vault on this device from a backup, for when no device of
+/// Makes a new vault in `slot` from a backup, for when no device of
 /// the vault is left to join from. The backup is restored as it was into an
 /// archive folder, with its history, and the new vault is made from what it
 /// shows, as starting over does: a new identity, new keys, and a new
 /// recovery key, with this device its first member. A device of the old
 /// vault that still exists is left behind as after starting over.
 ///
-/// Only a device without a vault restores, and not over a vault file that
+/// Only a slot without a vault restores, and not over a vault file that
 /// could not be opened: that is put away first ([`put_unreadable_away`]).
-pub async fn restore<R: Runtime>(
+pub(crate) async fn restore_slot<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
     backup: &Path,
     recovery: &osm_vault_core::RecoveryKey,
     password: &str,
 ) -> Result<Restored, CommandError> {
     crate::check_new_password(password)?;
-    let state = app.state::<AppState>();
-    let net = &state.network;
+    let net = &slot.network;
     if net.join.lock().await.is_some() {
         return Err(CommandError {
             code: "joining",
@@ -2202,21 +2320,21 @@ pub async fn restore<R: Runtime>(
         });
     }
     // Held throughout, so that no vault is made here meanwhile.
-    let mut vault = state.vault.clone().lock_owned().await;
+    let mut vault = slot.vault.clone().lock_owned().await;
     if vault.is_some() {
         return Err(CommandError {
             code: "vault_exists",
             message: "this device has a vault; only a device without one restores".into(),
         });
     }
-    if state.path.symlink_metadata().is_ok() {
+    if slot.path.symlink_metadata().is_ok() {
         return Err(unreadable_here());
     }
     let directory = net.directory.clone();
     let backup = backup.to_path_buf();
     let recovery = osm_vault_core::RecoveryKey::parse(&Zeroizing::new(recovery.to_string()))?;
     let password = Zeroizing::new(password.to_owned());
-    let vault_path = state.path.clone();
+    let vault_path = slot.path.clone();
     let (made, new_recovery_text, report, kept) =
         tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
             let kept = new_archive(&directory).map_err(storage_error)?;
@@ -2255,21 +2373,22 @@ pub async fn restore<R: Runtime>(
             code: "storage",
             message: error.to_string(),
         })??;
-    state.rows_seen.keep_up(&made);
+    slot.rows_seen.keep_up(&made);
     *vault = Some(made);
     drop(vault);
     crate::idle::arm_backstop(app);
-    update_status(app, |status| {
+    update_status(app, slot, |status| {
         *status = SyncStatus {
             state: "local",
             ..SyncStatus::default()
         }
     });
     // The new vault's control plane starts with this device alone.
-    state.biometric.disable(&state.path);
-    after_create(app).await;
-    let _ = app.emit("vault-changed", ());
-    let _ = app.emit("devices-changed", ());
+    slot.biometric.disable(&slot.path);
+    after_create_slot(app, slot).await;
+    emit_if_active(app, slot, "vault-changed", ());
+    emit_if_active(app, slot, "devices-changed", ());
+    crate::workspaces::emit_workspaces_changed(app);
     Ok(Restored {
         recovery_key: new_recovery_text,
         items: report.items,
@@ -2277,6 +2396,17 @@ pub async fn restore<R: Runtime>(
         held_left_behind: report.held_left_behind,
         archive: kept.to_string_lossy().into_owned(),
     })
+}
+
+#[cfg(test)]
+pub async fn restore<R: Runtime>(
+    app: &AppHandle<R>,
+    backup: &Path,
+    recovery: &osm_vault_core::RecoveryKey,
+    password: &str,
+) -> Result<Restored, CommandError> {
+    let slot = app.state::<AppState>().active_slot();
+    restore_slot(app, &slot, backup, recovery, password).await
 }
 
 fn unreadable_here() -> CommandError {
@@ -2287,23 +2417,24 @@ fn unreadable_here() -> CommandError {
 }
 
 /// Moves a vault file this device cannot open, with the files that belong
-/// to it, to an archive folder, leaving a device without a vault that can
+/// to it, to an archive folder, leaving a slot without a vault that can
 /// join, restore, or create one. Nothing is deleted. Returns the folder.
 #[tauri::command]
 pub async fn put_unreadable_away<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<String, CommandError> {
-    let net = &state.network;
-    let mut vault = state.vault.lock().await;
-    if vault.is_some() || state.path.symlink_metadata().is_err() {
+    let slot = state.active_slot();
+    let net = &slot.network;
+    let mut vault = slot.vault.lock().await;
+    if vault.is_some() || slot.path.symlink_metadata().is_err() {
         return Err(CommandError {
             code: "not_unreadable",
             message: "there is no vault file here that cannot be opened".into(),
         });
     }
     // If it opens now, it is used rather than moved.
-    if let Ok(opened) = osm_vault_core::Vault::open(&state.path) {
+    if let Ok(opened) = osm_vault_core::Vault::open(&slot.path) {
         *vault = Some(opened);
         return Err(CommandError {
             code: "opened",
@@ -2313,35 +2444,39 @@ pub async fn put_unreadable_away<R: Runtime>(
     let mut invitations = net.invitations.lock().await;
     let mut peers = net.peers.lock().await;
     let archive = with_stores_closed(net, &mut peers, &mut invitations, || {
-        archive_vault_files(&state.path, true).map_err(storage_error)
+        archive_vault_files(&slot.path, true).map_err(storage_error)
     })?;
     drop((vault, invitations, peers));
-    state.biometric.disable(&state.path);
-    let _ = app.emit("devices-changed", ());
+    slot.biometric.disable(&slot.path);
+    emit_if_active(&app, &slot, "devices-changed", ());
+    crate::workspaces::emit_workspaces_changed(&app);
     Ok(archive.to_string_lossy().into_owned())
 }
 
-/// Returns a removed device to the state of a device without a vault, so
+/// Returns a removed slot to the state of a slot without a vault, so
 /// that it can join again. Its copy of the vault, which the other devices
 /// no longer accept anything from, is moved to an archive folder, not
-/// deleted; the device then gets a new transport identity and, on joining,
+/// deleted; the slot then gets a new transport identity and, on joining,
 /// a new device identity. Returns the archive folder.
 ///
 /// This happens on its own as soon as the device learns that it was
 /// removed, and at the next launch if the app stopped before it finished.
-async fn reset_removed<R: Runtime>(app: &AppHandle<R>) -> Result<String, CommandError> {
-    put_copy_away(app, PutAway::Removed).await
+async fn reset_removed<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
+) -> Result<String, CommandError> {
+    put_copy_away(app, slot, PutAway::Removed).await
 }
 
-/// Stops taking part in the vault on this device and moves its copy and
-/// everything that belongs to it to an archive folder, leaving a device
+/// Stops taking part in the vault in `slot` and moves its copy and
+/// everything that belongs to it to an archive folder, leaving a slot
 /// without a vault. Returns the archive folder.
 async fn put_copy_away<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &Arc<VaultSlot>,
     reason: PutAway,
 ) -> Result<String, CommandError> {
-    let state = app.state::<AppState>();
-    let net = &state.network;
+    let net = &slot.network;
     if net.resetting.swap(true, Ordering::SeqCst) {
         return Err(CommandError {
             code: "resetting",
@@ -2361,7 +2496,7 @@ async fn put_copy_away<R: Runtime>(
         if let Some(control) = net.control.lock().await.take() {
             control.stop().await;
         }
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let mut invitations = net.invitations.lock().await;
         let mut peers = net.peers.lock().await;
         if vault.is_none() {
@@ -2373,34 +2508,34 @@ async fn put_copy_away<R: Runtime>(
         // Close every file before moving it.
         *vault = None;
         let archive = with_stores_closed(net, &mut peers, &mut invitations, || {
-            put_away(&state.path, reason).map_err(storage_error)
+            put_away(&slot.path, reason).map_err(storage_error)
         })?;
         Ok(archive.to_string_lossy().into_owned())
     }
     .await;
     net.resetting.store(false, Ordering::SeqCst);
     let archive = result?;
-    state.biometric.disable(&state.path);
+    slot.biometric.disable(&slot.path);
     net.clear_removed();
-    update_status(app, |status| {
+    update_status(app, slot, |status| {
         *status = SyncStatus {
             state: "local",
             ..SyncStatus::default()
         }
     });
-    let _ = app.emit("device-reset", archive.clone());
-    let _ = app.emit("vault-changed", ());
-    let _ = app.emit("devices-changed", ());
+    emit_if_active(app, slot, "device-reset", archive.clone());
+    emit_if_active(app, slot, "vault-changed", ());
+    emit_if_active(app, slot, "devices-changed", ());
     Ok(archive)
 }
 
-/// Resets this device in the background once it has learned that it was
-/// removed. If that fails, the device stays in the removed state, from
+/// Resets this slot in the background once it has learned that it was
+/// removed. If that fails, the slot stays in the removed state, from
 /// which the owner can ask for the reset again.
-fn reset_soon<R: Runtime>(app: &AppHandle<R>) {
+fn reset_soon<R: Runtime>(app: &AppHandle<R>, slot: Arc<VaultSlot>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = reset_removed(&app).await;
+        let _ = reset_removed(&app, &slot).await;
     });
 }
 
@@ -2408,13 +2543,14 @@ fn reset_soon<R: Runtime>(app: &AppHandle<R>) {
 /// removal did not go through.
 #[tauri::command]
 pub async fn reset_device<R: Runtime>(app: AppHandle<R>) -> Result<String, CommandError> {
-    if !network(&app).is_removed() {
+    let slot = app.state::<AppState>().active_slot();
+    if !slot.network.is_removed() {
         return Err(CommandError {
             code: "not_removed",
             message: "only a device that was removed from its vault can be reset".into(),
         });
     }
-    reset_removed(&app).await
+    reset_removed(&app, &slot).await
 }
 
 /// Puts this device's copy of its vault away at the owner's request, so
@@ -2434,8 +2570,9 @@ pub async fn leave_vault<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<String, CommandError> {
+    let slot = state.active_slot();
     let password = zeroize::Zeroizing::new(password);
-    let net = &state.network;
+    let net = &slot.network;
     if net.join.lock().await.is_some() {
         return Err(CommandError {
             code: "joining",
@@ -2456,14 +2593,14 @@ pub async fn leave_vault<R: Runtime>(
         // The password is the owner's confirmation. It is checked on a
         // second handle on the blocking pool, so a locked vault stays locked
         // if it is wrong and Argon2id does not starve async tasks.
-        let vault = state.vault.clone().lock_owned().await;
+        let vault = slot.vault.clone().lock_owned().await;
         if vault.is_none() {
             return Err(CommandError {
                 code: "vault_missing",
                 message: "this device has no vault".into(),
             });
         }
-        let path = state.path.clone();
+        let path = slot.path.clone();
         tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
             let _hold = vault;
             osm_vault_core::Vault::open(&path)?.unlock(&password)?;
@@ -2475,7 +2612,7 @@ pub async fn leave_vault<R: Runtime>(
             message: error.to_string(),
         })??;
     }
-    put_copy_away(&app, PutAway::Left).await
+    put_copy_away(&app, &slot, PutAway::Left).await
 }
 
 #[derive(Serialize)]
@@ -2503,13 +2640,14 @@ pub async fn start_invite<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<InviteInfo, CommandError> {
+    let slot = state.active_slot();
     let voting = if votes {
         Voting::Votes
     } else {
         Voting::WithoutVote
     };
-    let net = &state.network;
-    let control = member_control(&app).await?;
+    let net = &slot.network;
+    let control = member_control(&slot).await?;
     let relay_code = if away.unwrap_or(false) {
         let code = control
             .relay
@@ -2540,7 +2678,7 @@ pub async fn start_invite<R: Runtime>(
     let (listener, invitation) = {
         // Take every guard before borrowing the vault: a shared `&Vault`
         // cannot be held across an await. Order: vault, invitations, peers.
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let mut invitations = net.invitations.lock().await;
         let mut peers = net.peers.lock().await;
         let listener = PairingListener::listen(0, &mut peers).map_err(network_error)?;
@@ -2588,6 +2726,7 @@ pub async fn start_invite<R: Runtime>(
     let (decision, decided) = oneshot::channel();
     let task = tauri::async_runtime::spawn(wait_for_joiner(
         app.clone(),
+        slot.clone(),
         control,
         listener,
         token_digest,
@@ -2603,8 +2742,10 @@ pub async fn start_invite<R: Runtime>(
     Ok(info)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_joiner<R: Runtime>(
     app: AppHandle<R>,
+    slot: Arc<VaultSlot>,
     control: Arc<Control>,
     listener: PairingListener,
     token_digest: [u8; 32],
@@ -2616,6 +2757,7 @@ async fn wait_for_joiner<R: Runtime>(
         Duration::from_secs(MAX_INVITATION_TTL_SECS),
         pair_one(
             &app,
+            &slot,
             &control,
             &listener,
             voting,
@@ -2631,12 +2773,15 @@ async fn wait_for_joiner<R: Runtime>(
         })
     });
     // Ensure any unapproved/declined/expired token is permanently consumed.
-    let _ = network(&app)
+    let _ = slot
+        .network
         .invitations
         .lock()
         .await
         .revoke_by_digest(&token_digest, now());
-    let _ = app.emit(
+    emit_if_active(
+        &app,
+        &slot,
         "pairing-finished",
         PairingFinished {
             paired: outcome.is_ok(),
@@ -2644,8 +2789,8 @@ async fn wait_for_joiner<R: Runtime>(
             message: outcome.err().map(|error| error.message),
         },
     );
-    let _ = app.emit("devices-changed", ());
-    *network(&app).invite.lock().await = None;
+    emit_if_active(&app, &slot, "devices-changed", ());
+    *slot.network.invite.lock().await = None;
 }
 
 /// Reviews one joiner, asks the owner, and proposes the enrollment. It
@@ -2653,14 +2798,14 @@ async fn wait_for_joiner<R: Runtime>(
 /// was told; the joiner then catches up and becomes a member on its own.
 async fn pair_one<R: Runtime>(
     app: &AppHandle<R>,
+    slot: &VaultSlot,
     control: &Control,
     listener: &PairingListener,
     voting: Voting,
     relay: Option<&RelayCode>,
     decided: oneshot::Receiver<bool>,
 ) -> Result<(), CommandError> {
-    let state = app.state::<AppState>();
-    let net = &state.network;
+    let net = &slot.network;
     let gone = || CommandError {
         code: "locked",
         message: "unlock the vault to finish pairing".into(),
@@ -2668,7 +2813,7 @@ async fn pair_one<R: Runtime>(
     let pending: PendingJoin = loop {
         let incoming = listener.next_request().await.map_err(network_error)?;
         let challenged = {
-            let vault = state.vault.lock().await;
+            let vault = slot.vault.lock().await;
             let invitations = net.invitations.lock().await;
             let mut peers = net.peers.lock().await;
             let vault = vault.as_ref().ok_or_else(gone)?;
@@ -2681,14 +2826,14 @@ async fn pair_one<R: Runtime>(
             break pending;
         }
     };
-    let _ = app.emit("pairing-code", pending.sas());
+    emit_if_active(app, slot, "pairing-code", pending.sas());
     // Nothing is locked while the owner compares the codes.
     if !decided.await.unwrap_or(false) {
         let _ = pending.decline().await;
         return Err(network_error(osm_vault_peer::Error::NotConfirmed));
     }
     let (proposal, approved) = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let mut invitations = net.invitations.lock().await;
         let vault = vault
             .as_ref()
@@ -2722,7 +2867,7 @@ async fn pair_one<R: Runtime>(
             error @ (osm_vault_peer::Error::UnvouchedMembership | osm_vault_peer::Error::Timeout),
         ) => {
             let cancel = {
-                let vault = state.vault.lock().await;
+                let vault = slot.vault.lock().await;
                 vault
                     .as_ref()
                     .filter(|vault| vault.is_unlocked())
@@ -2765,9 +2910,10 @@ pub async fn confirm_invite(
     accept: bool,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     // Check and release `vault` before locking `invite` (avoiding ABBA with
     // `start_invite`).
-    if !state
+    if !slot
         .vault
         .lock()
         .await
@@ -2776,7 +2922,7 @@ pub async fn confirm_invite(
     {
         return Err(locked());
     }
-    let mut invite = state.network.invite.lock().await;
+    let mut invite = slot.network.invite.lock().await;
     let decision = invite
         .as_mut()
         .and_then(|invite| invite.decision.take())
@@ -2790,9 +2936,10 @@ pub async fn confirm_invite(
 
 #[tauri::command]
 pub async fn cancel_invite(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    if let Some(invite) = state.network.invite.lock().await.take() {
+    let slot = state.active_slot();
+    if let Some(invite) = slot.network.invite.lock().await.take() {
         invite.task.abort();
-        let _ = state
+        let _ = slot
             .network
             .invitations
             .lock()
@@ -2810,8 +2957,8 @@ pub struct JoinInfo {
     pub(crate) keeps_vault: bool,
 }
 
-/// Connects to the inviting device from an invitation code. A device
-/// without a vault joins as a new device. A device that was paired by an
+/// Connects to the inviting device from an invitation code. A slot
+/// without a vault joins as a new device. A slot that was paired by an
 /// older build joins with the vault it has, which must be unlocked.
 #[tauri::command]
 pub async fn join_start<R: Runtime>(
@@ -2819,11 +2966,12 @@ pub async fn join_start<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<JoinInfo, CommandError> {
+    let slot = state.active_slot();
     // An invitation holds a bearer token.
     let code = zeroize::Zeroizing::new(code);
-    let net = &state.network;
+    let net = &slot.network;
     if net.join.lock().await.take().is_some() {
-        abandon_control(&app).await;
+        abandon_control(&slot).await;
     }
     if net.control().await.is_some() {
         return Err(CommandError {
@@ -2833,7 +2981,7 @@ pub async fn join_start<R: Runtime>(
     }
     let invitation = Invitation::decode(&code).map_err(network_error)?;
     let (prepared, keeps_vault) = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let mut peers = net.peers.lock().await;
         match vault.as_ref() {
             None => (PreparedJoin::new(invitation, &mut peers, now()), false),
@@ -2861,7 +3009,7 @@ pub async fn join_start<R: Runtime>(
     // up to date. It accepts no one until the inviting device names the
     // members.
     let joiner = connection.joiner();
-    let control = start_control(&app, joiner.vault_id(), joiner.control_device()).await?;
+    let control = start_control(&app, &slot, joiner.vault_id(), joiner.control_device()).await?;
     if let (Some((relay, relayed)), Some(code)) = (relay, relay_code) {
         // Kept in memory while the join lasts, and in the peer store once it
         // has succeeded (`join_finish`): a join that is given up, or quit,
@@ -2888,7 +3036,7 @@ pub async fn join_start<R: Runtime>(
         connection,
         control,
     });
-    let _ = app.emit("devices-changed", ());
+    emit_if_active(&app, &slot, "devices-changed", ());
     Ok(JoinInfo { sas, keeps_vault })
 }
 
@@ -2902,8 +3050,9 @@ pub async fn join_finish<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     let password = password.map(zeroize::Zeroizing::new);
-    let net = &state.network;
+    let net = &slot.network;
     let keeps_vault = match net.join.lock().await.as_ref() {
         Some(join) => join.connection.joiner().has_vault(),
         None => {
@@ -2927,10 +3076,10 @@ pub async fn join_finish<R: Runtime>(
             message: "start joining with an invitation code first".into(),
         });
     };
-    let joined = finish_join(&app, connection, &control, &password).await;
+    let joined = finish_join(&slot, connection, &control, &password).await;
     if let Err(error) = joined {
-        abandon_control(&app).await;
-        let _ = app.emit("devices-changed", ());
+        abandon_control(&slot).await;
+        emit_if_active(&app, &slot, "devices-changed", ());
         return Err(error);
     }
     net.clear_reset_note();
@@ -2946,22 +3095,23 @@ pub async fn join_finish<R: Runtime>(
         let _ = net.peers.lock().await.set_relay_code(Some(&code));
     }
     crate::idle::arm_backstop(&app);
-    maintain(&app, &control).await;
+    maintain(&app, &slot, &control).await;
+    crate::workspaces::emit_workspaces_changed(&app);
     // Fetch the vault's contents right away.
     let sync_app = app.clone();
+    let sync_slot = slot.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = sync_with_members(&sync_app).await;
+        let _ = sync_with_members(&sync_app, &sync_slot).await;
     });
     Ok(())
 }
 
-async fn finish_join<R: Runtime>(
-    app: &AppHandle<R>,
+async fn finish_join(
+    slot: &VaultSlot,
     connection: PairingConnection,
     control: &Control,
     password: &str,
 ) -> Result<(), CommandError> {
-    let state = app.state::<AppState>();
     let (joiner, grant) = connection
         .receive_enrollment()
         .await
@@ -2986,7 +3136,7 @@ async fn finish_join<R: Runtime>(
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     let committed = control.node.state();
-    let mut vault = state.vault.lock().await;
+    let mut vault = slot.vault.lock().await;
     if joiner.has_vault() {
         let vault = vault
             .as_mut()
@@ -2995,8 +3145,7 @@ async fn finish_join<R: Runtime>(
         joiner
             .finish_in_place(&grant, true, &committed, vault)
             .map_err(network_error)?;
-        state
-            .network
+        slot.network
             .peers
             .lock()
             .await
@@ -3004,14 +3153,14 @@ async fn finish_join<R: Runtime>(
             .map_err(network_error)?;
     } else {
         drop(vault);
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         if vault.is_some() {
             return Err(CommandError {
                 code: "vault_exists",
                 message: "this device already has a vault".into(),
             });
         }
-        let path = state.path.clone();
+        let path = slot.path.clone();
         let password = Zeroizing::new(password.to_owned());
         let enrolled = tokio::task::spawn_blocking(move || {
             joiner
@@ -3023,8 +3172,8 @@ async fn finish_join<R: Runtime>(
             code: "storage",
             message: error.to_string(),
         })??;
-        state.rows_seen.keep_up(&enrolled);
-        state.biometric.disable(&state.path);
+        slot.rows_seen.keep_up(&enrolled);
+        slot.biometric.disable(&slot.path);
         *vault = Some(enrolled);
     }
     Ok(())
@@ -3035,9 +3184,10 @@ pub async fn cancel_join<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
-    if state.network.join.lock().await.take().is_some() {
-        abandon_control(&app).await;
-        let _ = app.emit("devices-changed", ());
+    let slot = state.active_slot();
+    if slot.network.join.lock().await.take().is_some() {
+        abandon_control(&slot).await;
+        emit_if_active(&app, &slot, "devices-changed", ());
     }
     Ok(())
 }

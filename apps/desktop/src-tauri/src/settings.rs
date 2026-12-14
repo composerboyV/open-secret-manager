@@ -208,30 +208,37 @@ fn write(vault: &Path, settings: &Settings) -> Result<(), CommandError> {
 
 #[tauri::command]
 pub fn settings(state: tauri::State<'_, AppState>) -> Settings {
-    read(&state.path)
+    read(&state.settings_anchor())
+}
+
+async fn require_unlocked(state: &AppState) -> Result<(), CommandError> {
+    for (_, slot) in state.all_slots() {
+        if slot
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(osm_vault_core::Vault::is_unlocked)
+        {
+            return Ok(());
+        }
+    }
+    Err(CommandError {
+        code: "locked",
+        message: "vault is locked".into(),
+    })
 }
 
 /// Sets how many minutes without activity lock the vault: one of
-/// [`AUTO_LOCK_CHOICES`]. Requires the vault to be unlocked.
+/// [`AUTO_LOCK_CHOICES`]. Requires at least one vault to be unlocked.
 #[tauri::command]
 pub async fn set_auto_lock<R: tauri::Runtime>(
     minutes: u32,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle<R>,
 ) -> Result<Settings, CommandError> {
-    if !state
-        .vault
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(osm_vault_core::Vault::is_unlocked)
-    {
-        return Err(CommandError {
-            code: "locked",
-            message: "vault is locked".into(),
-        });
-    }
-    let updated = set_auto_lock_at(&state.path, minutes)?;
+    require_unlocked(&state).await?;
+    let updated = set_auto_lock_at(&state.settings_anchor(), minutes)?;
     crate::idle::arm_backstop(&app);
     Ok(updated)
 }
@@ -251,26 +258,15 @@ pub(crate) fn set_auto_lock_at(vault: &Path, minutes: u32) -> Result<Settings, C
     Ok(settings)
 }
 
-/// Sets what the generator makes, from now on in this window. Requires the
-/// vault to be unlocked.
+/// Sets what the generator makes, from now on in this window. Requires at
+/// least one vault to be unlocked.
 #[tauri::command]
 pub async fn set_generator(
     choice: GeneratorChoice,
     state: tauri::State<'_, AppState>,
 ) -> Result<Settings, CommandError> {
-    if !state
-        .vault
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(osm_vault_core::Vault::is_unlocked)
-    {
-        return Err(CommandError {
-            code: "locked",
-            message: "vault is locked".into(),
-        });
-    }
-    set_generator_at(&state.path, choice)
+    require_unlocked(&state).await?;
+    set_generator_at(&state.settings_anchor(), choice)
 }
 
 pub(crate) fn set_generator_at(
@@ -297,25 +293,14 @@ pub(crate) fn set_generator_at(
 
 /// Sets whether a login's current one-time (TOTP) code is automatically copied
 /// to the clipboard for 30 seconds after filling that login in a browser.
-/// Requires the vault to be unlocked.
+/// Requires at least one vault to be unlocked.
 #[tauri::command]
 pub async fn set_copy_totp_on_fill(
     enabled: bool,
     state: tauri::State<'_, AppState>,
 ) -> Result<Settings, CommandError> {
-    if !state
-        .vault
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(osm_vault_core::Vault::is_unlocked)
-    {
-        return Err(CommandError {
-            code: "locked",
-            message: "vault is locked".into(),
-        });
-    }
-    set_copy_totp_on_fill_at(&state.path, enabled)
+    require_unlocked(&state).await?;
+    set_copy_totp_on_fill_at(&state.settings_anchor(), enabled)
 }
 
 pub(crate) fn set_copy_totp_on_fill_at(
@@ -332,25 +317,14 @@ pub(crate) fn set_copy_totp_on_fill_at(
 
 /// Sets whether this computer may check GitHub Releases once every 24 hours for
 /// a newer desktop release (ADR-0003). Default `false`; never downloads or
-/// installs anything automatically. Requires the vault to be unlocked.
+/// installs anything automatically. Requires at least one vault to be unlocked.
 #[tauri::command]
 pub async fn set_check_updates_periodically(
     enabled: bool,
     state: tauri::State<'_, AppState>,
 ) -> Result<Settings, CommandError> {
-    if !state
-        .vault
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(osm_vault_core::Vault::is_unlocked)
-    {
-        return Err(CommandError {
-            code: "locked",
-            message: "vault is locked".into(),
-        });
-    }
-    set_check_updates_periodically_at(&state.path, enabled)
+    require_unlocked(&state).await?;
+    set_check_updates_periodically_at(&state.settings_anchor(), enabled)
 }
 
 pub(crate) fn set_check_updates_periodically_at(

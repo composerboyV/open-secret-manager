@@ -11,9 +11,16 @@ import Security
 /// without re-enrolling. The app and its AutoFill extension share the item
 /// through their app group.
 struct BiometricUnlock {
+    static let defaultSlotId = "default"
     private static let service = "org.opensecretmanager.device-password"
     static let wrappingKeyPrefix = Data("wrapping-key-v1:".utf8)
     static let wrappingKeyLength = 32
+
+    let slotId: String
+
+    init(slotId: String = Self.defaultSlotId) {
+        self.slotId = slotId
+    }
 
     /// Secret decoded from the keychain payload after biometric verification.
     enum Secret: Equatable {
@@ -23,11 +30,15 @@ struct BiometricUnlock {
         case legacyPassword(String)
     }
 
+    var accountName: String {
+        slotId == Self.defaultSlotId ? "device" : "device-\(slotId)"
+    }
+
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: "device",
+            kSecAttrAccount as String: accountName,
             kSecAttrAccessGroup as String: DeviceFolder.appGroup,
         ]
     }

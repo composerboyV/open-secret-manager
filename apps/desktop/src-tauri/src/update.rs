@@ -610,7 +610,7 @@ pub async fn download_and_verify_update(
         .await
         .map_err(update_error)?;
 
-    let staging_dir = create_private_staging_dir(&state.path)?;
+    let staging_dir = create_private_staging_dir(&state.settings_anchor())?;
     let part_path = staging_dir.join(format!("{}.part", meta.verified.artifact_name));
     let _ = fs::remove_file(&part_path);
 

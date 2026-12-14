@@ -12,6 +12,8 @@ pub mod identity;
 mod import;
 mod model;
 pub mod passkey;
+#[cfg(feature = "sqlite")]
+pub mod registry;
 mod shared;
 pub mod standalone;
 #[cfg(feature = "sqlite")]
@@ -39,6 +41,12 @@ pub use model::{
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};
+#[cfg(feature = "sqlite")]
+pub use registry::{
+    sanitize_vault_name, validate_badge_color, validate_slot_id, VaultRegistry, VaultSlotMeta,
+    DEFAULT_BADGE_COLOR, DEFAULT_SLOT_ID, DEFAULT_VAULT_NAME, MAX_VAULT_NAME_CHARS,
+    MAX_VAULT_SLOTS, REGISTRY_FILE_NAME, VAULTS_SUBDIR, VAULT_BADGE_COLORS, VAULT_FILE_NAME,
+};
 pub use shared::{
     verify_pairing_signature, EncryptedRevision, EnrollmentMaterial, PendingDevice, BACKUPS_ID,
     CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,

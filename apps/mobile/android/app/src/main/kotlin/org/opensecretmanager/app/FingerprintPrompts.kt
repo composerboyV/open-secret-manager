@@ -12,11 +12,19 @@ import androidx.fragment.app.FragmentActivity
  */
 class FingerprintPrompts(
     private val activity: FragmentActivity,
-    private val biometric: BiometricUnlock,
+    private val biometricProvider: () -> BiometricUnlock,
     private val session: VaultSession,
     private val asker: String? = null,
     private val onUnlocked: (() -> Unit)? = null,
 ) {
+    constructor(
+        activity: FragmentActivity,
+        biometric: BiometricUnlock,
+        session: VaultSession,
+        asker: String? = null,
+        onUnlocked: (() -> Unit)? = null,
+    ) : this(activity, { biometric }, session, asker, onUnlocked)
+
     /** A prompt is shown: another would cancel it. */
     private var prompting = false
 
@@ -72,6 +80,7 @@ class FingerprintPrompts(
     }
 
     fun unlock() {
+        val biometric = biometricProvider()
         val cipher = biometric.cipherToRead() ?: run {
             session.notify(trText("Unlock with the password once: the fingerprints on this phone changed"))
             return
@@ -90,6 +99,7 @@ class FingerprintPrompts(
             wrappingKey.fill(0)
             return
         }
+        val biometric = biometricProvider()
         val cipher = try {
             biometric.cipherToStore()
         } catch (error: Exception) {

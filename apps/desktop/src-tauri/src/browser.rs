@@ -522,19 +522,40 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         }
     }
 
-    // A page's sign-in the unlocked vault holds no passkey for is the
-    // browser's own to answer. A vault that is busy, or locked, cannot say.
+    // A page's sign-in that no unlocked vault holds a passkey for is the
+    // browser's own to answer. Locked vaults are never queried or auto-prompted;
+    // when zero vaults are unlocked or a vault lock is contended, return `None`.
     let vault_of = app.clone();
     browser
         .desk
         .answer_sign_ins_with(Box::new(move |rp_id, allowed| {
             let state = vault_of.state::<AppState>();
-            let vault = state.vault.try_lock().ok()?;
-            let vault = vault.as_ref().filter(|vault| vault.is_unlocked())?;
-            vault
-                .passkeys_for(rp_id, allowed)
-                .ok()
-                .map(|found| !found.is_empty())
+            let mut any_unlocked = false;
+            let mut any_busy = false;
+            for (_, slot) in state.all_slots() {
+                match slot.vault.try_lock() {
+                    Ok(guard) => {
+                        if let Some(vault) = guard.as_ref().filter(|vault| vault.is_unlocked()) {
+                            any_unlocked = true;
+                            if vault
+                                .passkeys_for(rp_id, allowed)
+                                .ok()
+                                .is_some_and(|found| !found.is_empty())
+                            {
+                                return Some(true);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        any_busy = true;
+                    }
+                }
+            }
+            if any_unlocked && !any_busy {
+                Some(false)
+            } else {
+                None
+            }
         }));
 
     let mut changes = browser.desk.changes();
@@ -625,6 +646,16 @@ fn step_back<R: Runtime>(app: &AppHandle<R>, request_id: &str) {
     }
 }
 
+/// An unlocked vault that can receive a newly saved login or passkey.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlockedVaultChoice {
+    pub(crate) slot_id: String,
+    pub(crate) name: String,
+    pub(crate) badge_color: String,
+    pub(crate) session: String,
+}
+
 /// A login the owner may choose. Its password is not here.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -637,6 +668,10 @@ pub struct FillLogin {
     conflict: bool,
     /// The login has a TOTP (one-time code) secret.
     pub(crate) has_totp: bool,
+    pub(crate) slot_id: String,
+    pub(crate) vault_name: String,
+    pub(crate) vault_color: String,
+    pub(crate) session: String,
 }
 
 /// A login that is not offered although its address names the same host,
@@ -648,6 +683,9 @@ pub struct NotOffered {
     url: String,
     /// `no_scheme` (the address lacks `https://`) or `not_https`.
     pub(crate) reason: &'static str,
+    pub(crate) slot_id: String,
+    pub(crate) vault_name: String,
+    pub(crate) vault_color: String,
 }
 
 /// A card the owner may choose. Its number is not here, but for the last
@@ -659,6 +697,10 @@ pub struct FillCard {
     title: String,
     brand: Option<String>,
     ending: Option<String>,
+    pub(crate) slot_id: String,
+    pub(crate) vault_name: String,
+    pub(crate) vault_color: String,
+    pub(crate) session: String,
 }
 
 /// A document a card's request would fill, and what of the card goes there.
@@ -685,6 +727,10 @@ pub struct CardAsked {
 pub struct FillIdentity {
     pub(crate) id: String,
     title: String,
+    pub(crate) slot_id: String,
+    pub(crate) vault_name: String,
+    pub(crate) vault_color: String,
+    pub(crate) session: String,
 }
 
 /// What an identity's request asks.
@@ -705,6 +751,10 @@ pub struct FillPasskey {
     pub(crate) credential_id: String,
     user_name: String,
     user_display_name: String,
+    pub(crate) slot_id: String,
+    pub(crate) vault_name: String,
+    pub(crate) vault_color: String,
+    pub(crate) session: String,
 }
 
 /// What a page's request for a passkey asks.
@@ -722,7 +772,7 @@ pub struct PasskeyAsked {
     /// `required`, `preferred`, or `discouraged`: whether the site asks the
     /// owner to be verified.
     verification: &'static str,
-    /// To sign in: the passkeys the vault holds for the site.
+    /// To sign in: the passkeys unlocked vaults hold for the site.
     pub(crate) passkeys: Vec<FillPasskey>,
     /// For a new passkey: the logins of the site it may go on.
     pub(crate) logins: Vec<FillLogin>,
@@ -731,7 +781,7 @@ pub struct PasskeyAsked {
     owner_check: bool,
 }
 
-/// A login in the vault whose stored address does not match the page's exact
+/// A login in a vault whose stored address does not match the page's exact
 /// origin, offered only on explicit owner choice with a mismatch warning.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -745,6 +795,10 @@ pub struct OtherLogin {
     pub(crate) same_site: bool,
     /// The login has a TOTP (one-time code) secret.
     pub(crate) has_totp: bool,
+    pub(crate) slot_id: String,
+    pub(crate) vault_name: String,
+    pub(crate) vault_color: String,
+    pub(crate) session: String,
 }
 
 /// Hints from a browser sign-up or change-password form.
@@ -774,8 +828,8 @@ pub struct FillAsked {
     pub(crate) origin: String,
     browser: &'static str,
     seconds_left: u64,
-    /// Names the unlock the logins were listed under; `None` while the
-    /// vault is locked or missing. Handed back with the owner's choice.
+    /// Names the default target unlock session (active vault if unlocked, else
+    /// first unlocked vault); `None` when no vault is unlocked.
     pub(crate) session: Option<String>,
     pub(crate) logins: Vec<FillLogin>,
     pub(crate) other_logins: Vec<OtherLogin>,
@@ -790,11 +844,24 @@ pub struct FillAsked {
     pub(crate) sign_up: Option<SignUpAsked>,
     /// For a captured login waiting to be saved or updated (`save_request` v3).
     pub(crate) save: Option<SaveAsked>,
+    /// Configured vaults on this device that are currently locked and therefore
+    /// not searched (quiet UI hint; never sent to the browser extension).
+    pub(crate) locked_vault_count: usize,
+    /// All currently unlocked vaults in display order, for target selection on
+    /// save / sign-up / passkey creation.
+    pub(crate) unlocked_vaults: Vec<UnlockedVaultChoice>,
+    /// Preferred destination slot when saving/creating (`active` slot if
+    /// unlocked, otherwise the first unlocked slot).
+    pub(crate) default_target_slot_id: Option<String>,
 }
 
 /// Logins whose address would have the page's origin if it were written
 /// with `https://`. They cannot be filled; this only lets the app say why.
-fn not_offered(vault: &Vault, origin: &str) -> Vec<NotOffered> {
+fn not_offered(
+    vault: &Vault,
+    origin: &str,
+    meta: &osm_vault_core::VaultSlotMeta,
+) -> Vec<NotOffered> {
     let Some(origin) = Origin::parse(origin) else {
         return Vec::new();
     };
@@ -816,6 +883,9 @@ fn not_offered(vault: &Vault, origin: &str) -> Vec<NotOffered> {
                     title: item.title.clone(),
                     url: item.url.clone(),
                     reason,
+                    slot_id: meta.slot_id.clone(),
+                    vault_name: meta.name.clone(),
+                    vault_color: meta.badge_color.clone(),
                 }
             })
         })
@@ -830,6 +900,8 @@ fn other_logins(
     vault: &Vault,
     origin: &str,
     offered: &[osm_vault_core::ItemSummary],
+    meta: &osm_vault_core::VaultSlotMeta,
+    session: &str,
 ) -> Vec<OtherLogin> {
     let Ok(items) = vault.list() else {
         return Vec::new();
@@ -837,7 +909,7 @@ fn other_logins(
     let page_site = osm_vault_core::health::registrable_site(origin);
     let offered_ids: std::collections::HashSet<&str> =
         offered.iter().map(|item| item.id.as_str()).collect();
-    let mut others: Vec<OtherLogin> = items
+    items
         .into_iter()
         .filter(|item| item.kind == ItemKind::Login && !offered_ids.contains(item.id.as_str()))
         .map(|item| {
@@ -852,44 +924,150 @@ fn other_logins(
                 conflict: item.conflict,
                 same_site,
                 has_totp: item.has_totp,
+                slot_id: meta.slot_id.clone(),
+                vault_name: meta.name.clone(),
+                vault_color: meta.badge_color.clone(),
+                session: session.to_owned(),
             }
         })
-        .collect();
-    others.sort_by(|a, b| {
+        .collect()
+}
+
+/// The request waiting for the owner, if there is one. Aggregates candidates
+/// across every simultaneously unlocked vault slot in registry order, while
+/// never touching or prompting locked slots.
+#[tauri::command]
+pub async fn fill_request(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<FillAsked>, CommandError> {
+    let Some(base) = state.browser.desk.choices(None)? else {
+        return Ok(None);
+    };
+    state.browser.note_shown(&base.request_id);
+
+    let active_id = state.active_slot_id();
+    let ordered = state.all_slots();
+    let mut locked_vault_count = 0usize;
+    let mut unlocked_vaults = Vec::new();
+    let mut logins = Vec::new();
+    let mut all_other_logins = Vec::new();
+    let mut all_not_offered = Vec::new();
+    let mut card_items = Vec::new();
+    let mut identity_items = Vec::new();
+    let mut passkey_items = Vec::new();
+    let mut passkey_logins = Vec::new();
+
+    for (meta, slot) in ordered {
+        let guard = slot.vault.lock().await;
+        let Some(vault) = guard.as_ref() else {
+            continue;
+        };
+        if !vault.is_unlocked() {
+            locked_vault_count += 1;
+            continue;
+        }
+        let Some(choices) = state.browser.desk.choices(Some(vault))? else {
+            return Ok(None);
+        };
+        if choices.request_id != base.request_id {
+            return Ok(None);
+        }
+        let Some(session) = choices.session.map(|s| s.to_string()) else {
+            locked_vault_count += 1;
+            continue;
+        };
+        unlocked_vaults.push(UnlockedVaultChoice {
+            slot_id: meta.slot_id.clone(),
+            name: meta.name.clone(),
+            badge_color: meta.badge_color.clone(),
+            session: session.clone(),
+        });
+
+        let to_fill_login = |login: &osm_vault_core::ItemSummary| FillLogin {
+            id: login.id.clone(),
+            title: login.title.clone(),
+            username: login.username.clone(),
+            url: login.url.clone(),
+            conflict: login.conflict,
+            has_totp: login.has_totp,
+            slot_id: meta.slot_id.clone(),
+            vault_name: meta.name.clone(),
+            vault_color: meta.badge_color.clone(),
+            session: session.clone(),
+        };
+
+        logins.extend(choices.logins.iter().map(&to_fill_login));
+
+        if choices.card.is_none()
+            && choices.identity.is_none()
+            && choices.passkey.is_none()
+            && choices.save.is_none()
+        {
+            all_other_logins.extend(other_logins(
+                vault,
+                &choices.origin,
+                &choices.logins,
+                &meta,
+                &session,
+            ));
+            all_not_offered.extend(not_offered(vault, &choices.origin, &meta));
+        }
+
+        if let Some(card) = choices.card {
+            card_items.extend(card.cards.into_iter().map(|item| FillCard {
+                id: item.id,
+                title: item.title,
+                brand: item.brand,
+                ending: item.card_ending,
+                slot_id: meta.slot_id.clone(),
+                vault_name: meta.name.clone(),
+                vault_color: meta.badge_color.clone(),
+                session: session.clone(),
+            }));
+        }
+
+        if let Some(identity) = choices.identity {
+            identity_items.extend(identity.identities.into_iter().map(|item| FillIdentity {
+                id: item.id,
+                title: item.title,
+                slot_id: meta.slot_id.clone(),
+                vault_name: meta.name.clone(),
+                vault_color: meta.badge_color.clone(),
+                session: session.clone(),
+            }));
+        }
+
+        if let Some(asked) = choices.passkey {
+            passkey_items.extend(asked.passkeys.into_iter().map(|found| FillPasskey {
+                item_id: found.item_id,
+                title: found.title,
+                credential_id: found.passkey.credential_id,
+                user_name: found.passkey.user_name,
+                user_display_name: found.passkey.user_display_name,
+                slot_id: meta.slot_id.clone(),
+                vault_name: meta.name.clone(),
+                vault_color: meta.badge_color.clone(),
+                session: session.clone(),
+            }));
+            passkey_logins.extend(asked.logins.iter().map(&to_fill_login));
+        }
+    }
+
+    all_other_logins.sort_by(|a, b| {
         b.same_site
             .cmp(&a.same_site)
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
-    others
-}
 
-/// The request waiting for the owner, if there is one.
-#[tauri::command]
-pub async fn fill_request(
-    state: tauri::State<'_, AppState>,
-) -> Result<Option<FillAsked>, CommandError> {
-    let vault = state.vault.lock().await;
-    let Some(choices) = state.browser.desk.choices(vault.as_ref())? else {
-        return Ok(None);
-    };
-    state.browser.note_shown(&choices.request_id);
-    let (other_logins, not_offered) = match vault.as_ref() {
-        Some(vault)
-            if choices.session.is_some()
-                && choices.card.is_none()
-                && choices.identity.is_none()
-                && choices.passkey.is_none()
-                && choices.save.is_none() =>
-        {
-            (
-                other_logins(vault, &choices.origin, &choices.logins),
-                not_offered(vault, &choices.origin),
-            )
-        }
-        _ => (Vec::new(), Vec::new()),
-    };
-    let card = choices.card.map(|card| CardAsked {
+    let default_target = unlocked_vaults
+        .iter()
+        .find(|v| v.slot_id == active_id)
+        .or_else(|| unlocked_vaults.first());
+    let default_target_slot_id = default_target.map(|v| v.slot_id.clone());
+    let session = default_target.map(|v| v.session.clone());
+
+    let card = base.card.map(|card| CardAsked {
         documents: card
             .frames
             .into_iter()
@@ -899,90 +1077,74 @@ pub async fn fill_request(
                 fields: frame.fields,
             })
             .collect(),
-        cards: card
-            .cards
-            .into_iter()
-            .map(|item| FillCard {
-                id: item.id,
-                title: item.title,
-                brand: item.brand,
-                ending: item.card_ending,
-            })
-            .collect(),
+        cards: card_items,
     });
-    let identity = choices.identity.map(|identity| IdentityAsked {
+    let identity = base.identity.map(|identity| IdentityAsked {
         fields: identity.fields,
-        identities: identity
-            .identities
-            .into_iter()
-            .map(|item| FillIdentity {
-                id: item.id,
-                title: item.title,
-            })
-            .collect(),
+        identities: identity_items,
     });
-    let fill_login = |login: &osm_vault_core::ItemSummary| FillLogin {
-        id: login.id.clone(),
-        title: login.title.clone(),
-        username: login.username.clone(),
-        url: login.url.clone(),
-        conflict: login.conflict,
-        has_totp: login.has_totp,
-    };
-    let passkey = choices.passkey.map(|asked| PasskeyAsked {
+    let passkey = base.passkey.map(|asked| PasskeyAsked {
         ceremony: asked.ceremony,
         verification: match asked.verification {
             UserVerification::Required => "required",
             UserVerification::Preferred => "preferred",
             UserVerification::Discouraged => "discouraged",
         },
-        passkeys: asked
-            .passkeys
-            .into_iter()
-            .map(|found| FillPasskey {
-                item_id: found.item_id,
-                title: found.title,
-                credential_id: found.passkey.credential_id,
-                user_name: found.passkey.user_name,
-                user_display_name: found.passkey.user_display_name,
-            })
-            .collect(),
-        logins: asked.logins.iter().map(fill_login).collect(),
+        passkeys: passkey_items,
+        logins: passkey_logins,
         rp_id: asked.rp_id,
         rp_name: asked.rp_name,
         user_name: asked.user_name,
         user_display_name: asked.user_display_name,
         owner_check: osm_desktop_session::can_check_owner(),
     });
-    let sign_up = choices.sign_up.map(|asked| SignUpAsked {
+    let sign_up = base.sign_up.map(|asked| SignUpAsked {
         max_length: asked.max_length,
         has_current_password: asked.has_current_password,
     });
-    let save = choices.save.map(|asked| SaveAsked {
+    let save = base.save.map(|asked| SaveAsked {
         username: asked.username,
         password_len: asked.password_len,
     });
+
     Ok(Some(FillAsked {
-        session: choices.session.map(|session| session.to_string()),
-        logins: choices.logins.iter().map(fill_login).collect(),
-        other_logins,
-        not_offered,
+        session,
+        logins,
+        other_logins: all_other_logins,
+        not_offered: all_not_offered,
         card,
         identity,
         passkey,
         sign_up,
         save,
-        request_id: choices.request_id,
-        origin: choices.origin,
-        browser: choices.browser,
-        seconds_left: choices.seconds_left,
+        request_id: base.request_id,
+        origin: base.origin,
+        browser: base.browser,
+        seconds_left: base.seconds_left,
+        locked_vault_count,
+        unlocked_vaults,
+        default_target_slot_id,
     }))
+}
+
+fn resolve_target_slot(
+    state: &AppState,
+    slot_id: Option<String>,
+) -> Result<Arc<crate::workspaces::VaultSlot>, CommandError> {
+    match slot_id {
+        Some(id) => state.slot(&id),
+        None => Ok(state.active_slot()),
+    }
 }
 
 /// Computes the current TOTP code for `item_id` when auto-copy-on-fill is
 /// enabled on this device and the item holds a valid TOTP secret.
-fn totp_for_fill(vault: &Vault, item_id: &str, vault_path: &Path) -> Option<Zeroizing<String>> {
-    if !crate::settings::read(vault_path).copy_totp_on_fill {
+fn totp_for_fill(
+    vault: &Vault,
+    item_id: &str,
+    settings_anchor: &Path,
+) -> Option<Zeroizing<String>> {
+    if !crate::settings::read(settings_anchor).copy_totp_on_fill {
         return None;
     }
     let unix_time = std::time::SystemTime::now()
@@ -1012,16 +1174,18 @@ pub async fn approve_fill<R: Runtime>(
     request_id: String,
     item_id: String,
     session: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<bool, CommandError> {
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the login was sent".into(),
     };
     let totp_code = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         state
@@ -1038,7 +1202,7 @@ pub async fn approve_fill<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        totp_for_fill(vault, &item_id, &state.path)
+        totp_for_fill(vault, &item_id, &state.settings_anchor())
     };
     let totp_copied = maybe_copy_totp(&app, totp_code).await;
     step_back(&app, &request_id);
@@ -1053,16 +1217,18 @@ pub async fn approve_fill_other<R: Runtime>(
     request_id: String,
     item_id: String,
     session: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<bool, CommandError> {
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the login was sent".into(),
     };
     let totp_code = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         state
@@ -1078,7 +1244,7 @@ pub async fn approve_fill_other<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        totp_for_fill(vault, &item_id, &state.path)
+        totp_for_fill(vault, &item_id, &state.settings_anchor())
     };
     let totp_copied = maybe_copy_totp(&app, totp_code).await;
     step_back(&app, &request_id);
@@ -1086,7 +1252,7 @@ pub async fn approve_fill_other<R: Runtime>(
 }
 
 /// The owner created a brand-new login for the waiting page's exact origin,
-/// saving it into the vault before filling the page.
+/// saving it into the chosen vault before filling the page.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn approve_new_login<R: Runtime>(
@@ -1095,17 +1261,19 @@ pub async fn approve_new_login<R: Runtime>(
     title: String,
     username: String,
     password: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<String, CommandError> {
     let password = Zeroizing::new(password);
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the login was saved".into(),
     };
     let created_id = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         let id = state
@@ -1121,11 +1289,14 @@ pub async fn approve_new_login<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
         id
     };
-    crate::network::schedule_sync(&app);
-    let _ = app.emit("vault-changed", ());
+    crate::network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
+    if state.active_slot_id() == slot.slot_id {
+        let _ = app.emit("vault-changed", ());
+    }
     step_back(&app, &request_id);
     Ok(created_id)
 }
@@ -1139,17 +1310,19 @@ pub async fn approve_update_password<R: Runtime>(
     item_id: String,
     session: String,
     password: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     let password = Zeroizing::new(password);
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the password was saved".into(),
     };
     {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         state
@@ -1165,32 +1338,38 @@ pub async fn approve_update_password<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
     }
-    crate::network::schedule_sync(&app);
-    let _ = app.emit("vault-changed", ());
+    crate::network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
+    if state.active_slot_id() == slot.slot_id {
+        let _ = app.emit("vault-changed", ());
+    }
     step_back(&app, &request_id);
     Ok(())
 }
 
 /// The owner approved saving a captured browser login (`save_request` v3) as
 /// a brand-new login item for the waiting page's exact origin.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn approve_save_new<R: Runtime>(
     request_id: String,
     session: String,
     title: String,
     username: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<String, CommandError> {
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the login was saved".into(),
     };
     let created_id = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         let id = state
@@ -1206,11 +1385,14 @@ pub async fn approve_save_new<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
         id
     };
-    crate::network::schedule_sync(&app);
-    let _ = app.emit("vault-changed", ());
+    crate::network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
+    if state.active_slot_id() == slot.slot_id {
+        let _ = app.emit("vault-changed", ());
+    }
     step_back(&app, &request_id);
     Ok(created_id)
 }
@@ -1222,16 +1404,18 @@ pub async fn approve_save_update<R: Runtime>(
     request_id: String,
     item_id: String,
     session: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the password was updated".into(),
     };
     {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         state
@@ -1247,10 +1431,13 @@ pub async fn approve_save_update<R: Runtime>(
                 },
                 Refused::Vault(error) => error.into(),
             })?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
     }
-    crate::network::schedule_sync(&app);
-    let _ = app.emit("vault-changed", ());
+    crate::network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
+    if state.active_slot_id() == slot.slot_id {
+        let _ = app.emit("vault-changed", ());
+    }
     step_back(&app, &request_id);
     Ok(())
 }
@@ -1262,16 +1449,18 @@ pub async fn approve_card<R: Runtime>(
     request_id: String,
     item_id: String,
     session: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the card was sent".into(),
     };
     {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         state
@@ -1300,16 +1489,18 @@ pub async fn approve_identity<R: Runtime>(
     request_id: String,
     item_id: String,
     session: String,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the identity was sent".into(),
     };
     {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault.as_ref().ok_or_else(locked)?;
         let session = session.parse().map_err(|_| locked())?;
         state
@@ -1346,20 +1537,22 @@ pub async fn approve_passkey<R: Runtime>(
     credential_id: Option<String>,
     password: Option<String>,
     owner_check: bool,
+    slot_id: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
     let password = password.map(Zeroizing::new);
     state.browser.check_cooldown(&request_id)?;
+    let slot = resolve_target_slot(&state, slot_id)?;
     let locked = || CommandError {
         code: "locked",
         message: "the vault locked before the passkey was sent".into(),
     };
     let parsed_session: osm_vault_core::UnlockSession = session.parse().map_err(|_| locked())?;
-    // Verify the vault is still unlocked under `session` before launching any
+    // Verify the target vault is still unlocked under `session` before launching any
     // OS biometric/owner prompt.
     {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         if vault.as_ref().and_then(Vault::unlock_session) != Some(parsed_session) {
             return Err(locked());
         }
@@ -1408,7 +1601,7 @@ pub async fn approve_passkey<R: Runtime>(
         false
     };
     {
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         let verified = if checked {
             true
         } else if let Some(password) = password {
@@ -1488,12 +1681,15 @@ pub async fn approve_passkey<R: Runtime>(
             Refused::Vault(error) => error.into(),
         })?;
         if ceremony == Ceremony::Create {
-            state.rows_seen.keep_up(vault);
+            slot.rows_seen.keep_up(vault);
         }
     }
     if ceremony == Ceremony::Create {
-        crate::network::schedule_sync(&app);
-        let _ = app.emit("vault-changed", ());
+        crate::network::schedule_sync_slot(&app, &slot);
+        crate::workspaces::emit_workspaces_changed(&app);
+        if state.active_slot_id() == slot.slot_id {
+            let _ = app.emit("vault-changed", ());
+        }
     }
     step_back(&app, &request_id);
     Ok(())
@@ -1582,21 +1778,30 @@ fn storage(error: std::io::Error) -> CommandError {
     }
 }
 
+async fn any_vault_unlocked(state: &AppState) -> bool {
+    for (_, slot) in state.all_slots() {
+        if slot
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(Vault::is_unlocked)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Tells a browser where the host is, so that its extension can reach this
 /// app: writes the host's manifest into the browser's folder, replacing one
-/// that is there under the same name. Requires the vault to be unlocked.
+/// that is there under the same name. Requires at least one vault to be unlocked.
 #[tauri::command]
 pub async fn connect_browser(
     browser: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<BrowserStatus, CommandError> {
-    if !state
-        .vault
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(Vault::is_unlocked)
-    {
+    if !any_vault_unlocked(&state).await {
         return Err(CommandError {
             code: "locked",
             message: "vault is locked".into(),
@@ -1623,19 +1828,13 @@ pub async fn connect_browser(
 }
 
 /// Takes the host's manifest out of a browser's folder: its extension can
-/// no longer reach this app. Requires the vault to be unlocked.
+/// no longer reach this app. Requires at least one vault to be unlocked.
 #[tauri::command]
 pub async fn disconnect_browser(
     browser: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<BrowserStatus, CommandError> {
-    if !state
-        .vault
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(Vault::is_unlocked)
-    {
+    if !any_vault_unlocked(&state).await {
         return Err(CommandError {
             code: "locked",
             message: "vault is locked".into(),

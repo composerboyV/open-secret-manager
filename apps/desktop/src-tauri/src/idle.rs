@@ -44,7 +44,8 @@ fn time_left(milliseconds: f64) -> Duration {
 }
 
 fn max_wait<R: Runtime>(app: &AppHandle<R>) -> Duration {
-    let minutes = crate::settings::read(&app.state::<AppState>().path).auto_lock_minutes;
+    let minutes =
+        crate::settings::read(&app.state::<AppState>().settings_anchor()).auto_lock_minutes;
     Duration::from_secs(u64::from(minutes) * 60)
 }
 
@@ -52,7 +53,8 @@ fn spawn_lock_timer<R: Runtime>(app: &AppHandle<R>, after: Duration) -> JoinHand
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(after).await;
-        if crate::lock_everything(&app.state::<AppState>()).await {
+        if crate::lock_everything_with_app(&app).await {
+            crate::workspaces::emit_workspaces_changed(&app);
             let _ = app.emit("vault-locked", "idle");
         }
     })
@@ -122,7 +124,6 @@ mod tests {
         test::{mock_builder, mock_context, noop_assets},
         Listener,
     };
-    use tokio::sync::Mutex;
 
     use super::*;
     use crate::{browser, network};
@@ -134,23 +135,20 @@ mod tests {
         Vault::create(&path, "device password").unwrap();
         let network =
             network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let browser = browser::Browser::open(&path);
+        let rows_seen = crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+            crate::rows_seen::MemoryRowsSeen::default(),
+        ));
         let app = mock_builder()
             .manage(IdleLock::default())
-            .manage(AppState {
-                vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-                archive: Mutex::new(None),
-                browser: browser::Browser::open(&path),
+            .manage(AppState::for_single_slot_test(
+                Vault::open(&path).ok(),
                 path,
                 network,
-                chosen_backup: std::sync::Mutex::new(None),
-                pending_attachments: crate::attachments::PendingAttachments::default(),
-                import: Mutex::new(None),
-                rows_seen: crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
-                    crate::rows_seen::MemoryRowsSeen::default(),
-                )),
-                health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-            })
+                browser,
+                rows_seen,
+                crate::biometric::BiometricUnlock::disabled_for_tests(),
+            ))
             .build(mock_context(noop_assets()))
             .unwrap();
         let heard = Arc::new(StdMutex::new(Vec::new()));
@@ -159,8 +157,18 @@ mod tests {
             sink.lock().unwrap().push(event.payload().to_owned())
         });
         let state = app.state::<AppState>();
-        let unlocked = || async { state.vault.lock().await.as_ref().unwrap().is_unlocked() };
+        let unlocked = || async {
+            state
+                .active_slot()
+                .vault
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .is_unlocked()
+        };
         state
+            .active_slot()
             .vault
             .lock()
             .await
@@ -202,23 +210,20 @@ mod tests {
         Vault::create(&path, "device password").unwrap();
         let network =
             network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let browser = browser::Browser::open(&path);
+        let rows_seen = crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+            crate::rows_seen::MemoryRowsSeen::default(),
+        ));
         let app = mock_builder()
             .manage(IdleLock::default())
-            .manage(AppState {
-                vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-                archive: Mutex::new(None),
-                browser: browser::Browser::open(&path),
+            .manage(AppState::for_single_slot_test(
+                Vault::open(&path).ok(),
                 path,
                 network,
-                chosen_backup: std::sync::Mutex::new(None),
-                pending_attachments: crate::attachments::PendingAttachments::default(),
-                import: Mutex::new(None),
-                rows_seen: crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
-                    crate::rows_seen::MemoryRowsSeen::default(),
-                )),
-                health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-            })
+                browser,
+                rows_seen,
+                crate::biometric::BiometricUnlock::disabled_for_tests(),
+            ))
             .invoke_handler(tauri::generate_handler![lock_when_idle])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -227,6 +232,7 @@ mod tests {
             .unwrap();
         let state = app.state::<AppState>();
         state
+            .active_slot()
             .vault
             .lock()
             .await
@@ -256,6 +262,13 @@ mod tests {
         );
         assert!(response.is_ok(), "{response:?}");
         tokio::time::sleep(Duration::from_millis(600)).await;
-        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(!state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
     }
 }

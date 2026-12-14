@@ -108,7 +108,8 @@ pub async fn item_history(
     id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<HistoryEntry>, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(locked)?;
     let history = vault.history(&id)?;
     Ok(entries(&history, vault.device_id()))
@@ -119,7 +120,8 @@ pub async fn item_history(
 pub async fn deleted_entries(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeletedEntry>, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault.as_ref().ok_or_else(locked)?;
     let this_device = vault.device_id();
     Ok(vault
@@ -153,14 +155,16 @@ pub async fn restore_entry<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<ItemSummary, CommandError> {
+    let slot = state.active_slot();
     let summary = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         vault.restore(&id, &revision, &heads)?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
         vault.get(&id)?.into()
     };
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
     Ok(summary)
 }
 
@@ -174,13 +178,14 @@ pub async fn dismiss_deleted_entry<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         vault.dismiss_deleted(&id, &heads)?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
     }
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
     Ok(())
 }
 
@@ -191,17 +196,18 @@ pub async fn empty_trash<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<usize, CommandError> {
+    let slot = state.active_slot();
     let dismissed = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault.as_mut().ok_or_else(locked)?;
         let count = vault.empty_trash()?;
         if count > 0 {
-            state.rows_seen.keep_up(vault);
+            slot.rows_seen.keep_up(vault);
         }
         count
     };
     if dismissed > 0 {
-        network::schedule_sync(&app);
+        network::schedule_sync_slot(&app, &slot);
     }
     Ok(dismissed)
 }

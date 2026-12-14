@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroizing;
 
-use crate::{backup, AppState, CommandError};
+use crate::{backup, workspaces::VaultSlot, AppState, CommandError};
 
 const FILTER_KIND: &str = "FIDO Credential Exchange (JSON)";
 const EXTENSION: &str = "json";
@@ -40,11 +40,11 @@ fn locked() -> CommandError {
     }
 }
 
-async fn verify_unlocked_password(
-    state: &AppState,
+async fn verify_unlocked_password_slot(
+    slot: &VaultSlot,
     password: Zeroizing<String>,
 ) -> Result<(), CommandError> {
-    let vault = state.vault.clone().lock_owned().await;
+    let vault = slot.vault.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || -> Result<(), CommandError> {
         let vault = vault
             .as_ref()
@@ -93,26 +93,43 @@ pub async fn export_fido_cxf<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<ExportedCxf>, CommandError> {
+    let slot = state.active_slot();
     let current_password = Zeroizing::new(current_password);
     // Do not ask where to save if the vault is locked or the password is wrong.
-    verify_unlocked_password(&state, Zeroizing::new((*current_password).clone())).await?;
+    verify_unlocked_password_slot(&slot, Zeroizing::new((*current_password).clone())).await?;
     let Some(path) = choose_save_path(&app).await else {
         return Ok(None);
     };
-    write(&state, current_password, &path, include_passkeys)
+    write_slot(&slot, current_password, &path, include_passkeys)
         .await
         .map(Some)
 }
 
 /// Verifies `current_password` and writes a FIDO CXF 1.0 JSON export directly
 /// to `path`, refusing to overwrite an existing file.
+#[cfg(test)]
 pub(crate) async fn write(
     state: &AppState,
     current_password: Zeroizing<String>,
     path: &Path,
     include_passkeys: bool,
 ) -> Result<ExportedCxf, CommandError> {
-    let vault = state.vault.clone().lock_owned().await;
+    write_slot(
+        &state.active_slot(),
+        current_password,
+        path,
+        include_passkeys,
+    )
+    .await
+}
+
+pub(crate) async fn write_slot(
+    slot: &VaultSlot,
+    current_password: Zeroizing<String>,
+    path: &Path,
+    include_passkeys: bool,
+) -> Result<ExportedCxf, CommandError> {
+    let vault = slot.vault.clone().lock_owned().await;
     let path_owned = path.to_path_buf();
     let summary = tokio::task::spawn_blocking(move || -> Result<osm_vault_core::CxfExportSummary, CommandError> {
         let vault = vault

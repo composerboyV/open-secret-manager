@@ -1338,3 +1338,96 @@ fn put_and_update_with_attachments_are_atomic_and_single_revision() {
     assert!(vault.blob_store().has(&att_b_id));
     assert!(vault.blob_store().has(&after.attachments[1].id));
 }
+
+#[test]
+fn cross_vault_copy_and_move_reencrypt_attachments_and_preserve_secrets() {
+    let (_dir_a, mut vault_a) = make_vault();
+    let (_dir_b, mut vault_b) = make_vault();
+
+    let mut login = Item::new("Work GitHub");
+    login.username = "alice@work.example".into();
+    login.password = "super-secret-work-pass-123!".into();
+    login.url = "https://github.com".into();
+    login.totp_secret = Some("JBSWY3DPEHPK3PXP".into());
+    login.tags = vec!["work".into(), "dev".into()];
+    let created = vault_a.put(login).unwrap();
+    let (att_a, r1) = vault_a
+        .attach_bytes(
+            &created.item_id,
+            &created.revision,
+            "ssh-recovery.txt",
+            Some("text/plain"),
+            b"recovery-line-1\n",
+        )
+        .unwrap();
+
+    // Locked destination is refused.
+    vault_b.lock();
+    assert!(matches!(
+        vault_a.copy_item_to(&created.item_id, &mut vault_b),
+        Err(Error::Locked)
+    ));
+    vault_b.unlock(PASSWORD).unwrap();
+
+    // Copy to vault_b re-authors fresh ID + fresh attachment ID & key.
+    let copied = vault_a
+        .copy_item_to(&created.item_id, &mut vault_b)
+        .unwrap();
+    assert_ne!(copied.item_id, created.item_id);
+    let copied_item = vault_b.get(&copied.item_id).unwrap().item;
+    assert_eq!(copied_item.title, "Work GitHub");
+    assert_eq!(copied_item.password, "super-secret-work-pass-123!");
+    assert_eq!(copied_item.totp_secret.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+    assert_eq!(copied_item.attachments.len(), 1);
+    assert_ne!(copied_item.attachments[0].id, att_a.id);
+    assert_ne!(copied_item.attachments[0].key, att_a.key);
+    assert_eq!(
+        &*vault_b
+            .read_attachment_text(&copied.item_id, &copied_item.attachments[0].id)
+            .unwrap(),
+        "recovery-line-1\n"
+    );
+    // Source still has the original item intact after copy.
+    assert!(vault_a.get(&created.item_id).is_ok());
+
+    // Move checks expected_revision before writing anything to dest.
+    assert!(matches!(
+        vault_a.move_item_to(&created.item_id, "stale-rev", &mut vault_b),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(vault_b.list().unwrap().len(), 1);
+
+    // Move with matching revision creates in dest and soft-deletes in source.
+    let moved = vault_a
+        .move_item_to(&created.item_id, &r1.revision, &mut vault_b)
+        .unwrap();
+    assert_eq!(vault_b.list().unwrap().len(), 2);
+    assert!(vault_a.get(&created.item_id).is_err());
+    assert_eq!(vault_a.deleted_items().unwrap().len(), 1);
+    let moved_item = vault_b.get(&moved.item_id).unwrap().item;
+    assert_eq!(
+        &*vault_b
+            .read_attachment_text(&moved.item_id, &moved_item.attachments[0].id)
+            .unwrap(),
+        "recovery-line-1\n"
+    );
+
+    // Missing local attachment fails closed on copy/move.
+    let mut missing_item = Item::new("Unsynced File");
+    let m_rev = vault_b.put(missing_item.clone()).unwrap();
+    let (m_att, m_r2) = vault_b
+        .attach_bytes(
+            &m_rev.item_id,
+            &m_rev.revision,
+            "missing.bin",
+            None,
+            b"bytes",
+        )
+        .unwrap();
+    vault_b.blob_store().remove_blob(&m_att.id).unwrap();
+    assert!(vault_b.copy_item_to(&m_rev.item_id, &mut vault_a).is_err());
+    assert!(vault_b
+        .move_item_to(&m_rev.item_id, &m_r2.revision, &mut vault_a)
+        .is_err());
+    missing_item.title.clear(); // silence unused mut warning if any
+}

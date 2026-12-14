@@ -66,12 +66,58 @@ import org.opensecretmanager.vault.RemoteBrowserRequest
 import org.opensecretmanager.vault.Requester
 import org.opensecretmanager.vault.SaveCandidate
 import org.opensecretmanager.vault.SyncStatus
+import org.opensecretmanager.vault.VaultSlotInfo
+import org.opensecretmanager.vault.copyOrMoveItemBetweenDevices
+import org.opensecretmanager.vault.createVaultSlot
+import org.opensecretmanager.vault.listVaultSlots
+import org.opensecretmanager.vault.removeVaultSlot
+import org.opensecretmanager.vault.renameVaultSlot
 
 /** What the app shows. */
 enum class Screen { OPENING, NO_VAULT, JOINING, LOCKED, UNLOCKED, REMOVED, UNREADABLE }
 
+/** Non-secret display state for one configured vault slot on this phone. */
+data class VaultSlotUi(
+    val slotId: String,
+    val name: String,
+    val badgeColor: String,
+    val order: UInt,
+    val screen: Screen,
+    val active: Boolean,
+    val itemCount: Int?,
+)
+
+/** One autofill/credential candidate attributed to the unlocked vault slot that holds it. */
+data class AttributedItem(
+    val slotId: String,
+    val vaultName: String,
+    val badgeColor: String,
+    val item: ItemSummary,
+)
+
+/** Unified autofill offer aggregated across all simultaneously unlocked vaults. */
+data class AttributedOffer(
+    val logins: List<AttributedItem>,
+    val suggested: List<AttributedItem>,
+    val lockedVaultCount: Int,
+)
+
+/** Save-update candidate attributed to its unlocked vault slot. */
+data class AttributedSaveCandidate(
+    val slotId: String,
+    val vaultName: String,
+    val badgeColor: String,
+    val candidate: SaveCandidate,
+)
+
 data class UiState(
     val screen: Screen = Screen.OPENING,
+    /** Configured vault workspaces on this phone, in display order (ADR-0005). */
+    val slots: List<VaultSlotUi> = emptyList(),
+    /** Currently viewed vault slot ID. */
+    val activeSlotId: String = BiometricUnlock.DEFAULT_SLOT_ID,
+    /** Number of simultaneously unlocked vault slots on this phone. */
+    val unlockedSlotCount: Int = 0,
     val items: List<ItemSummary> = emptyList(),
     /** What each login that needs attention is told, by id; cleared where the list is, and kept nowhere else. */
     val attention: Map<String, List<String>> = emptyMap(),
@@ -116,6 +162,10 @@ data class UiState(
     val browserPairPrompt: BrowserPairingPrompt? = null,
     /** Incoming Track 1 remote browser fill/passkey request awaiting approval. */
     val remoteRequest: RemoteBrowserRequest? = null,
+    /** Slot ID, display name, and badge color of the vault that received [remoteRequest]. */
+    val remoteRequestSlotId: String? = null,
+    val remoteRequestVaultName: String? = null,
+    val remoteRequestBadgeColor: String? = null,
     /**
      * How many times the vault was locked since the app started: what the
      * screens keep of it, a search for one, is let go of at each, even one
@@ -165,7 +215,31 @@ class VaultSession(private val context: Context, private val folder: File) {
     private val lockEpoch = AtomicLong(0)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
-    @Volatile private var device: Device? = null
+    /** Protects [slotInfos], [slotDevices], [slotUnreadable], and [currentSlotId]. */
+    private val slotLock = Any()
+    private val slotInfos = LinkedHashMap<String, VaultSlotInfo>()
+    private val slotDevices = LinkedHashMap<String, Device>()
+    private val slotUnreadable = HashMap<String, String>()
+    @Volatile private var currentSlotId: String = BiometricUnlock.DEFAULT_SLOT_ID
+
+    val activeSlotId: String get() = currentSlotId
+
+    fun biometricForActive(): BiometricUnlock = BiometricUnlock(context, currentSlotId)
+
+    private val device: Device?
+        get() = synchronized(slotLock) { slotDevices[currentSlotId] }
+
+    private fun deviceFor(slotId: String?): Device? =
+        synchronized(slotLock) { slotDevices[slotId ?: currentSlotId] }
+
+    private fun allSlotsSnapshot(): List<Pair<VaultSlotInfo, Device?>> =
+        synchronized(slotLock) { slotInfos.values.map { it to slotDevices[it.slotId] } }
+
+    private fun allDevicesSnapshot(): List<Device> =
+        synchronized(slotLock) { slotDevices.values.toList() }
+
+    private fun anySlotUnlocked(): Boolean =
+        allDevicesSnapshot().any { runCatching { it.state() == DeviceState.UNLOCKED }.getOrDefault(false) }
     private var foreground: Job? = null
     private var remotePollJob: Job? = null
     private var browserPairJob: Job? = null
@@ -262,12 +336,38 @@ class VaultSession(private val context: Context, private val folder: File) {
 
     private fun openDevice() = run(null) {
         try {
-            val opened = Device.open(folder.path, AndroidKeystore)
-            device = opened
-            // The logins an earlier build kept as chosen for each app, which
-            // the device keeps from now on; tried again at the next open if
-            // it fails.
-            runCatching { EarlierAppLogins.moveInto(context, opened) }
+            val loaded = listVaultSlots(folder.path)
+            val infos = LinkedHashMap<String, VaultSlotInfo>()
+            val devs = LinkedHashMap<String, Device>()
+            val unreadable = HashMap<String, String>()
+            for (slot in loaded) {
+                infos[slot.slotId] = slot
+                try {
+                    val openedDev = Device.open(slot.folderPath, AndroidKeystore)
+                    devs[slot.slotId] = openedDev
+                    if (slot.slotId == BiometricUnlock.DEFAULT_SLOT_ID) {
+                        // The logins an earlier build kept as chosen for each app, which
+                        // the device keeps from now on; tried again at the next open if
+                        // it fails.
+                        runCatching { EarlierAppLogins.moveInto(context, openedDev) }
+                    }
+                } catch (error: MobileException.UnreadableVault) {
+                    unreadable[slot.slotId] = error.reason
+                } catch (error: Exception) {
+                    unreadable[slot.slotId] = error.message ?: "could not open vault"
+                }
+            }
+            synchronized(slotLock) {
+                slotInfos.clear()
+                slotInfos.putAll(infos)
+                slotDevices.clear()
+                slotDevices.putAll(devs)
+                slotUnreadable.clear()
+                slotUnreadable.putAll(unreadable)
+                if (!slotInfos.containsKey(currentSlotId)) {
+                    currentSlotId = slotInfos.keys.firstOrNull() ?: BiometricUnlock.DEFAULT_SLOT_ID
+                }
+            }
             refresh()
         } finally {
             opened.complete(Unit)
@@ -275,7 +375,7 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
-     * Closes the device and opens its folder again: for tests, which put a
+     * Closes all devices and opens the folder again: for tests, which put a
      * vault there first. In [network]'s turn, so that nothing goes online or
      * offline on a device as it closes.
      */
@@ -285,11 +385,18 @@ class VaultSession(private val context: Context, private val folder: File) {
             reopened.completeWith(
                 runCatching {
                     enqueueCall {
-                        device?.let {
-                            it.goOffline()
-                            it.close()
+                        val toClose = synchronized(slotLock) {
+                            val list = slotDevices.values.toList()
+                            slotDevices.clear()
+                            slotInfos.clear()
+                            slotUnreadable.clear()
+                            currentSlotId = BiometricUnlock.DEFAULT_SLOT_ID
+                            list
                         }
-                        device = null
+                        toClose.forEach {
+                            runCatching { it.goOffline() }
+                            runCatching { it.close() }
+                        }
                         synchronized(stateLock) {
                             unlockedNow = false
                             lockAt = null
@@ -386,6 +493,40 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
+     * Runs [work] with every open device in [network]'s turn.
+     */
+    private fun onlineAll(
+        busy: String? = null,
+        invalidatesHealth: Boolean = false,
+        checkHealth: Boolean = true,
+        work: suspend (Device) -> Unit,
+    ): Job {
+        val finished = CompletableDeferred<Unit>()
+        network.trySend {
+            try {
+                val devs = allDevicesSnapshot()
+                if (devs.isNotEmpty()) {
+                    if (busy != null) _state.update { it.copy(busy = busy, notice = null) }
+                    try {
+                        for (dev in devs) {
+                            runCatching { work(dev) }
+                        }
+                    } finally {
+                        if (busy != null) _state.update { it.copy(busy = null) }
+                    }
+                    enqueueCall {
+                        if (invalidatesHealth) healthStale = true
+                        runCatching { refresh(checkHealth = checkHealth) }
+                    }.join()
+                }
+            } finally {
+                finished.complete(Unit)
+            }
+        }
+        return finished
+    }
+
+    /**
      * A vault that became unlocked while the app is away from the screen, as
      * one a join that finished after the owner left the app leaves: the rule
      * for leaving the screen ([onBackground]) applies to it from now, so it
@@ -394,13 +535,13 @@ class VaultSession(private val context: Context, private val folder: File) {
      * off on a phone without a lock screen. A vault that was unlocked when
      * the app left already has its time ([lockAt]). Under [calls].
      */
-    private fun lockIfUnlockedAway(device: Device) {
-        if (inFront || device.state() != DeviceState.UNLOCKED) return
+    private fun lockIfUnlockedAway() {
+        if (inFront || !anySlotUnlocked()) return
         val stay = StayUnlocked.millis(context)
         val screenOff = context.getSystemService(PowerManager::class.java)?.isInteractive == false
         if (stay <= 0 || (screenOff && !StayUnlocked.throughScreenOff(context))) {
             synchronized(stateLock) { lockAt = null }
-            lockVault(device)
+            lockAllVaults()
             return
         }
         val epoch = synchronized(stateLock) {
@@ -414,7 +555,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             run(null) {
                 if (inFront || lockEpoch.get() != epoch) return@run
                 synchronized(stateLock) { lockAt = null }
-                this@VaultSession.device?.let(::lockIfUnlocked)
+                lockAllIfUnlocked()
                 refresh(checkHealth = false)
             }
         }
@@ -429,38 +570,88 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
     }
 
-    /** Reads where the device stands, and what an unlocked vault holds. */
+    private fun screenOf(state: DeviceState): Screen = when (state) {
+        DeviceState.NO_VAULT -> Screen.NO_VAULT
+        DeviceState.JOINING -> Screen.JOINING
+        DeviceState.LOCKED -> Screen.LOCKED
+        DeviceState.UNLOCKED -> Screen.UNLOCKED
+        DeviceState.REMOVED -> Screen.REMOVED
+    }
+
+    private fun findPendingRemoteRequest(): Pair<VaultSlotInfo, RemoteBrowserRequest>? {
+        val snapshot = allSlotsSnapshot()
+        // Check active slot first, then all other slots in registry order.
+        val ordered = snapshot.sortedBy { if (it.first.slotId == currentSlotId) 0 else 1 }
+        for ((info, dev) in ordered) {
+            if (dev == null) continue
+            val req = runCatching { dev.remoteBrowserRequest() }.getOrNull()
+            if (req != null) return info to req
+        }
+        return null
+    }
+
+    /** Reads where every vault slot stands, and what the active unlocked vault holds. */
     private fun refresh(checkHealth: Boolean = true) {
         lockIfDue()
-        val device = device ?: return
-        lockIfUnlockedAway(device)
-        val screen = when (device.state()) {
-            DeviceState.NO_VAULT -> Screen.NO_VAULT
-            DeviceState.JOINING -> Screen.JOINING
-            DeviceState.LOCKED -> Screen.LOCKED
-            DeviceState.UNLOCKED -> Screen.UNLOCKED
-            DeviceState.REMOVED -> Screen.REMOVED
+        lockIfUnlockedAway()
+        val snapshot = allSlotsSnapshot()
+        val activeId = currentSlotId
+        val activeDevice = device
+        val unreadableReason = synchronized(slotLock) { slotUnreadable[activeId] }
+        val activeScreen = when {
+            unreadableReason != null -> Screen.UNREADABLE
+            activeDevice == null -> Screen.OPENING
+            else -> screenOf(activeDevice.state())
+        }
+        val activeItems = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
+            activeDevice.items().sortedBy { it.title.lowercase() }
+        } else {
+            emptyList()
+        }
+        var unlockedCount = 0
+        val slotUiList = snapshot.map { (info, dev) ->
+            val bad = synchronized(slotLock) { slotUnreadable[info.slotId] }
+            val slotScreen = when {
+                bad != null -> Screen.UNREADABLE
+                dev == null -> Screen.OPENING
+                else -> screenOf(dev.state())
+            }
+            if (slotScreen == Screen.UNLOCKED) unlockedCount += 1
+            val count = if (slotScreen == Screen.UNLOCKED) {
+                if (info.slotId == activeId) activeItems.size
+                else runCatching { dev?.items()?.size }.getOrNull()
+            } else {
+                null
+            }
+            VaultSlotUi(
+                slotId = info.slotId,
+                name = info.name,
+                badgeColor = info.badgeColor,
+                order = info.order,
+                screen = slotScreen,
+                active = info.slotId == activeId,
+                itemCount = count,
+            )
         }
         synchronized(stateLock) {
             val wasUnlocked = unlockedNow
-            unlockedNow = screen == Screen.UNLOCKED
-            if (screen != Screen.UNLOCKED) {
+            unlockedNow = unlockedCount > 0
+            if (!unlockedNow) {
                 lockAt = null
                 if (wasUnlocked) lockEpoch.incrementAndGet()
             }
         }
-        val items = if (screen == Screen.UNLOCKED) device.items().sortedBy { it.title.lowercase() } else emptyList()
         // Checked again when owed (healthStale), as a password edited alone leaves the list as it was.
         val before = _state.value
         val now = SystemClock.elapsedRealtime()
         val attention = when {
-            screen != Screen.UNLOCKED -> emptyMap<String, List<String>>().also { healthStale = true }
+            activeScreen != Screen.UNLOCKED || activeDevice == null -> emptyMap<String, List<String>>().also { healthStale = true }
             !checkHealth -> before.attention
-            healthStale || now - healthAt >= HEALTH_EVERY_MS || items != before.items ->
+            healthStale || now - healthAt >= HEALTH_EVERY_MS || activeItems != before.items ->
                 // A failed check keeps the marks as they were and is tried again at the next read.
                 runCatching {
                     healthChecksForTests.incrementAndGet()
-                    attentionOf(device.passwordHealth())
+                    attentionOf(activeDevice.passwordHealth())
                 }
                     .onSuccess {
                         healthStale = false
@@ -469,33 +660,44 @@ class VaultSession(private val context: Context, private val folder: File) {
                     .getOrDefault(before.attention)
             else -> before.attention
         }
-        val pairedBrowsers = runCatching { device.pairedBrowsers() }.getOrDefault(emptyList())
-        val relayWsUrl = if (screen == Screen.UNLOCKED) runCatching { device.relayWsUrl().orEmpty() }.getOrDefault("") else ""
-        val remoteRequest = runCatching { device.remoteBrowserRequest() }.getOrNull()
+        val pairedBrowsers = activeDevice?.let { runCatching { it.pairedBrowsers() }.getOrDefault(emptyList()) } ?: emptyList()
+        val relayWsUrl = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
+            runCatching { activeDevice.relayWsUrl().orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+        val remotePair = findPendingRemoteRequest()
         _state.update { current ->
             current.copy(
-                screen = screen,
-                items = items,
+                screen = activeScreen,
+                slots = slotUiList,
+                activeSlotId = activeId,
+                unlockedSlotCount = unlockedCount,
+                items = activeItems,
                 attention = attention,
+                unreadable = unreadableReason,
                 // A detail stays open only while its item does.
-                detail = current.detail?.takeIf { detail -> screen == Screen.UNLOCKED && items.any { it.id == detail.id } },
-                sync = device.syncStatus(),
-                joinCode = current.joinCode.takeIf { screen == Screen.JOINING },
-                editor = current.editor.takeIf { screen == Screen.UNLOCKED },
-                history = current.history.takeIf { screen == Screen.UNLOCKED },
-                deleted = current.deleted.takeIf { screen == Screen.UNLOCKED },
-                passwordChange = current.passwordChange && screen == Screen.UNLOCKED,
-                cxfImport = current.cxfImport && screen == Screen.UNLOCKED,
-                importPreview = current.importPreview.takeIf { screen == Screen.UNLOCKED },
-                cxfExport = current.cxfExport && screen == Screen.UNLOCKED,
-                lastExport = current.lastExport.takeIf { screen == Screen.UNLOCKED },
-                remoteBrowsers = current.remoteBrowsers && screen == Screen.UNLOCKED,
-                relayWsUrl = relayWsUrl.ifEmpty { current.relayWsUrl },
+                detail = current.detail?.takeIf { detail -> activeScreen == Screen.UNLOCKED && activeItems.any { it.id == detail.id } },
+                sync = activeDevice?.syncStatus(),
+                joinCode = current.joinCode.takeIf { activeScreen == Screen.JOINING },
+                editor = current.editor.takeIf { activeScreen == Screen.UNLOCKED },
+                history = current.history.takeIf { activeScreen == Screen.UNLOCKED },
+                deleted = current.deleted.takeIf { activeScreen == Screen.UNLOCKED },
+                passwordChange = current.passwordChange && activeScreen == Screen.UNLOCKED,
+                cxfImport = current.cxfImport && activeScreen == Screen.UNLOCKED,
+                importPreview = current.importPreview.takeIf { activeScreen == Screen.UNLOCKED },
+                cxfExport = current.cxfExport && activeScreen == Screen.UNLOCKED,
+                lastExport = current.lastExport.takeIf { activeScreen == Screen.UNLOCKED },
+                remoteBrowsers = current.remoteBrowsers && activeScreen == Screen.UNLOCKED,
+                relayWsUrl = relayWsUrl.ifEmpty { if (current.activeSlotId == activeId) current.relayWsUrl else "" },
                 pairedBrowsers = pairedBrowsers,
-                browserPairStart = current.browserPairStart.takeIf { screen == Screen.UNLOCKED },
-                browserPairPrompt = current.browserPairPrompt.takeIf { screen == Screen.UNLOCKED },
-                remoteRequest = remoteRequest,
-                rowsChanged = screen == Screen.UNLOCKED && device.rowsChanged(),
+                browserPairStart = current.browserPairStart.takeIf { activeScreen == Screen.UNLOCKED },
+                browserPairPrompt = current.browserPairPrompt.takeIf { activeScreen == Screen.UNLOCKED },
+                remoteRequest = remotePair?.second,
+                remoteRequestSlotId = remotePair?.first?.slotId,
+                remoteRequestVaultName = remotePair?.first?.name,
+                remoteRequestBadgeColor = remotePair?.first?.badgeColor,
+                rowsChanged = activeScreen == Screen.UNLOCKED && activeDevice?.rowsChanged() == true,
             )
         }
     }
@@ -603,7 +805,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         withContext(Dispatchers.Main) { done(verified) }
     }
 
-    /** The owner's own Lock, which asks for no fingerprint until the app leaves the screen. */
+    /** Locks ALL unlocked vaults on this phone simultaneously (ADR-0005 lock-all invariant). */
     fun lock(): Job {
         OtherFieldService.cancel()
         PendingSave.clear()
@@ -619,13 +821,166 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
         return run(null) {
             try {
-                device?.let(::lockVault)
+                lockAllVaults()
                 refresh()
             } finally {
                 locksAsked.decrementAndGet()
             }
         }
     }
+
+    /** Locks only [slotId], leaving any other simultaneously unlocked vaults open. */
+    fun lockSlot(slotId: String): Job {
+        SecretClipboard.clearNow(context)
+        askAtOnce.set(false)
+        return run(null) {
+            deviceFor(slotId)?.let { dev ->
+                runCatching { dev.cancelBrowserPairing() }
+                dev.lock()
+            }
+            if (slotId == currentSlotId) {
+                clearPendingExport()
+                browserPairJob?.cancel()
+                browserPairJob = null
+                _state.update {
+                    it.copy(
+                        detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                        cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                        remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
+                        locks = it.locks + 1,
+                    )
+                }
+            }
+            refresh()
+        }
+    }
+
+    /** Switches the active displayed vault slot without locking any other unlocked vault. */
+    fun selectSlot(slotId: String): Job = run(null, invalidatesHealth = true) {
+        val exists = synchronized(slotLock) { slotInfos.containsKey(slotId) }
+        if (!exists || slotId == currentSlotId) return@run
+        clearPendingExport()
+        browserPairJob?.cancel()
+        browserPairJob = null
+        currentSlotId = slotId
+        _state.update {
+            it.copy(
+                detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
+                joinCode = null,
+            )
+        }
+        refresh(checkHealth = true)
+    }
+
+    /** Creates a new isolated vault slot (0700 directory) and switches to it so the owner can join a vault. */
+    fun createSlot(name: String, badgeColor: String?): Job = run(trText("Creating vault…")) {
+        val created = createVaultSlot(folder.path, name, badgeColor)
+        val openedDev = Device.open(created.folderPath, AndroidKeystore)
+        synchronized(slotLock) {
+            slotInfos[created.slotId] = created
+            slotDevices[created.slotId] = openedDev
+            slotUnreadable.remove(created.slotId)
+            currentSlotId = created.slotId
+        }
+        clearPendingExport()
+        browserPairJob?.cancel()
+        browserPairJob = null
+        _state.update {
+            it.copy(
+                detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
+                joinCode = null,
+                notice = trText("Added vault {name}", "name" to created.name),
+            )
+        }
+        refresh(checkHealth = false)
+    }
+
+    /** Renames and/or recolors a configured vault slot in `vaults.json`. */
+    fun renameSlot(slotId: String, name: String, badgeColor: String?): Job = run(null) {
+        val updated = renameVaultSlot(folder.path, slotId, name, badgeColor)
+        synchronized(slotLock) {
+            slotInfos[updated.slotId] = updated
+        }
+        _state.update { it.copy(notice = trText("Vault updated")) }
+        refresh(checkHealth = false)
+    }
+
+    /** Removes a vault slot from this phone (refuses removing the last remaining vault). */
+    fun removeSlot(slotId: String): Job {
+        val finished = CompletableDeferred<Unit>()
+        network.trySend {
+            try {
+                enqueueCall {
+                    val count = synchronized(slotLock) { slotInfos.size }
+                    if (count <= 1) {
+                        _state.update { it.copy(notice = trText("At least one vault must remain on this phone")) }
+                        return@enqueueCall
+                    }
+                    val removedDev = synchronized(slotLock) { slotDevices.remove(slotId) }
+                    removedDev?.let {
+                        runCatching { it.cancelBrowserPairing() }
+                        runCatching { it.goOffline() }
+                        runCatching { it.lock() }
+                        runCatching { it.close() }
+                    }
+                    runCatching { BiometricUnlock(context, slotId).disable() }
+                    val remaining = removeVaultSlot(folder.path, slotId)
+                    synchronized(slotLock) {
+                        slotInfos.clear()
+                        remaining.forEach { slotInfos[it.slotId] = it }
+                        slotUnreadable.remove(slotId)
+                        if (currentSlotId == slotId) {
+                            currentSlotId = remaining.firstOrNull()?.slotId ?: BiometricUnlock.DEFAULT_SLOT_ID
+                        }
+                    }
+                    clearPendingExport()
+                    _state.update {
+                        it.copy(
+                            detail = null, editor = null, history = null, deleted = null, passwordChange = false,
+                            cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                            remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
+                            joinCode = null,
+                            notice = trText("Vault removed"),
+                        )
+                    }
+                    refresh(checkHealth = true)
+                }.join()
+            } catch (error: Exception) {
+                report(error)
+                enqueueCall { runCatching { refresh(checkHealth = false) } }.join()
+            } finally {
+                finished.complete(Unit)
+            }
+        }
+        return finished
+    }
+
+    /**
+     * Zero-plaintext cross-vault Copy or Move between two simultaneously unlocked vaults.
+     * Re-encrypts item secrets, passkeys, and ADR-0004 attachments directly inside Rust.
+     */
+    fun copyOrMoveItem(detail: ItemDetail, destSlotId: String, moveItem: Boolean): Job =
+        run(if (moveItem) trText("Moving…") else trText("Copying…"), invalidatesHealth = true) {
+            val srcDev = device ?: throw MobileException.NoVault()
+            val dstDev = deviceFor(destSlotId) ?: throw MobileException.NoVault()
+            val destName = synchronized(slotLock) { slotInfos[destSlotId]?.name } ?: destSlotId
+            copyOrMoveItemBetweenDevices(srcDev, dstDev, detail.id, detail.revision, moveItem)
+            _state.update {
+                it.copy(
+                    detail = if (moveItem) null else it.detail,
+                    notice = if (moveItem) {
+                        trText("Moved {title} to {vault}", "title" to detail.title, "vault" to destName)
+                    } else {
+                        trText("Copied {title} to {vault}", "title" to detail.title, "vault" to destName)
+                    },
+                )
+            }
+            refresh(checkHealth = true)
+        }
 
     /** A fill, save, or passkey screen opened: its unlock asks for a fingerprint at once. */
     fun askAtOnceNext() = askAtOnce.set(true)
@@ -637,15 +992,17 @@ class VaultSession(private val context: Context, private val folder: File) {
      */
     fun takeAskAtOnce(): Boolean = askAtOnce.getAndSet(false)
 
-    /** Locks the vault, and lets go of what the screens held of it. Under [calls]. */
-    private fun lockVault(device: Device) {
+    /** Locks ALL vaults, and lets go of what the screens held of them. Under [calls]. */
+    private fun lockAllVaults() {
         PendingSave.clear()
         awaitingFilePicker = false
         clearPendingExport()
         browserPairJob?.cancel()
         browserPairJob = null
-        runCatching { device.cancelBrowserPairing() }
-        device.lock()
+        allDevicesSnapshot().forEach { dev ->
+            runCatching { dev.cancelBrowserPairing() }
+            runCatching { dev.lock() }
+        }
         synchronized(stateLock) {
             unlockedNow = false
             lockAt = null
@@ -661,20 +1018,20 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
     }
 
-    /** Locks an unlocked vault: not one being joined. Under [calls]. */
-    private fun lockIfUnlocked(device: Device) {
-        if (device.state() == DeviceState.UNLOCKED) lockVault(device)
+    /** Locks all unlocked vaults (leaving any slot currently joining alone). Under [calls]. */
+    private fun lockAllIfUnlocked() {
+        if (anySlotUnlocked()) lockAllVaults()
     }
 
     /**
-     * Locks the vault if the time it stays unlocked for after the app left
+     * Locks all vaults if the time they stay unlocked for after the app left
      * has run out: [lockLater] may not have run, as its clock stops while
      * the phone sleeps. Under [calls].
      */
     private fun lockIfDue() {
         if (!lockDue()) return
         synchronized(stateLock) { lockAt = null }
-        device?.let(::lockIfUnlocked)
+        lockAllIfUnlocked()
     }
 
     /** Whether the time the vault stays unlocked for after the app left has run out. */
@@ -1063,7 +1420,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             _state.update { it.copy(notice = trText("That is not this phone's current password · nothing was changed")) }
             return@run
         }
-        val biometric = BiometricUnlock(context)
+        val biometric = BiometricUnlock(context, currentSlotId)
         val hadFingerprint = biometric.enabled
         biometric.disable()
         _state.update {
@@ -1379,12 +1736,6 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(notice = trText("{name} copied · cleared in 30 seconds", "name" to label)) }
     }
 
-    /**
-     * What the vault offers [requester] for a form that [asks]: for a page,
-     * its origin's logins; for an app, those chosen for it, and apart, those
-     * of the sites its links were verified for. Each by title. Then, on the
-     * main thread, [done].
-     */
     fun offering(requester: Requester, asks: Asks, done: (Offer) -> Unit) = run(null) {
         val offer = device!!.offer(requester, asks).let { offer ->
             offer.copy(logins = offer.logins.byTitle(), suggested = offer.suggested.byTitle())
@@ -1393,84 +1744,175 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
-     * Every login a form that [asks] could be filled with, by title, for the
-     * owner to choose one for an app; then, on the main thread, [done].
+     * Unified multi-vault offer aggregated across ALL simultaneously unlocked vaults,
+     * plus the count of configured locked vaults not searched (ADR-0005 M2/M4).
      */
+    fun offeringAll(requester: Requester, asks: Asks, done: (AttributedOffer) -> Unit) = run(null) {
+        val logins = mutableListOf<AttributedItem>()
+        val suggested = mutableListOf<AttributedItem>()
+        var lockedCount = 0
+        for ((info, dev) in allSlotsSnapshot()) {
+            if (dev == null) continue
+            when (dev.state()) {
+                DeviceState.UNLOCKED -> {
+                    val offer = dev.offer(requester, asks)
+                    offer.logins.forEach { logins += AttributedItem(info.slotId, info.name, info.badgeColor, it) }
+                    offer.suggested.forEach { suggested += AttributedItem(info.slotId, info.name, info.badgeColor, it) }
+                }
+                DeviceState.LOCKED -> lockedCount += 1
+                else -> Unit
+            }
+        }
+        val result = AttributedOffer(
+            logins = logins.sortedBy { it.item.title.lowercase() },
+            suggested = suggested.sortedBy { it.item.title.lowercase() },
+            lockedVaultCount = lockedCount,
+        )
+        withContext(Dispatchers.Main) { done(result) }
+    }
+
     fun loginsToChoose(asks: Asks, done: (List<ItemSummary>) -> Unit) = run(null) {
         val logins = device!!.loginsToChoose(asks).byTitle()
         withContext(Dispatchers.Main) { done(logins) }
     }
 
-    /**
-     * What fills a form that [asks] from the login [id], for [requester]:
-     * only a login the vault offers it, unless the owner [chosenNow] chose
-     * it on the fill screen, for an app, which the vault then remembers for
-     * it. Then, on the main thread, [done].
-     */
-    fun fill(requester: Requester, id: String, asks: Asks, chosenNow: Boolean, done: (Filled) -> Unit) = run(null) {
-        val device = device!!
-        val filled = if (chosenNow) device.fillChosen(requester, id, asks) else device.fill(requester, id, asks)
+    fun loginsToChooseAll(asks: Asks, done: (Pair<List<AttributedItem>, Int>) -> Unit) = run(null) {
+        val items = mutableListOf<AttributedItem>()
+        var lockedCount = 0
+        for ((info, dev) in allSlotsSnapshot()) {
+            if (dev == null) continue
+            when (dev.state()) {
+                DeviceState.UNLOCKED -> dev.loginsToChoose(asks).forEach {
+                    items += AttributedItem(info.slotId, info.name, info.badgeColor, it)
+                }
+                DeviceState.LOCKED -> lockedCount += 1
+                else -> Unit
+            }
+        }
+        withContext(Dispatchers.Main) { done(items.sortedBy { it.item.title.lowercase() } to lockedCount) }
+    }
+
+    fun cardsToChooseAll(done: (Pair<List<AttributedItem>, Int>) -> Unit) = run(null) {
+        val items = mutableListOf<AttributedItem>()
+        var lockedCount = 0
+        for ((info, dev) in allSlotsSnapshot()) {
+            if (dev == null) continue
+            when (dev.state()) {
+                DeviceState.UNLOCKED -> dev.offerCards().forEach {
+                    items += AttributedItem(info.slotId, info.name, info.badgeColor, it)
+                }
+                DeviceState.LOCKED -> lockedCount += 1
+                else -> Unit
+            }
+        }
+        withContext(Dispatchers.Main) { done(items.sortedBy { it.item.title.lowercase() } to lockedCount) }
+    }
+
+    fun identitiesToChooseAll(done: (Pair<List<AttributedItem>, Int>) -> Unit) = run(null) {
+        val items = mutableListOf<AttributedItem>()
+        var lockedCount = 0
+        for ((info, dev) in allSlotsSnapshot()) {
+            if (dev == null) continue
+            when (dev.state()) {
+                DeviceState.UNLOCKED -> dev.offerIdentities().forEach {
+                    items += AttributedItem(info.slotId, info.name, info.badgeColor, it)
+                }
+                DeviceState.LOCKED -> lockedCount += 1
+                else -> Unit
+            }
+        }
+        withContext(Dispatchers.Main) { done(items.sortedBy { it.item.title.lowercase() } to lockedCount) }
+    }
+
+    fun fill(requester: Requester, id: String, asks: Asks, chosenNow: Boolean, done: (Filled) -> Unit) =
+        fillInSlot(null, requester, id, asks, chosenNow, done)
+
+    fun fillInSlot(
+        slotId: String?,
+        requester: Requester,
+        id: String,
+        asks: Asks,
+        chosenNow: Boolean,
+        done: (Filled) -> Unit,
+    ) = run(null) {
+        val target = deviceFor(slotId) ?: throw MobileException.NoVault()
+        val filled = if (chosenNow) target.fillChosen(requester, id, asks) else target.fill(requester, id, asks)
         withContext(Dispatchers.Main) { done(filled) }
     }
 
-    /**
-     * For the system's list under another app's field, while the vault is
-     * unlocked: the logins a fill would offer [requester] for a form that
-     * [asks], by title, which fill at once: for a page, its origin's; for an
-     * app, those the owner chose for it. Null while the vault is locked, as
-     * [offer] tells. Nothing is shown meanwhile. Then, on the main thread,
-     * [done].
-     */
     fun offered(requester: Requester, asks: Asks, done: (List<ItemSummary>?) -> Unit) =
         offer({ device -> device.offer(requester, asks).logins.byTitle() }, done)
 
     /**
-     * For the system's list under a card form's field, while the vault is
-     * unlocked: every card, which any app or page may be offered. Null while
-     * the vault is locked, as [offer] tells. Then, on the main thread, [done].
+     * Unified multi-vault autofill lookup across ALL unlocked slots for Android's
+     * system AutofillService dropdown/inline strip. Returns null when ZERO slots are unlocked.
      */
+    fun offeredWithVault(
+        requester: Requester,
+        asks: Asks,
+        done: (Pair<List<AttributedItem>, Int>?) -> Unit,
+    ) = offerAll({ unlocked, lockedCount ->
+        val found = unlocked.flatMap { (info, dev) ->
+            dev.offer(requester, asks).logins.map { AttributedItem(info.slotId, info.name, info.badgeColor, it) }
+        }.sortedBy { it.item.title.lowercase() }
+        found to lockedCount
+    }, done)
+
     fun offeredCards(done: (List<ItemSummary>?) -> Unit) =
         offer({ device -> device.offerCards().byTitle() }, done)
 
-    /**
-     * For the system's list under an identity form's field, while the vault is
-     * unlocked: every non-conflicted identity. Null while the vault is locked.
-     */
+    fun offeredCardsWithVault(done: (Pair<List<AttributedItem>, Int>?) -> Unit) =
+        offerAll({ unlocked, lockedCount ->
+            val found = unlocked.flatMap { (info, dev) ->
+                dev.offerCards().map { AttributedItem(info.slotId, info.name, info.badgeColor, it) }
+            }.sortedBy { it.item.title.lowercase() }
+            found to lockedCount
+        }, done)
+
     fun offeredIdentities(done: (List<ItemSummary>?) -> Unit) =
         offer({ device -> device.offerIdentities().byTitle() }, done)
 
+    fun offeredIdentitiesWithVault(done: (Pair<List<AttributedItem>, Int>?) -> Unit) =
+        offerAll({ unlocked, lockedCount ->
+            val found = unlocked.flatMap { (info, dev) ->
+                dev.offerIdentities().map { AttributedItem(info.slotId, info.name, info.badgeColor, it) }
+            }.sortedBy { it.item.title.lowercase() }
+            found to lockedCount
+        }, done)
+
     /**
-     * What [read] finds for a list the system shows, while the vault is
-     * unlocked. The system waits only some 5 seconds for an answer, and one
-     * that comes later is lost, with the offer to save that the autofill
-     * service sends with it. So this waits for neither [calls] nor
-     * [network], which going online or a sync can hold for longer: the read
-     * runs beside them, as the device's own locks allow. Null at once while
-     * the vault is locked, a lock was asked for, or the time it stays
-     * unlocked for has run out (which then locks it). Null as well if the
-     * read fails or takes longer than [OFFER_MILLIS]. Then, on the main
-     * thread, [done].
+     * Runs [read] across ALL simultaneously unlocked slots without waiting for [calls]
+     * or [network]. Returns null at once if zero slots are unlocked, a lock was asked for,
+     * or the stay-unlocked timeout expired.
      */
-    private fun <T> offer(read: (Device) -> T, done: (T?) -> Unit) {
-        val currentDevice = device
+    private fun <T> offerAll(read: (List<Pair<VaultSlotInfo, Device>>, Int) -> T, done: (T?) -> Unit) {
+        val snapshot = allSlotsSnapshot()
         val due = lockDue()
         if (due) run(null) { lockIfDue(); refresh(checkHealth = false) }
         val epoch = synchronized(stateLock) {
-            if (currentDevice == null || !unlockedNow || locksAsked.get() > 0 || due) null else lockEpoch.get()
+            if (snapshot.isEmpty() || !unlockedNow || locksAsked.get() > 0 || due) null else lockEpoch.get()
         }
-        if (currentDevice == null || epoch == null) {
+        if (epoch == null) {
             scope.launch(Dispatchers.Main.immediate) { done(null) }
             return
         }
         fun stillValid(): Boolean = synchronized(stateLock) {
             lockEpoch.get() == epoch && unlockedNow && locksAsked.get() == 0 && !lockDue()
         }
-        // Not a child of the timeout, which would wait for it to end: a call
-        // into the device cannot be stopped part-way.
         val reading = scope.async {
             if (!stillValid()) return@async null
             val result = runCatching {
-                if (currentDevice.state() == DeviceState.UNLOCKED) read(currentDevice) else null
+                val unlocked = mutableListOf<Pair<VaultSlotInfo, Device>>()
+                var lockedCount = 0
+                for ((info, dev) in snapshot) {
+                    if (dev == null) continue
+                    when (dev.state()) {
+                        DeviceState.UNLOCKED -> unlocked += info to dev
+                        DeviceState.LOCKED -> lockedCount += 1
+                        else -> Unit
+                    }
+                }
+                if (unlocked.isEmpty()) null else read(unlocked, lockedCount)
             }.getOrNull()
             if (stillValid()) result else null
         }
@@ -1482,103 +1924,87 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
     }
 
-    /** The fields of the card the owner chose; then, on the main thread, [done]. */
-    fun fillCard(id: String, done: (CardFill) -> Unit) = run(null) {
-        val card = device!!.fillCard(id)
+    private fun <T> offer(read: (Device) -> T, done: (T?) -> Unit) {
+        offerAll({ unlocked, _ ->
+            val target = unlocked.firstOrNull { it.first.slotId == currentSlotId }?.second ?: unlocked.first().second
+            read(target)
+        }, done)
+    }
+
+    fun fillCard(id: String, done: (CardFill) -> Unit) = fillCardInSlot(null, id, done)
+
+    fun fillCardInSlot(slotId: String?, id: String, done: (CardFill) -> Unit) = run(null) {
+        val card = (deviceFor(slotId) ?: throw MobileException.NoVault()).fillCard(id)
         withContext(Dispatchers.Main) { done(card) }
     }
 
-    /**
-     * As [fillCard], for a card the owner chose in the system's list while
-     * the vault was unlocked: [done] with null if it is locked by now, for
-     * the fill screen to take over. Nothing is shown meanwhile.
-     */
-    fun fillCardChosen(id: String, done: (CardFill?) -> Unit) {
+    fun fillCardChosen(id: String, done: (CardFill?) -> Unit) = fillCardChosenInSlot(null, id, done)
+
+    fun fillCardChosenInSlot(slotId: String?, id: String, done: (CardFill?) -> Unit) {
         enqueueCall {
             val filled = runCatching {
                 lockIfDue()
-                device?.takeIf { it.state() == DeviceState.UNLOCKED }?.fillCard(id)
+                deviceFor(slotId)?.takeIf { it.state() == DeviceState.UNLOCKED }?.fillCard(id)
             }.getOrNull()
             withContext(Dispatchers.Main) { done(filled) }
         }
     }
 
-    /** Non-secret contact/address fields of the identity the owner chose; then, on the main thread, [done]. */
-    fun fillIdentity(id: String, done: (IdentityFill) -> Unit) = run(null) {
-        val identity = device!!.fillIdentity(id)
+    fun fillIdentity(id: String, done: (IdentityFill) -> Unit) = fillIdentityInSlot(null, id, done)
+
+    fun fillIdentityInSlot(slotId: String?, id: String, done: (IdentityFill) -> Unit) = run(null) {
+        val identity = (deviceFor(slotId) ?: throw MobileException.NoVault()).fillIdentity(id)
         withContext(Dispatchers.Main) { done(identity) }
     }
 
-    /**
-     * As [fillIdentity], for an identity chosen in the system's list while
-     * the vault was unlocked: [done] with null if it locked meanwhile.
-     */
-    fun fillIdentityChosen(id: String, done: (IdentityFill?) -> Unit) {
+    fun fillIdentityChosen(id: String, done: (IdentityFill?) -> Unit) = fillIdentityChosenInSlot(null, id, done)
+
+    fun fillIdentityChosenInSlot(slotId: String?, id: String, done: (IdentityFill?) -> Unit) {
         enqueueCall {
             val filled = runCatching {
                 lockIfDue()
-                device?.takeIf { it.state() == DeviceState.UNLOCKED }?.fillIdentity(id)
+                deviceFor(slotId)?.takeIf { it.state() == DeviceState.UNLOCKED }?.fillIdentity(id)
             }.getOrNull()
             withContext(Dispatchers.Main) { done(filled) }
         }
     }
 
-    /**
-     * For the system's list when an app or a page asks for a passkey, while
-     * the vault is unlocked: for each of the [asked] requests (its JSON, and
-     * who asks), the passkeys the vault holds for its site, or null for a
-     * request that is not answered here. Null for all while the vault is
-     * locked, as [offer] tells. Then, on the main thread, [done].
-     */
     fun offeredPasskeys(asked: List<Pair<String, PasskeyCaller>>, done: (List<PasskeySignIn?>?) -> Unit) =
         offer({ device ->
             asked.map { (options, caller) -> runCatching { device.passkeySignIn(options, caller) }.getOrNull() }
         }, done)
 
-    /**
-     * For Android's Credential Manager list while the vault is unlocked: reads
-     * passkeys and/or passwords requested by [read], returning null while the
-     * vault is locked so nothing about the vault is revealed.
-     */
     fun <T> offeredCredentials(read: (Device) -> T, done: (T?) -> Unit) = offer(read, done)
 
-    /**
-     * Runs [work] with the device, as every call is, for a passkey's
-     * request; then, on the main thread, [done] with what it gave or how it
-     * failed, which the passkey screen tells the app that asked.
-     */
-    fun <T> forPasskey(work: (Device) -> T, done: (Result<T>) -> Unit) {
+    /** Unified Credential Manager lookup across ALL unlocked vaults. */
+    fun <T> offeredCredentialsAll(read: (List<Pair<VaultSlotInfo, Device>>, Int) -> T, done: (T?) -> Unit) =
+        offerAll(read, done)
+
+    fun <T> forPasskey(work: (Device) -> T, done: (Result<T>) -> Unit) = forPasskeyInSlot(null, work, done)
+
+    fun <T> forPasskeyInSlot(slotId: String?, work: (Device) -> T, done: (Result<T>) -> Unit) {
         enqueueCall {
             val result = runCatching {
                 lockIfDue()
-                work(device ?: throw MobileException.NoVault())
+                work(deviceFor(slotId) ?: throw MobileException.NoVault())
             }.also { runCatching { refresh(checkHealth = false) } }
             withContext(Dispatchers.Main) { done(result) }
         }
     }
 
-    /**
-     * As [fill], for a login the owner chose in the system's list while the
-     * vault was unlocked, which the vault offered [requester]: [done] with
-     * what fills the form, or with null if the vault is locked by now or the
-     * login does not fill this form, for the fill screen to take over.
-     * Nothing is shown meanwhile.
-     */
-    fun fillListed(requester: Requester, id: String, asks: Asks, done: (Filled?) -> Unit) {
+    fun fillListed(requester: Requester, id: String, asks: Asks, done: (Filled?) -> Unit) =
+        fillListedInSlot(null, requester, id, asks, done)
+
+    fun fillListedInSlot(slotId: String?, requester: Requester, id: String, asks: Asks, done: (Filled?) -> Unit) {
         enqueueCall {
             val filled = runCatching {
                 lockIfDue()
-                device?.takeIf { it.state() == DeviceState.UNLOCKED }?.fill(requester, id, asks)
+                deviceFor(slotId)?.takeIf { it.state() == DeviceState.UNLOCKED }?.fill(requester, id, asks)
             }.getOrNull()
             withContext(Dispatchers.Main) { done(filled) }
         }
     }
 
-    /**
-     * For saving what a form of [requester] submitted: the logins it could
-     * go into, which the vault tells (those the form could be filled with,
-     * under its [username]), by title. Then, on the main thread, [done].
-     */
     fun saveCandidates(
         requester: Requester,
         username: String,
@@ -1589,29 +2015,60 @@ class VaultSession(private val context: Context, private val folder: File) {
         withContext(Dispatchers.Main) { done(candidates) }
     }
 
-    /**
-     * Saves what a form of [requester] submitted as a new login: for a
-     * page's origin, or for the app, which the vault remembers it for. Then,
-     * on the main thread, [done] with its ID.
-     */
-    fun saveNew(requester: Requester, title: String, username: String, password: String, done: (String) -> Unit) = run("Saving…", invalidatesHealth = true) {
-        val id = device!!.saveNew(requester, title, username, password)
+    /** Unified save-update candidates across ALL unlocked vaults (tagged with vault info). */
+    fun saveCandidatesAll(
+        requester: Requester,
+        username: String,
+        password: String,
+        done: (List<AttributedSaveCandidate>) -> Unit,
+    ) = run(null) {
+        val found = mutableListOf<AttributedSaveCandidate>()
+        for ((info, dev) in allSlotsSnapshot()) {
+            if (dev == null || dev.state() != DeviceState.UNLOCKED) continue
+            dev.saveCandidatesFor(requester, username, password).forEach { candidate ->
+                found += AttributedSaveCandidate(info.slotId, info.name, info.badgeColor, candidate)
+            }
+        }
+        withContext(Dispatchers.Main) { done(found.sortedBy { it.candidate.title.lowercase() }) }
+    }
+
+    fun saveNew(requester: Requester, title: String, username: String, password: String, done: (String) -> Unit) =
+        saveNewInSlot(null, requester, title, username, password, done)
+
+    fun saveNewInSlot(
+        slotId: String?,
+        requester: Requester,
+        title: String,
+        username: String,
+        password: String,
+        done: (String) -> Unit,
+    ) = run("Saving…", invalidatesHealth = true) {
+        val target = deviceFor(slotId) ?: throw MobileException.NoVault()
+        val id = target.saveNew(requester, title, username, password)
+        refresh(checkHealth = false)
         withContext(Dispatchers.Main) { done(id) }
     }
 
-    /**
-     * Puts the password a form of [requester] submitted under [username]
-     * into the login [candidate], as it was read; then, on the main thread,
-     * [done] with whether it did. A login that changed since is left alone.
-     */
-    fun updateSaved(requester: Requester, candidate: SaveCandidate, username: String, password: String, done: (Boolean) -> Unit) = run("Saving…", invalidatesHealth = true) {
+    fun updateSaved(requester: Requester, candidate: SaveCandidate, username: String, password: String, done: (Boolean) -> Unit) =
+        updateSavedInSlot(null, requester, candidate, username, password, done)
+
+    fun updateSavedInSlot(
+        slotId: String?,
+        requester: Requester,
+        candidate: SaveCandidate,
+        username: String,
+        password: String,
+        done: (Boolean) -> Unit,
+    ) = run("Saving…", invalidatesHealth = true) {
+        val target = deviceFor(slotId) ?: throw MobileException.NoVault()
         val saved = try {
-            device!!.updateSaved(requester, candidate.id, candidate.revision, username, password)
+            target.updateSaved(requester, candidate.id, candidate.revision, username, password)
             true
         } catch (error: MobileException.ChangedElsewhere) {
             _state.update { it.copy(notice = trText("That login changed since this screen read it · choose again")) }
             false
         }
+        refresh(checkHealth = false)
         withContext(Dispatchers.Main) { done(saved) }
     }
 
@@ -1700,55 +2157,70 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(pairedBrowsers = list, notice = trText("Remote browser removed")) }
     }
 
+    private fun remoteTargetDevice(): Device =
+        deviceFor(_state.value.remoteRequestSlotId) ?: throw MobileException.NoVault()
+
+    private fun clearRemoteRequestState(notice: String? = null) {
+        _state.update {
+            it.copy(
+                remoteRequest = null,
+                remoteRequestSlotId = null,
+                remoteRequestVaultName = null,
+                remoteRequestBadgeColor = null,
+                notice = notice ?: it.notice,
+            )
+        }
+    }
+
     fun approveRemoteLogin(requestId: String, itemId: String) = run(null) {
-        device!!.approveRemoteLogin(requestId, itemId)
-        _state.update { it.copy(remoteRequest = null, notice = trText("Filled login on remote browser")) }
+        remoteTargetDevice().approveRemoteLogin(requestId, itemId)
+        clearRemoteRequestState(trText("Filled login on remote browser"))
     }
 
     fun approveRemoteNewLogin(requestId: String, title: String, username: String, password: String) =
         run(trText("Saving…"), invalidatesHealth = true) {
-            device!!.approveRemoteNewLogin(requestId, title, username, password)
-            _state.update { it.copy(remoteRequest = null, notice = trText("Saved and filled new login on remote browser")) }
+            remoteTargetDevice().approveRemoteNewLogin(requestId, title, username, password)
+            clearRemoteRequestState(trText("Saved and filled new login on remote browser"))
             refresh()
         }
 
     fun approveRemoteUpdatePassword(requestId: String, itemId: String, password: String) =
         run(trText("Saving…"), invalidatesHealth = true) {
-            device!!.approveRemoteUpdatePassword(requestId, itemId, password)
-            _state.update { it.copy(remoteRequest = null, notice = trText("Updated password on remote browser")) }
+            remoteTargetDevice().approveRemoteUpdatePassword(requestId, itemId, password)
+            clearRemoteRequestState(trText("Updated password on remote browser"))
             refresh()
         }
 
     fun approveRemoteCard(requestId: String, itemId: String) = run(null) {
-        device!!.approveRemoteCard(requestId, itemId)
-        _state.update { it.copy(remoteRequest = null, notice = trText("Filled card on remote browser")) }
+        remoteTargetDevice().approveRemoteCard(requestId, itemId)
+        clearRemoteRequestState(trText("Filled card on remote browser"))
     }
 
     fun approveRemoteIdentity(requestId: String, itemId: String) = run(null) {
-        device!!.approveRemoteIdentity(requestId, itemId)
-        _state.update { it.copy(remoteRequest = null, notice = trText("Filled identity on remote browser")) }
+        remoteTargetDevice().approveRemoteIdentity(requestId, itemId)
+        clearRemoteRequestState(trText("Filled identity on remote browser"))
     }
 
     fun approveRemotePasskeyCreate(requestId: String, intoItemId: String?, verified: Boolean) =
         run(trText("Saving…"), invalidatesHealth = true) {
-            device!!.approveRemotePasskeyCreate(requestId, intoItemId, verified)
-            _state.update { it.copy(remoteRequest = null, notice = trText("Saved passkey on remote browser")) }
+            remoteTargetDevice().approveRemotePasskeyCreate(requestId, intoItemId, verified)
+            clearRemoteRequestState(trText("Saved passkey on remote browser"))
             refresh()
         }
 
     fun approveRemotePasskeyGet(requestId: String, itemId: String, credentialId: String, verified: Boolean) = run(null) {
-        device!!.approveRemotePasskeyGet(requestId, itemId, credentialId, verified)
-        _state.update { it.copy(remoteRequest = null, notice = trText("Signed in on remote browser")) }
+        remoteTargetDevice().approveRemotePasskeyGet(requestId, itemId, credentialId, verified)
+        clearRemoteRequestState(trText("Signed in on remote browser"))
     }
 
     fun useBrowserRemotePasskey(requestId: String) = run(null) {
-        device?.useBrowserRemotePasskey(requestId)
-        _state.update { it.copy(remoteRequest = null) }
+        deviceFor(_state.value.remoteRequestSlotId)?.useBrowserRemotePasskey(requestId)
+        clearRemoteRequestState()
     }
 
     fun denyRemoteBrowserRequest(requestId: String) = run(null) {
-        device?.denyRemoteBrowserRequest(requestId)
-        _state.update { it.copy(remoteRequest = null) }
+        deviceFor(_state.value.remoteRequestSlotId)?.denyRemoteBrowserRequest(requestId)
+        clearRemoteRequestState()
     }
 
     fun notify(text: String) {
@@ -1766,7 +2238,8 @@ class VaultSession(private val context: Context, private val folder: File) {
 
     /**
      * The app came to the front, a fill, save, or passkey screen as well:
-     * take part again, in [network]'s turn, and keep the list current.
+     * take part again across all enrolled slots, in [network]'s turn, and keep
+     * the list current.
      */
     fun onForeground() {
         inFront = true
@@ -1781,9 +2254,9 @@ class VaultSession(private val context: Context, private val folder: File) {
             lockAway = null
             refresh()
         }
-        online { device ->
-            val state = device.state()
-            if (state == DeviceState.LOCKED || state == DeviceState.UNLOCKED) runCatching { device.goOnline() }
+        onlineAll { dev ->
+            val state = dev.state()
+            if (state == DeviceState.LOCKED || state == DeviceState.UNLOCKED) runCatching { dev.goOnline() }
         }
         foreground?.cancel()
         foreground = scope.launch {
@@ -1796,20 +2269,26 @@ class VaultSession(private val context: Context, private val folder: File) {
         remotePollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(800)
-                val req = runCatching { device?.remoteBrowserRequest() }.getOrNull()
-                if (req != _state.value.remoteRequest) {
-                    _state.update { it.copy(remoteRequest = req) }
+                val pair = findPendingRemoteRequest()
+                val req = pair?.second
+                val slotId = pair?.first?.slotId
+                if (req != _state.value.remoteRequest || slotId != _state.value.remoteRequestSlotId) {
+                    _state.update {
+                        it.copy(
+                            remoteRequest = req,
+                            remoteRequestSlotId = slotId,
+                            remoteRequestVaultName = pair?.first?.name,
+                            remoteRequestBadgeColor = pair?.first?.badgeColor,
+                        )
+                    }
                 }
             }
         }
     }
 
     /**
-     * The app left the screen: stop taking part, in [network]'s turn, and
-     * lock the vault, at once or after the time the owner chose
-     * ([StayUnlocked]), so that another app's next field is filled from the
-     * system's list without unlocking again. A join under way is left alone,
-     * since the owner compares the codes on the other device's screen.
+     * The app left the screen: stop taking part across all non-joining slots,
+     * and schedule unified lock-all across every unlocked vault.
      */
     fun onBackground() {
         inFront = false
@@ -1842,7 +2321,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                 run(null) {
                     if (inFront || lockEpoch.get() != bgEpoch) return@run
                     synchronized(stateLock) { lockAt = null }
-                    device?.let(::lockIfUnlocked)
+                    lockAllIfUnlocked()
                     refresh(checkHealth = false)
                 }
             }
@@ -1851,34 +2330,27 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
         run(null) {
             try {
-                val device = device ?: return@run
-                if (device.state() == DeviceState.JOINING) return@run
-                if (stay > 0 && device.state() == DeviceState.UNLOCKED) {
+                val anyUnlocked = anySlotUnlocked()
+                if (stay > 0 && anyUnlocked) {
                     if (!inFront && lockEpoch.get() == bgEpoch) {
                         synchronized(stateLock) {
                             if (lockAt == null) lockAt = deadline
                         }
                     }
-                } else {
+                } else if (anyUnlocked) {
                     synchronized(stateLock) { lockAt = null }
-                    lockVault(device)
+                    lockAllIfUnlocked()
                 }
                 refresh(checkHealth = false)
             } finally {
                 if (atOnce) locksAsked.decrementAndGet()
             }
         }
-        online(checkHealth = false) { device ->
-            if (device.state() != DeviceState.JOINING) device.goOffline()
+        onlineAll(checkHealth = false) { dev ->
+            if (dev.state() != DeviceState.JOINING) dev.goOffline()
         }
     }
 
-    /**
-     * The phone's screen turned off. With a time chosen and a lock screen on
-     * the phone ([StayUnlocked.throughScreenOff]), the vault stays unlocked
-     * for that time, from when the app left the screen ([onBackground],
-     * which follows if it was in front); otherwise it locks at once.
-     */
     fun onScreenOff() {
         OtherFieldService.cancel()
         awaitingFilePicker = false
@@ -1897,7 +2369,7 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
         run(null) {
             try {
-                device?.let(::lockIfUnlocked)
+                lockAllIfUnlocked()
                 refresh(checkHealth = false)
             } finally {
                 locksAsked.decrementAndGet()
@@ -1905,13 +2377,6 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
     }
 
-    /**
-     * The phone's screen turned on. The timer that locks the vault once the
-     * time chosen has run out ([onBackground]) does not run while the phone
-     * sleeps, which it may do for most of the time the screen is off: the
-     * vault locks now if that time has run out, before the phone's own lock
-     * screen can be passed.
-     */
     fun onScreenOn() {
         SecretClipboard.clearIfDue(context)
         if (lockAt == null) return
@@ -1920,16 +2385,13 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     /**
-     * A sync while the app is closed: takes part just long enough to sync,
-     * and never unlocks; what arrives waits for the next unlock. Nothing
-     * while the app is on the screen, which syncs anyway, or without a
-     * vault this phone belongs to. In [network]'s turn.
+     * Background sync across ALL enrolled slots on this phone without unlocking any vault.
      */
-    fun syncInBackground(): Job = online(invalidatesHealth = true, checkHealth = false) { device ->
-        if (inFront) return@online
-        val state = device.state()
-        if (state != DeviceState.LOCKED && state != DeviceState.UNLOCKED) return@online
-        runCatching { device.syncInBackground() }
+    fun syncInBackground(): Job = onlineAll(invalidatesHealth = true, checkHealth = false) { dev ->
+        if (inFront) return@onlineAll
+        val state = dev.state()
+        if (state != DeviceState.LOCKED && state != DeviceState.UNLOCKED) return@onlineAll
+        runCatching { dev.syncInBackground() }
     }
 
     private companion object {

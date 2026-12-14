@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -324,6 +324,143 @@ const previewDeletedAt = new Map<string, number>();
 /** The versions the preview's own edits made, newest first, with what each held: sample data, no secret. */
 const previewHistory = new Map<string, { version: HistoryEntry; entry: VaultEntry }[]>();
 
+type PreviewSlot = {
+  slotId: string;
+  name: string;
+  badgeColor: string;
+  order: number;
+  status: "missing" | "locked" | "unlocked";
+  entries: VaultEntry[];
+  details: Map<string, EntryDetail>;
+};
+
+const PREVIEW_SLOT_COLORS = ["cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate"] as const;
+let previewSlotCounter = 0;
+let previewActiveSlotId = "default";
+let previewSlots: PreviewSlot[] = (() => {
+  const personal: PreviewSlot = {
+    slotId: "default",
+    name: "Personal",
+    badgeColor: "cobalt",
+    order: 0,
+    status: "unlocked",
+    entries: previewEntries,
+    details: previewDetails,
+  };
+  if (!previewAsks("multi-vault")) return [personal];
+  const workEntries: VaultEntry[] = [
+    { id: "work-1", title: "Work GitHub", kind: "login", username: "eng@corp.example", url: "https://github.com", favorite: true, tags: ["work"] },
+    { id: "work-2", title: "Corp AWS", kind: "login", username: "admin@corp.example", url: "https://aws.amazon.com", favorite: false, tags: ["cloud"] },
+  ];
+  const workDetails = new Map<string, EntryDetail>([
+    ["work-1", { id: "work-1", title: "Work GitHub", kind: "login", username: "eng@corp.example", url: "https://github.com", notes: "Organization SSO", favorite: true, hasPassword: true, hasTotp: true, fields: [], passkeys: [], attachments: [], tags: ["work"], revision: "work-rev-1" }],
+    ["work-2", { id: "work-2", title: "Corp AWS", kind: "login", username: "admin@corp.example", url: "https://aws.amazon.com", notes: "", favorite: false, hasPassword: true, hasTotp: false, fields: [], passkeys: [], attachments: [], tags: ["cloud"], revision: "work-rev-2" }],
+  ]);
+  const financeEntries: VaultEntry[] = [
+    { id: "fin-1", title: "Treasury Portal", kind: "login", username: "cfo@corp.example", url: "https://treasury.example", favorite: false, tags: ["finance"] },
+  ];
+  const financeDetails = new Map<string, EntryDetail>([
+    ["fin-1", { id: "fin-1", title: "Treasury Portal", kind: "login", username: "cfo@corp.example", url: "https://treasury.example", notes: "", favorite: false, hasPassword: true, hasTotp: false, fields: [], passkeys: [], attachments: [], tags: ["finance"], revision: "fin-rev-1" }],
+  ]);
+  return [
+    personal,
+    { slotId: "work000100020003", name: "Work", badgeColor: "emerald", order: 1, status: "unlocked", entries: workEntries, details: workDetails },
+    { slotId: "fin0000100020003", name: "Finance", badgeColor: "amber", order: 2, status: "locked", entries: financeEntries, details: financeDetails },
+  ];
+})();
+
+function activePreviewSlot(): PreviewSlot {
+  return previewSlots.find((slot) => slot.slotId === previewActiveSlotId) ?? previewSlots[0];
+}
+
+function syncActivePreviewEntries() {
+  const slot = activePreviewSlot();
+  slot.entries = previewEntries;
+}
+
+function loadActivePreviewSlot(slot: PreviewSlot) {
+  previewActiveSlotId = slot.slotId;
+  previewEntries = slot.entries;
+}
+
+function previewSlotSummaries(): VaultSlotSummary[] {
+  syncActivePreviewEntries();
+  return previewSlots.map((slot) => ({
+    slotId: slot.slotId,
+    name: slot.name,
+    badgeColor: slot.badgeColor,
+    order: slot.order,
+    status: slot.status,
+    active: slot.slotId === previewActiveSlotId,
+    itemCount: slot.status === "unlocked" ? slot.entries.length : null,
+    sync: { state: "local", devices: 0, pending: 0, replaced: [] },
+  }));
+}
+
+function enrichPreviewFill(asked: FillAsked | null): FillAsked | null {
+  if (!asked) return null;
+  syncActivePreviewEntries();
+  const lockedVaultCount = previewSlots.filter((slot) => slot.status === "locked").length;
+  const unlockedSlots = previewSlots.filter((slot) => slot.status === "unlocked");
+  const unlockedVaults: UnlockedVaultChoice[] = unlockedSlots.map((slot) => ({
+    slotId: slot.slotId,
+    name: slot.name,
+    badgeColor: slot.badgeColor,
+    session: `preview-${slot.slotId}`,
+  }));
+  const defaultTarget = unlockedVaults.find((v) => v.slotId === previewActiveSlotId) ?? unlockedVaults[0] ?? null;
+  if (!previewAsks("multi-vault") && previewSlots.length === 1) {
+    const solo = previewSlots[0];
+    return {
+      ...asked,
+      session: solo.status === "unlocked" ? (asked.session ?? "preview") : null,
+      lockedVaultCount,
+      unlockedVaults,
+      defaultTargetSlotId: defaultTarget?.slotId ?? null,
+    };
+  }
+  const baseLogins = asked.logins.map((login) => ({
+    ...login,
+    slotId: login.slotId ?? "default",
+    vaultName: login.vaultName ?? previewSlots[0].name,
+    vaultColor: login.vaultColor ?? previewSlots[0].badgeColor,
+    session: login.session ?? "preview-default",
+  }));
+  const extraLogins = unlockedSlots
+    .filter((slot) => slot.slotId !== "default")
+    .flatMap((slot) =>
+      slot.entries
+        .filter((entry) => entry.kind === "login" && entry.url === asked.origin)
+        .map((entry) => ({
+          id: entry.id,
+          title: entry.title,
+          username: entry.username ?? "",
+          url: entry.url ?? "",
+          conflict: Boolean(entry.conflict),
+          hasTotp: Boolean(slot.details.get(entry.id)?.hasTotp),
+          slotId: slot.slotId,
+          vaultName: slot.name,
+          vaultColor: slot.badgeColor,
+          session: `preview-${slot.slotId}`,
+        })),
+    );
+  return {
+    ...asked,
+    session: defaultTarget?.session ?? null,
+    logins: [...baseLogins, ...extraLogins],
+    otherLogins: asked.otherLogins.map((login) => ({
+      ...login,
+      slotId: login.slotId ?? "default",
+      vaultName: login.vaultName ?? previewSlots[0].name,
+      vaultColor: login.vaultColor ?? previewSlots[0].badgeColor,
+      session: login.session ?? "preview-default",
+    })),
+    lockedVaultCount,
+    unlockedVaults,
+    defaultTargetSlotId: defaultTarget?.slotId ?? null,
+  };
+}
+
 function previewVersions(entry: VaultEntry): { version: HistoryEntry; entry: VaultEntry }[] {
   return previewHistory.get(entry.id) ?? [{ version: { revision: entry.revision ?? "preview", deleted: false, current: true, first: true, merged: false, title: entry.title, username: entry.username ?? "", url: entry.url ?? "", changed: [], device: "preview", thisDevice: true, savedAt: null }, entry }];
 }
@@ -398,7 +535,8 @@ let previewPendingCounter = 0;
 const previewPendingAttachments = new Map<string, PendingAttachment>();
 
 function previewDetail(entry: VaultEntry): EntryDetail {
-  return previewDetails.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
+  const details = activePreviewSlot().details;
+  return details.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
 }
 
 /** A card's fields after `input`, as the shell would store them, keeping of the number only its last four digits. */
@@ -476,10 +614,11 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     tags,
     revision,
   };
-  previewDetails.set(id, detail);
+  activePreviewSlot().details.set(id, detail);
   const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, attachments: detail.attachments?.length ?? 0, tags };
   recordPreviewVersion(entry, input, previous);
   previewEntries = [entry, ...previewEntries.filter((existing) => existing.id !== id)];
+  syncActivePreviewEntries();
   return entry;
 }
 
@@ -504,12 +643,13 @@ export const bridge: DesktopBridge = {
   async status() {
     const invoke = native();
     if (invoke) return String(await invoke("vault_status")) as "missing" | "locked" | "unlocked";
-    return "unlocked";
+    return activePreviewSlot().status;
   },
   async listEntries() {
     const invoke = native();
     if (invoke) return (await invoke("list_entries")) as VaultEntry[];
     if (previewUnreadable) throw { code: "vault_error", message: "revision signature is invalid" };
+    syncActivePreviewEntries();
     // A new list each time, as the shell's is: the window reloads what goes
     // with the items when the list changes.
     return [...previewEntries];
@@ -523,7 +663,10 @@ export const bridge: DesktopBridge = {
   },
   async lock() {
     const invoke = native();
-    if (invoke) await invoke("lock_vault");
+    if (invoke) { await invoke("lock_vault"); return; }
+    for (const slot of previewSlots) {
+      if (slot.status === "unlocked") slot.status = "locked";
+    }
   },
   async lockWhenIdle(milliseconds) {
     const invoke = native();
@@ -547,12 +690,17 @@ export const bridge: DesktopBridge = {
     // read, as one with a revision changed in its file.
     else if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     else if (password === "damaged") throw { code: "vault_error", message: "cryptographic operation failed" };
-    else previewUnreadable = password === "unreadable";
+    else {
+      previewUnreadable = password === "unreadable";
+      activePreviewSlot().status = "unlocked";
+    }
   },
   async createVault(password) {
     const invoke = native();
     if (invoke) return String(await invoke("create_vault", { password }));
-    return "";
+    if (password.length < 12) throw { code: "invalid_item", message: "use at least 12 characters for this device password" };
+    activePreviewSlot().status = "unlocked";
+    return "OSM-RK1-PREVIEW-NEW-VAULT-KEY";
   },
   async generatePassword(choice) {
     const invoke = native();
@@ -609,9 +757,10 @@ export const bridge: DesktopBridge = {
     const detail = previewDetail(entry);
     const passkeys = (detail.passkeys ?? []).filter((passkey) => !(passkey.rpId === rpId && passkey.credentialId === credentialId));
     const revision = crypto.randomUUID();
-    previewDetails.set(id, { ...detail, passkeys, revision });
+    activePreviewSlot().details.set(id, { ...detail, passkeys, revision });
     const updated: VaultEntry = { ...entry, revision, passkeys: passkeys.length };
     previewEntries = previewEntries.map((existing) => existing.id === id ? updated : existing);
+    syncActivePreviewEntries();
     return updated;
   },
   async pickPendingAttachment() {
@@ -665,8 +814,9 @@ export const bridge: DesktopBridge = {
     };
     const revision = crypto.randomUUID();
     const attachments = [...existing, attachment];
-    previewDetails.set(itemId, { ...detail, attachments, revision });
+    activePreviewSlot().details.set(itemId, { ...detail, attachments, revision });
     previewEntries = previewEntries.map((row) => row.id === itemId ? { ...row, revision, attachments: attachments.length } : row);
+    syncActivePreviewEntries();
     return { attachment, revision };
   },
   async saveAttachment(itemId, attachmentId) {
@@ -697,8 +847,9 @@ export const bridge: DesktopBridge = {
     const detail = previewDetail(entry);
     const attachments = (detail.attachments ?? []).filter((a) => a.id !== attachmentId);
     const revision = crypto.randomUUID();
-    previewDetails.set(itemId, { ...detail, attachments, revision });
+    activePreviewSlot().details.set(itemId, { ...detail, attachments, revision });
     previewEntries = previewEntries.map((row) => row.id === itemId ? { ...row, revision, attachments: attachments.length } : row);
+    syncActivePreviewEntries();
     return revision;
   },
   async attachmentStorageBytes() {
@@ -716,6 +867,7 @@ export const bridge: DesktopBridge = {
     const gone = previewEntries.find((existing) => existing.id === id);
     if (!gone) throw new Error("not_found");
     previewEntries = previewEntries.filter((existing) => existing.id !== id);
+    syncActivePreviewEntries();
     previewDeleted = [gone, ...previewDeleted];
     previewDeletedAt.set(id, Math.floor(Date.now() / 1000));
   },
@@ -882,70 +1034,98 @@ export const bridge: DesktopBridge = {
   // `?passkey-create`, `?passkey-get`).
   async fillRequest() {
     const invoke = native();
-    return invoke ? ((await invoke("fill_request")) as FillAsked | null) : previewLoginFill ?? previewSaveLogin ?? previewCardFill ?? previewIdentityFill ?? previewPasskey;
+    return invoke
+      ? ((await invoke("fill_request")) as FillAsked | null)
+      : enrichPreviewFill(previewLoginFill ?? previewSaveLogin ?? previewCardFill ?? previewIdentityFill ?? previewPasskey);
   },
-  async approveFill(requestId, itemId, session) {
+  async approveFill(requestId, itemId, session, slotId) {
     const invoke = native();
-    if (invoke) return Boolean(await invoke("approve_fill", { requestId, itemId, session }));
+    if (invoke) return Boolean(await invoke("approve_fill", { requestId, itemId, session, slotId: slotId ?? null }));
     if (!previewLoginFill) throw new Error("preview");
-    const chosen = previewLoginFill.logins.find((candidate) => candidate.id === itemId);
+    const enriched = enrichPreviewFill(previewLoginFill);
+    const chosen = enriched?.logins.find((candidate) => candidate.id === itemId && (!slotId || candidate.slotId === slotId));
     previewLoginFill = null;
     return Boolean(chosen?.hasTotp && previewSettings.copyTotpOnFill);
   },
-  async approveFillOther(requestId, itemId, session) {
+  async approveFillOther(requestId, itemId, session, slotId) {
     const invoke = native();
-    if (invoke) return Boolean(await invoke("approve_fill_other", { requestId, itemId, session }));
+    if (invoke) return Boolean(await invoke("approve_fill_other", { requestId, itemId, session, slotId: slotId ?? null }));
     if (!previewLoginFill) throw new Error("preview");
     const chosen = previewLoginFill.otherLogins?.find((candidate) => candidate.id === itemId);
     previewLoginFill = null;
     return Boolean(chosen?.hasTotp && previewSettings.copyTotpOnFill);
   },
-  async approveNewLogin(requestId, session, title, username, password) {
+  async approveNewLogin(requestId, session, title, username, password, slotId) {
     const invoke = native();
-    if (invoke) return (await invoke("approve_new_login", { requestId, session, title, username, password })) as string;
+    if (invoke) return (await invoke("approve_new_login", { requestId, session, title, username, password, slotId: slotId ?? null })) as string;
     if (!previewLoginFill) throw new Error("preview");
-    const created = await this.createEntry({ title, kind: "login", username, password, url: previewLoginFill.origin, notes: "", favorite: false });
+    const origin = previewLoginFill.origin;
+    const prevSlotId = previewActiveSlotId;
+    const target = slotId ? previewSlots.find((s) => s.slotId === slotId) : activePreviewSlot();
+    if (!target || target.status !== "unlocked") throw { code: "locked" };
+    loadActivePreviewSlot(target);
+    const created = await this.createEntry({ title, kind: "login", username, password, url: origin, notes: "", favorite: false });
+    const prev = previewSlots.find((s) => s.slotId === prevSlotId);
+    if (prev) loadActivePreviewSlot(prev);
     previewLoginFill = null;
     return created.id;
   },
-  async approveUpdatePassword(requestId, itemId, session, password) {
+  async approveUpdatePassword(requestId, itemId, session, password, slotId) {
     const invoke = native();
-    if (invoke) { await invoke("approve_update_password", { requestId, itemId, session, password }); return; }
+    if (invoke) { await invoke("approve_update_password", { requestId, itemId, session, password, slotId: slotId ?? null }); return; }
     if (!previewLoginFill) throw new Error("preview");
-    const target = previewEntries.find((entry) => entry.id === itemId);
+    const targetSlot = slotId ? previewSlots.find((s) => s.slotId === slotId) : activePreviewSlot();
+    const target = targetSlot?.entries.find((entry) => entry.id === itemId);
     if (!target) throw { code: "not_for_this_page" };
     previewLoginFill = null;
   },
-  async approveSaveNew(requestId, session, title, username) {
+  async approveSaveNew(requestId, session, title, username, slotId) {
     const invoke = native();
-    if (invoke) return (await invoke("approve_save_new", { requestId, session, title, username })) as string;
+    if (invoke) return (await invoke("approve_save_new", { requestId, session, title, username, slotId: slotId ?? null })) as string;
     if (!previewSaveLogin) throw new Error("preview");
-    const created = await this.createEntry({ title, kind: "login", username, password: "captured-preview-password", url: previewSaveLogin.origin, notes: "", favorite: false });
+    const origin = previewSaveLogin.origin;
+    const prevSlotId = previewActiveSlotId;
+    const target = slotId ? previewSlots.find((s) => s.slotId === slotId) : activePreviewSlot();
+    if (!target || target.status !== "unlocked") throw { code: "locked" };
+    loadActivePreviewSlot(target);
+    const created = await this.createEntry({ title, kind: "login", username, password: "captured-preview-password", url: origin, notes: "", favorite: false });
+    const prev = previewSlots.find((s) => s.slotId === prevSlotId);
+    if (prev) loadActivePreviewSlot(prev);
     previewSaveLogin = null;
     return created.id;
   },
-  async approveSaveUpdate(requestId, itemId, session) {
+  async approveSaveUpdate(requestId, itemId, session, slotId) {
     const invoke = native();
-    if (invoke) { await invoke("approve_save_update", { requestId, itemId, session }); return; }
+    if (invoke) { await invoke("approve_save_update", { requestId, itemId, session, slotId: slotId ?? null }); return; }
     if (!previewSaveLogin) throw new Error("preview");
-    const target = previewEntries.find((entry) => entry.id === itemId);
+    const targetSlot = slotId ? previewSlots.find((s) => s.slotId === slotId) : activePreviewSlot();
+    const target = targetSlot?.entries.find((entry) => entry.id === itemId);
     if (!target) throw { code: "not_for_this_page" };
     previewSaveLogin = null;
   },
-  async approveCard(requestId, itemId, session) {
+  async approveCard(requestId, itemId, session, slotId) {
     const invoke = native();
-    if (invoke) { await invoke("approve_card", { requestId, itemId, session }); return; }
+    if (invoke) { await invoke("approve_card", { requestId, itemId, session, slotId: slotId ?? null }); return; }
     previewCardFill = null;
   },
-  async approveIdentity(requestId, itemId, session) {
+  async approveIdentity(requestId, itemId, session, slotId) {
     const invoke = native();
-    if (invoke) { await invoke("approve_identity", { requestId, itemId, session }); return; }
+    if (invoke) { await invoke("approve_identity", { requestId, itemId, session, slotId: slotId ?? null }); return; }
     previewIdentityFill = null;
   },
   async approvePasskey(requestId, session, choice) {
     const invoke = native();
     if (invoke) {
-      await invoke("approve_passkey", { requestId, session, into: choice.into ?? null, itemId: choice.itemId ?? null, credentialId: choice.credentialId ?? null, password: choice.password ?? null, ownerCheck: Boolean(choice.ownerCheck) });
+      await invoke("approve_passkey", {
+        requestId,
+        session: choice.session ?? session,
+        into: choice.into ?? null,
+        itemId: choice.itemId ?? null,
+        credentialId: choice.credentialId ?? null,
+        password: choice.password ?? null,
+        ownerCheck: Boolean(choice.ownerCheck),
+        slotId: choice.slotId ?? null,
+      });
       return;
     }
     // The preview's device password is anything but empty; a site that asks
@@ -953,6 +1133,122 @@ export const bridge: DesktopBridge = {
     if (previewPasskey?.passkey?.verification !== "discouraged" && !choice.ownerCheck && !choice.password) throw { code: "not_verified" };
     if (choice.password === "wrong") throw { code: "wrong_password" };
     previewPasskey = null;
+  },
+  async listVaultSlots() {
+    const invoke = native();
+    if (invoke) return (await invoke("list_vault_slots")) as VaultSlotSummary[];
+    return previewSlotSummaries();
+  },
+  async selectVaultSlot(slotId) {
+    const invoke = native();
+    if (invoke) return (await invoke("select_vault_slot", { slotId })) as VaultSlotSummary[];
+    syncActivePreviewEntries();
+    const target = previewSlots.find((slot) => slot.slotId === slotId);
+    if (!target) throw { code: "not_found", message: "vault slot not found" };
+    loadActivePreviewSlot(target);
+    return previewSlotSummaries();
+  },
+  async createVaultSlot(name, badgeColor) {
+    const invoke = native();
+    if (invoke) return (await invoke("create_vault_slot", { name, badgeColor: badgeColor ?? null })) as VaultSlotSummary;
+    syncActivePreviewEntries();
+    const trimmed = name.trim();
+    if (!trimmed) throw { code: "invalid_item", message: "vault name cannot be empty" };
+    if (previewSlots.length >= 8) throw { code: "invalid_item", message: "at most 8 vaults can be configured on one device" };
+    previewSlotCounter += 1;
+    const slotId = `slot${previewSlotCounter.toString(16).padStart(12, "0")}`;
+    const color = badgeColor && PREVIEW_SLOT_COLORS.includes(badgeColor as (typeof PREVIEW_SLOT_COLORS)[number])
+      ? badgeColor
+      : PREVIEW_SLOT_COLORS[previewSlots.length % PREVIEW_SLOT_COLORS.length];
+    const created: PreviewSlot = {
+      slotId,
+      name: trimmed,
+      badgeColor: color,
+      order: previewSlots.length,
+      status: "missing",
+      entries: [],
+      details: new Map(),
+    };
+    previewSlots = [...previewSlots, created];
+    loadActivePreviewSlot(created);
+    return previewSlotSummaries().find((slot) => slot.slotId === slotId)!;
+  },
+  async renameVaultSlot(slotId, name, badgeColor) {
+    const invoke = native();
+    if (invoke) return (await invoke("rename_vault_slot", { slotId, name, badgeColor: badgeColor ?? null })) as VaultSlotSummary;
+    const trimmed = name.trim();
+    if (!trimmed) throw { code: "invalid_item", message: "vault name cannot be empty" };
+    const slot = previewSlots.find((candidate) => candidate.slotId === slotId);
+    if (!slot) throw { code: "not_found", message: "vault slot not found" };
+    slot.name = trimmed;
+    if (badgeColor) slot.badgeColor = badgeColor;
+    return previewSlotSummaries().find((candidate) => candidate.slotId === slotId)!;
+  },
+  async removeVaultSlot(slotId, keepArchive) {
+    const invoke = native();
+    if (invoke) return (await invoke("remove_vault_slot", { slotId, keepArchive })) as VaultSlotSummary[];
+    syncActivePreviewEntries();
+    if (previewSlots.length <= 1) throw { code: "invalid_item", message: "cannot remove the last remaining vault" };
+    const remaining = previewSlots.filter((slot) => slot.slotId !== slotId);
+    if (remaining.length === previewSlots.length) throw { code: "not_found", message: "vault slot not found" };
+    previewSlots = remaining.map((slot, index) => ({ ...slot, order: index }));
+    if (previewActiveSlotId === slotId) {
+      loadActivePreviewSlot(previewSlots[0]);
+    }
+    return previewSlotSummaries();
+  },
+  async lockVaultSlot(slotId) {
+    const invoke = native();
+    if (invoke) return (await invoke("lock_vault_slot", { slotId })) as VaultSlotSummary[];
+    const slot = previewSlots.find((candidate) => candidate.slotId === slotId);
+    if (!slot) throw { code: "not_found", message: "vault slot not found" };
+    if (slot.status === "unlocked") slot.status = "locked";
+    return previewSlotSummaries();
+  },
+  async lockAllVaults() {
+    const invoke = native();
+    if (invoke) return (await invoke("lock_all_vaults")) as VaultSlotSummary[];
+    for (const slot of previewSlots) {
+      if (slot.status === "unlocked") slot.status = "locked";
+    }
+    return previewSlotSummaries();
+  },
+  async copyOrMoveItemToVault(sourceSlotId, destSlotId, itemId, expectedRevision, moveItem) {
+    const invoke = native();
+    if (invoke) {
+      return (await invoke("copy_or_move_item_to_vault", {
+        sourceSlotId,
+        destSlotId,
+        itemId,
+        expectedRevision,
+        moveItem,
+      })) as TransferItemResult;
+    }
+    syncActivePreviewEntries();
+    if (sourceSlotId === destSlotId) throw { code: "invalid_item", message: "choose a different destination vault" };
+    const src = previewSlots.find((s) => s.slotId === sourceSlotId);
+    const dst = previewSlots.find((s) => s.slotId === destSlotId);
+    if (!src || !dst) throw { code: "not_found", message: "vault slot not found" };
+    if (src.status !== "unlocked" || dst.status !== "unlocked") throw { code: "locked", message: "unlock both vaults first" };
+    const entry = src.entries.find((candidate) => candidate.id === itemId);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const prevActive = activePreviewSlot();
+    loadActivePreviewSlot(src);
+    const detail = previewDetail(entry);
+    loadActivePreviewSlot(prevActive);
+    const destItemId = crypto.randomUUID();
+    const revision = crypto.randomUUID();
+    const copiedEntry: VaultEntry = { ...entry, id: destItemId, revision };
+    const copiedDetail: EntryDetail = { ...detail, id: destItemId, revision };
+    dst.entries = [copiedEntry, ...dst.entries];
+    dst.details.set(destItemId, copiedDetail);
+    if (moveItem) {
+      src.entries = src.entries.filter((candidate) => candidate.id !== itemId);
+      src.details.delete(itemId);
+      if (previewActiveSlotId === src.slotId) previewEntries = src.entries;
+    }
+    if (previewActiveSlotId === dst.slotId) previewEntries = dst.entries;
+    return { destSlotId, destItemId, moved: moveItem };
   },
   async useBrowserPasskey(requestId) {
     const invoke = native();

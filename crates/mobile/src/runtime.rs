@@ -1020,10 +1020,52 @@ impl Runtime {
 
     /// After a change here, online: syncs at once rather than at the next
     /// interval, tracked on the control plane so going offline aborts it.
-    async fn sync_soon(self: &Arc<Self>) {
+    pub(crate) async fn sync_soon(self: &Arc<Self>) {
         if let Some(control) = self.control.lock().await.clone() {
             self.sync_once(&control);
         }
+    }
+
+    /// Zero-plaintext cross-vault copy or move between two simultaneously unlocked
+    /// `Runtime` instances on the same phone (ADR-0005 M2/M4). Locks both vaults
+    /// in canonical pointer order so concurrent opposite-direction transfers cannot
+    /// deadlock; plaintext secrets and attachment bytes stay strictly in Rust.
+    pub(crate) async fn copy_or_move_item(
+        source: &Arc<Self>,
+        dest: &Arc<Self>,
+        item_id: &str,
+        expected_revision: &str,
+        move_item: bool,
+    ) -> Result<String, MobileError> {
+        if Arc::ptr_eq(source, dest) {
+            return Err(MobileError::InvalidItem {
+                reason: "choose a different destination vault".into(),
+            });
+        }
+        let source_first = (Arc::as_ptr(source) as usize) < (Arc::as_ptr(dest) as usize);
+        let (mut src_guard, mut dst_guard) = if source_first {
+            let src_guard = source.vault.lock().await;
+            let dst_guard = dest.vault.lock().await;
+            (src_guard, dst_guard)
+        } else {
+            let dst_guard = dest.vault.lock().await;
+            let src_guard = source.vault.lock().await;
+            (src_guard, dst_guard)
+        };
+        let src_vault = src_guard.as_mut().ok_or(MobileError::NoVault)?;
+        let dst_vault = dst_guard.as_mut().ok_or(MobileError::NoVault)?;
+        if !src_vault.is_unlocked() || !dst_vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        if src_vault.get(item_id)?.conflict {
+            return Err(MobileError::InConflict);
+        }
+        let created = if move_item {
+            src_vault.move_item_to(item_id, expected_revision, dst_vault)?
+        } else {
+            src_vault.copy_item_to(item_id, dst_vault)?
+        };
+        Ok(created.item_id)
     }
 
     pub(crate) async fn password(&self, id: &str) -> Result<String, MobileError> {

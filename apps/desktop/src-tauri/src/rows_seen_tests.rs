@@ -36,7 +36,7 @@ async fn unlock(app: &tauri::AppHandle<tauri::test::MockRuntime>) {
 }
 
 async fn lock(app: &tauri::AppHandle<tauri::test::MockRuntime>) {
-    lock_vault(app.state()).await.unwrap();
+    lock_vault(app.state(), app.clone()).await.unwrap();
 }
 
 async fn told(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> bool {
@@ -45,7 +45,7 @@ async fn told(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> bool {
 
 async fn sealed_rows(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> u64 {
     let state = app.state::<AppState>();
-    let vault = state.vault.lock().await;
+    let vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_ref().unwrap().sealed_rows().unwrap()
 }
 

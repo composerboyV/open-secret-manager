@@ -20,7 +20,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 
-use crate::{copy_for_a_while, network, AppState, CommandError};
+use crate::{copy_for_a_while, network, workspaces::VaultSlot, AppState, CommandError};
 
 const MAX_PENDING_ATTACHMENTS: usize = 32;
 
@@ -207,8 +207,9 @@ pub async fn pick_pending_attachment<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<PendingAttachmentInfo>, CommandError> {
+    let slot = state.active_slot();
     {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         if !vault.as_ref().is_some_and(|v| v.is_unlocked()) {
             return Err(locked());
         }
@@ -217,20 +218,20 @@ pub async fn pick_pending_attachment<R: Runtime>(
     let Some(path) = chosen(|answer| ask.pick_file(answer)).await else {
         return Ok(None);
     };
-    let info = state.pending_attachments.stage_path(&path)?;
+    let info = slot.pending_attachments.stage_path(&path)?;
     Ok(Some(info))
 }
 
 /// Discards one staged editor attachment token.
 #[tauri::command]
 pub fn discard_pending_attachment(token: String, state: tauri::State<'_, AppState>) {
-    state.pending_attachments.discard(&token);
+    state.active_slot().pending_attachments.discard(&token);
 }
 
 /// Clears all staged editor attachment tokens (e.g. when the editor closes).
 #[tauri::command]
 pub fn clear_pending_attachments(state: tauri::State<'_, AppState>) {
-    state.pending_attachments.clear();
+    state.active_slot().pending_attachments.clear();
 }
 
 /// Opens the native file picker and attaches the chosen file (`<= 10 MiB`) to
@@ -242,8 +243,9 @@ pub async fn attach_file<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<AttachedResult>, CommandError> {
+    let slot = state.active_slot();
     {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         if !vault.as_ref().is_some_and(|v| v.is_unlocked()) {
             return Err(locked());
         }
@@ -252,25 +254,41 @@ pub async fn attach_file<R: Runtime>(
     let Some(path) = chosen(|answer| ask.pick_file(answer)).await else {
         return Ok(None);
     };
-    let attached = attach_from_path(&state, &item_id, &expected_revision, &path).await?;
-    network::schedule_sync(&app);
+    let attached = attach_from_path_in_slot(&slot, &item_id, &expected_revision, &path).await?;
+    network::schedule_sync_slot(&app, &slot);
     Ok(Some(attached))
 }
 
+#[cfg(test)]
 pub(crate) async fn attach_from_path(
     state: &AppState,
     item_id: &str,
     expected_revision: &str,
     source_path: &Path,
 ) -> Result<AttachedResult, CommandError> {
-    let mut vault = state.vault.lock().await;
+    attach_from_path_in_slot(
+        &state.active_slot(),
+        item_id,
+        expected_revision,
+        source_path,
+    )
+    .await
+}
+
+pub(crate) async fn attach_from_path_in_slot(
+    slot: &VaultSlot,
+    item_id: &str,
+    expected_revision: &str,
+    source_path: &Path,
+) -> Result<AttachedResult, CommandError> {
+    let mut vault = slot.vault.lock().await;
     let vault = vault
         .as_mut()
         .filter(|v| v.is_unlocked())
         .ok_or_else(locked)?;
     let mime = guess_mime_from_path(source_path);
     let (desc, info) = vault.attach_file(item_id, expected_revision, source_path, None, mime)?;
-    state.rows_seen.keep_up(vault);
+    slot.rows_seen.keep_up(vault);
     Ok(AttachedResult {
         attachment: desc.summary(true, false),
         revision: info.revision,
@@ -287,8 +305,9 @@ pub async fn save_attachment<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<SavedAttachment>, CommandError> {
+    let slot = state.active_slot();
     let filename = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault
             .as_ref()
             .filter(|v| v.is_unlocked())
@@ -318,10 +337,12 @@ pub async fn save_attachment<R: Runtime>(
     let Some(dest_path) = chosen(|answer| ask.save_file(answer)).await else {
         return Ok(None);
     };
-    let saved = save_to_path(&state, &item_id, &attachment_id, &filename, &dest_path).await?;
+    let saved =
+        save_to_path_in_slot(&slot, &item_id, &attachment_id, &filename, &dest_path).await?;
     Ok(Some(saved))
 }
 
+#[cfg(test)]
 pub(crate) async fn save_to_path(
     state: &AppState,
     item_id: &str,
@@ -329,7 +350,24 @@ pub(crate) async fn save_to_path(
     filename: &str,
     dest_path: &Path,
 ) -> Result<SavedAttachment, CommandError> {
-    let vault = state.vault.lock().await;
+    save_to_path_in_slot(
+        &state.active_slot(),
+        item_id,
+        attachment_id,
+        filename,
+        dest_path,
+    )
+    .await
+}
+
+pub(crate) async fn save_to_path_in_slot(
+    slot: &VaultSlot,
+    item_id: &str,
+    attachment_id: &str,
+    filename: &str,
+    dest_path: &Path,
+) -> Result<SavedAttachment, CommandError> {
+    let vault = slot.vault.lock().await;
     let vault = vault
         .as_ref()
         .filter(|v| v.is_unlocked())
@@ -363,8 +401,9 @@ pub async fn copy_attachment_text<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     let text = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault
             .as_ref()
             .filter(|v| v.is_unlocked())
@@ -384,17 +423,18 @@ pub async fn remove_attachment<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<String, CommandError> {
+    let slot = state.active_slot();
     let revision = {
-        let mut vault = state.vault.lock().await;
+        let mut vault = slot.vault.lock().await;
         let vault = vault
             .as_mut()
             .filter(|v| v.is_unlocked())
             .ok_or_else(locked)?;
         let info = vault.remove_attachment(&item_id, &expected_revision, &attachment_id)?;
-        state.rows_seen.keep_up(vault);
+        slot.rows_seen.keep_up(vault);
         info.revision
     };
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
     Ok(revision)
 }
 
@@ -403,7 +443,8 @@ pub async fn remove_attachment<R: Runtime>(
 pub async fn attachment_storage_bytes(
     state: tauri::State<'_, AppState>,
 ) -> Result<AttachmentStorageInfo, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault
         .as_ref()
         .filter(|v| v.is_unlocked())
@@ -457,23 +498,20 @@ mod tests {
     ) -> tauri::App<tauri::test::MockRuntime> {
         let network =
             crate::network::Network::open(&path, Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let browser = crate::browser::Browser::open(&path);
+        let rows_seen = crate::rows_seen::Checkpoint::new(Arc::new(
+            crate::rows_seen::MemoryRowsSeen::default(),
+        ));
         tauri::test::mock_builder()
             .manage(TestClipboard::default())
-            .manage(AppState {
-                vault: Arc::new(tokio::sync::Mutex::new(Some(vault))),
-                archive: tokio::sync::Mutex::new(None),
-                browser: crate::browser::Browser::open(&path),
+            .manage(AppState::for_single_slot_test(
+                Some(vault),
                 path,
                 network,
-                chosen_backup: std::sync::Mutex::new(None),
-                pending_attachments: PendingAttachments::default(),
-                import: tokio::sync::Mutex::new(None),
-                rows_seen: crate::rows_seen::Checkpoint::new(Arc::new(
-                    crate::rows_seen::MemoryRowsSeen::default(),
-                )),
-                health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-            })
+                browser,
+                rows_seen,
+                crate::biometric::BiometricUnlock::disabled_for_tests(),
+            ))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap()
     }
@@ -500,7 +538,7 @@ mod tests {
         let state = app.state::<AppState>();
 
         // Vault mutex must be released before clipboard dispatch.
-        let vault_ref = state.vault.clone();
+        let vault_ref = state.active_slot().vault.clone();
         let dispatches = Arc::new(AtomicUsize::new(0));
         let dispatches_clone = dispatches.clone();
         app.state::<TestClipboard>().set_on_copy(move |_| {
@@ -541,6 +579,7 @@ mod tests {
 
         // Unlock.
         state
+            .active_slot()
             .vault
             .lock()
             .await
@@ -671,10 +710,11 @@ mod tests {
         std::fs::write(&file_b, b"1111-2222\n3333-4444\n").unwrap();
         std::fs::write(&too_big, vec![0xCD; (MAX_ATTACHMENT_BYTES + 1) as usize]).unwrap();
 
+        let slot = state.active_slot();
+
         // Oversized file is refused at pick time.
         assert_eq!(
-            state
-                .pending_attachments
+            slot.pending_attachments
                 .stage_path(&too_big)
                 .unwrap_err()
                 .code,
@@ -686,15 +726,15 @@ mod tests {
             let sym = src_dir.path().join("link.txt");
             std::os::unix::fs::symlink(&file_a, &sym).unwrap();
             assert_eq!(
-                state.pending_attachments.stage_path(&sym).unwrap_err().code,
+                slot.pending_attachments.stage_path(&sym).unwrap_err().code,
                 "invalid_item"
             );
         }
 
         // Stage file_a and create a new item atomically with it.
-        let staged_a = state.pending_attachments.stage_path(&file_a).unwrap();
+        let staged_a = slot.pending_attachments.stage_path(&file_a).unwrap();
         assert_eq!(staged_a.filename, "ssh-key.pub");
-        assert_eq!(state.pending_attachments.len(), 1);
+        assert_eq!(slot.pending_attachments.len(), 1);
 
         let created = crate::create_entry(
             serde_json::from_value(serde_json::json!({
@@ -713,7 +753,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.attachments, 1);
-        assert_eq!(state.pending_attachments.len(), 0);
+        assert_eq!(slot.pending_attachments.len(), 0);
 
         let detail = crate::get_entry(created.id.clone(), state.clone())
             .await
@@ -723,7 +763,7 @@ mod tests {
         let att_a_id = detail.attachments[0].id.clone();
 
         // Stage file_b and edit the item: remove att_a and attach file_b in one commit.
-        let staged_b = state.pending_attachments.stage_path(&file_b).unwrap();
+        let staged_b = slot.pending_attachments.stage_path(&file_b).unwrap();
         let updated = crate::update_entry(
             created.id.clone(),
             detail.revision.clone(),
@@ -744,7 +784,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(updated.attachments, 1);
-        assert_eq!(state.pending_attachments.len(), 0);
+        assert_eq!(slot.pending_attachments.len(), 0);
 
         let detail2 = crate::get_entry(created.id.clone(), state.clone())
             .await
@@ -753,9 +793,9 @@ mod tests {
         assert_eq!(detail2.attachments[0].filename, "backup-codes.txt");
 
         // Locking clears any leftover staged tokens.
-        let _staged_leftover = state.pending_attachments.stage_path(&file_a).unwrap();
-        assert_eq!(state.pending_attachments.len(), 1);
+        let _staged_leftover = slot.pending_attachments.stage_path(&file_a).unwrap();
+        assert_eq!(slot.pending_attachments.len(), 1);
         crate::lock_everything_state(&state).await;
-        assert_eq!(state.pending_attachments.len(), 0);
+        assert_eq!(slot.pending_attachments.len(), 0);
     }
 }

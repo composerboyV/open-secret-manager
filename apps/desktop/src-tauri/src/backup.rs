@@ -24,7 +24,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 use zeroize::Zeroizing;
 
-use crate::{history, network, AppState, CommandError};
+use crate::{history, network, workspaces::VaultSlot, AppState, CommandError};
 
 /// What a backup file is called, for the dialogs.
 const KIND: &str = "Open Secret Manager backup";
@@ -110,9 +110,10 @@ pub async fn save_backup<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<Saved>, CommandError> {
+    let slot = state.active_slot();
     // The owner is not asked where to save what cannot be written.
     {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let vault = vault
             .as_ref()
             .filter(|vault| vault.is_unlocked())
@@ -130,15 +131,20 @@ pub async fn save_backup<R: Runtime>(
     let Some(path) = chosen(|answer| ask.save_file(answer)).await else {
         return Ok(None);
     };
-    let saved = write(&state, &path).await?;
+    let saved = write_slot(&slot, &path).await?;
     // For the vault's other devices to learn of it.
-    network::schedule_sync(&app);
+    network::schedule_sync_slot(&app, &slot);
     Ok(Some(saved))
 }
 
 /// Writes a backup to `path` and reads it back.
+#[cfg(test)]
 pub(crate) async fn write(state: &AppState, path: &Path) -> Result<Saved, CommandError> {
-    let mut vault = state.vault.lock().await;
+    write_slot(&state.active_slot(), path).await
+}
+
+pub(crate) async fn write_slot(slot: &VaultSlot, path: &Path) -> Result<Saved, CommandError> {
+    let mut vault = slot.vault.lock().await;
     let vault = vault
         .as_mut()
         .filter(|vault| vault.is_unlocked())
@@ -155,7 +161,7 @@ pub(crate) async fn write(state: &AppState, path: &Path) -> Result<Saved, Comman
     let check = vault.check_backup(path)?;
     // The backup stands whether or not its time is noted; a time that could
     // not be noted only brings the reminder sooner.
-    let _ = note_backup(&state.path, &vault.vault_id(), now());
+    let _ = note_backup(&slot.path, &vault.vault_id(), now());
     let _ = vault.note_backup();
     Ok(Saved {
         path: path.to_string_lossy().into_owned(),
@@ -287,7 +293,8 @@ pub(crate) fn backup_age_with(
 /// How long this device's vault has gone without a backup from it.
 #[tauri::command]
 pub async fn backup_age(state: tauri::State<'_, AppState>) -> Result<BackupAge, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let vault = vault
         .as_ref()
         .filter(|vault| vault.is_unlocked())
@@ -300,7 +307,7 @@ pub async fn backup_age(state: tauri::State<'_, AppState>) -> Result<BackupAge, 
         )
     });
     Ok(backup_age_with(
-        &state.path,
+        &slot.path,
         &vault.vault_id(),
         vault.recovery_enabled(),
         noted,
@@ -316,7 +323,8 @@ pub async fn choose_backup<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<String>, CommandError> {
-    if state.vault.lock().await.is_some() {
+    let slot = state.active_slot();
+    if slot.vault.lock().await.is_some() {
         return Err(CommandError {
             code: "vault_exists",
             message: "this device has a vault; only a device without one restores".into(),
@@ -330,7 +338,7 @@ pub async fn choose_backup<R: Runtime>(
             .to_string_lossy()
             .into_owned()
     });
-    *state
+    *slot
         .chosen_backup
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = path;
@@ -345,9 +353,10 @@ pub async fn restore_backup<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<network::Restored, CommandError> {
+    let slot = state.active_slot();
     let recovery_key = Zeroizing::new(recovery_key);
     let password = Zeroizing::new(password);
-    let backup = state
+    let backup = slot
         .chosen_backup
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -357,7 +366,7 @@ pub async fn restore_backup<R: Runtime>(
             message: "choose a backup first".into(),
         })?;
     let recovery = RecoveryKey::parse(recovery_key.trim())?;
-    network::restore(&app, &backup, &recovery, &password).await
+    network::restore_slot(&app, &slot, &backup, &recovery, &password).await
 }
 
 /// For a forgotten password: the recovery key unlocks the vault, and the
@@ -369,12 +378,13 @@ pub async fn reset_password<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
+    let slot = state.active_slot();
     let recovery_key = Zeroizing::new(recovery_key);
     let new_password = Zeroizing::new(new_password);
     crate::check_new_password(&new_password)?;
     let recovery = RecoveryKey::parse(recovery_key.trim())?;
     {
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         vault = tokio::task::spawn_blocking(move || -> Result<_, CommandError> {
             {
                 let inner = vault.as_mut().ok_or_else(|| CommandError {
@@ -391,13 +401,14 @@ pub async fn reset_password<R: Runtime>(
             message: error.to_string(),
         })??;
         if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
-            state.rows_seen.check(vault);
+            slot.rows_seen.check(vault);
         }
-        state.biometric.disable(&state.path);
+        slot.biometric.disable(&slot.path);
     }
     crate::idle::arm_backstop(&app);
     // As after any unlock: membership first, then what arrived while locked.
-    network::after_unlock(&app).await;
+    network::after_unlock_slot(&app, &slot).await;
+    crate::workspaces::emit_workspaces_changed(&app);
     Ok(())
 }
 

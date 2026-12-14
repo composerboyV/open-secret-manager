@@ -15,7 +15,7 @@ use crate::{
 
 async fn unlock(app: &AppHandle<tauri::test::MockRuntime>) {
     let state = app.state::<AppState>();
-    let mut vault = state.vault.lock().await;
+    let mut vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_mut().unwrap().unlock(PASSWORD).unwrap();
 }
 
@@ -182,8 +182,8 @@ fn an_export_is_shown_before_it_is_added_and_dropped_when_the_vault_locks() {
         import::preview_file(&state, &firefox, ImportFormat::FirefoxCsv)
             .await
             .unwrap();
-        lock_vault(handle.state()).await.unwrap();
-        assert!(state.import.lock().await.is_none());
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
+        assert!(state.active_slot().import.lock().await.is_none());
         assert_eq!(
             code(import::preview_file(&state, &firefox, ImportFormat::FirefoxCsv).await),
             "locked"

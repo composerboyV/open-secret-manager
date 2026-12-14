@@ -11,8 +11,10 @@ import org.opensecretmanager.app.OsmTheme
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -35,14 +37,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import org.opensecretmanager.app.AttributedItem
 import org.opensecretmanager.app.BiometricUnlock
 import org.opensecretmanager.app.Busy
+import org.opensecretmanager.app.LockedVaultHint
+import org.opensecretmanager.app.VaultBadge
 import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.FingerprintPrompts
 import org.opensecretmanager.app.Message
@@ -78,26 +85,26 @@ class CardFillActivity : ProtectedActivity() {
         if (savedInstanceState == null) session.askAtOnceNext()
         val requester = Requester.of(this, form)
         val chosen = intent.getStringExtra(ITEM)
-        if (chosen == null || requester == null) return show(session, requester, null)
+        val chosenSlot = intent.getStringExtra(SLOT_ID)
+        if (chosen == null || requester == null) return show(session, requester, null, null)
         // Nothing drawn while it fills: the app that asked stays in sight.
         val background = window.decorView.background
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        session.fillCardChosen(chosen) { card ->
+        session.fillCardChosenInSlot(chosenSlot, chosen) { card ->
             if (card != null) {
                 finishWith(card)
             } else {
                 window.setBackgroundDrawable(background)
-                show(session, requester, chosen)
+                show(session, requester, chosen, chosenSlot)
             }
         }
     }
 
-    private fun show(session: VaultSession, requester: Requester?, chosen: String?) {
-        val biometric = BiometricUnlock(this)
-        val prompts = FingerprintPrompts(this, biometric, session, requester?.said)
+    private fun show(session: VaultSession, requester: Requester?, chosen: String?, chosenSlot: String?) {
+        val prompts = FingerprintPrompts(this, { session.biometricForActive() }, session, requester?.said)
         setContent {
             OsmTheme {
-                CardFillScreen(form, requester, chosen, session, biometric, prompts, onFill = ::finishWith, onCancel = ::finish)
+                CardFillScreen(form, requester, chosen, chosenSlot, session, prompts, onFill = ::finishWith, onCancel = ::finish)
             }
         }
     }
@@ -118,6 +125,7 @@ class CardFillActivity : ProtectedActivity() {
     companion object {
         /** The extra naming the card the owner chose in the system's list. */
         const val ITEM = "item"
+        const val SLOT_ID = "slot_id"
     }
 }
 
@@ -127,13 +135,16 @@ private fun CardFillScreen(
     form: CardForm,
     requester: Requester?,
     chosen: String?,
+    chosenSlot: String?,
     session: VaultSession,
-    biometric: BiometricUnlock,
     prompts: FingerprintPrompts,
     onFill: (CardFill) -> Unit,
     onCancel: () -> Unit,
 ) {
     val state by session.screenState()
+    val context = LocalContext.current
+    val biometric = remember(state.activeSlotId) { BiometricUnlock(context, state.activeSlotId) }
+    val multiVault = state.slots.size > 1
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let {
@@ -141,18 +152,18 @@ private fun CardFillScreen(
             session.dismissNotice()
         }
     }
-    // A card chosen in the system's list, the vault locked meanwhile: filled
-    // once it is unlocked.
     var pending by remember { mutableStateOf(chosen) }
-    LaunchedEffect(state.screen, pending) {
+    LaunchedEffect(state.screen, pending, state.unlockedSlotCount) {
         val item = pending ?: return@LaunchedEffect
-        if (state.screen != Screen.UNLOCKED || requester == null) return@LaunchedEffect
+        if (state.unlockedSlotCount <= 0 || requester == null) return@LaunchedEffect
         pending = null
-        session.fillCard(item, onFill)
+        session.fillCardInSlot(chosenSlot, item, onFill)
+    }
+    var cardsPair by remember { mutableStateOf<Pair<List<AttributedItem>, Int>?>(null) }
+    LaunchedEffect(state.unlockedSlotCount, state.items) {
+        if (state.unlockedSlotCount > 0) session.cardsToChooseAll { cardsPair = it }
     }
     Scaffold(
-        // Tags as resource ids: the tests drive this screen from outside the
-        // app, as the system shows it over another one.
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
@@ -169,16 +180,21 @@ private fun CardFillScreen(
                     tr("Open Secret Manager cannot tell which app asks, so it fills nothing."),
                 )
                 state.screen == Screen.OPENING -> Message(tr("Opening…"))
+                state.unlockedSlotCount > 0 && state.screen == Screen.UNLOCKED -> Column {
+                    Asker(requester)
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
+                    Asks(form)
+                    val pair = cardsPair
+                    if (pair != null) {
+                        CardRows(pair.first, multiVault, pair.second) { entry ->
+                            session.fillCardInSlot(entry.slotId, entry.item.id, onFill)
+                        }
+                    }
+                }
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
-                }
-                state.screen == Screen.UNLOCKED -> Column {
-                    Asker(requester)
-                    Asks(form)
-                    CardRows(state.items.filter { it.kind == ItemKind.CARD && !it.conflict }.sortedBy { it.title.lowercase() }) {
-                        session.fillCard(it.id, onFill)
-                    }
                 }
                 state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
                 state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
@@ -203,21 +219,35 @@ private fun Asks(form: CardForm) {
 }
 
 @Composable
-private fun CardRows(cards: List<ItemSummary>, onChoose: (ItemSummary) -> Unit) {
+private fun CardRows(
+    cards: List<AttributedItem>,
+    showVaultBadge: Boolean,
+    lockedVaultCount: Int,
+    onChoose: (AttributedItem) -> Unit,
+) {
     if (cards.isEmpty()) {
-        Column(Modifier.padding(24.dp)) {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(tr("No card saved"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("no-cards"))
             Text(tr("Add a card in Open Secret Manager, or on your computer."), style = MaterialTheme.typography.bodyMedium)
+            LockedVaultHint(lockedVaultCount)
         }
         return
     }
-    LazyColumn(Modifier.padding(horizontal = 24.dp)) {
-        items(cards, key = { it.id }) { card ->
-            Column(Modifier.fillMaxWidth().clickable { onChoose(card) }.padding(vertical = 12.dp).testTag("fill:${card.title}")) {
-                Text(card.title, style = MaterialTheme.typography.titleMedium)
-                Text(cardLine(card.brand, card.cardEnding), style = MaterialTheme.typography.bodySmall)
+    Column {
+        LazyColumn(Modifier.weight(1f, fill = false).padding(horizontal = 24.dp)) {
+            items(cards, key = { "${it.slotId}:${it.item.id}" }) { entry ->
+                Column(Modifier.fillMaxWidth().clickable { onChoose(entry) }.padding(vertical = 12.dp).testTag("fill:${entry.item.title}")) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(entry.item.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                        if (showVaultBadge) VaultBadge(entry.vaultName, entry.badgeColor)
+                    }
+                    Text(cardLine(entry.item.brand, entry.item.cardEnding), style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider()
             }
-            HorizontalDivider()
+        }
+        if (lockedVaultCount > 0) {
+            LockedVaultHint(lockedVaultCount, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         }
     }
 }

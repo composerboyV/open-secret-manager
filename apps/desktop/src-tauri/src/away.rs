@@ -24,22 +24,28 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 
 fn lock_try_now(state: &AppState) -> bool {
     let mut was_open = false;
-    if let Ok(mut vault) = state.vault.try_lock() {
-        if let Some(vault) = vault.as_mut() {
-            if vault.is_unlocked() {
-                state.rows_seen.keep_up(vault);
+    for (_, slot) in state.all_slots() {
+        if let Ok(mut budget) = slot.health_budget.try_lock() {
+            budget.clear_cache();
+        }
+        slot.pending_attachments.clear();
+        if let Ok(mut vault) = slot.vault.try_lock() {
+            if let Some(vault) = vault.as_mut() {
+                if vault.is_unlocked() {
+                    slot.rows_seen.keep_up(vault);
+                    was_open = true;
+                }
+                vault.lock();
+            }
+        }
+        if let Ok(mut archive) = slot.archive.try_lock() {
+            if archive.take().is_some() {
                 was_open = true;
             }
-            vault.lock();
         }
-    }
-    if let Ok(mut archive) = state.archive.try_lock() {
-        if archive.take().is_some() {
-            was_open = true;
+        if let Ok(mut import) = slot.import.try_lock() {
+            import.take();
         }
-    }
-    if let Ok(mut import) = state.import.try_lock() {
-        import.take();
     }
     was_open
 }
@@ -54,6 +60,7 @@ pub(crate) async fn went_away<R: Runtime>(app: &AppHandle<R>, away: Away) {
 async fn went_away_after<R: Runtime>(app: &AppHandle<R>, away: Away, already_locked: bool) {
     let locked_more = crate::lock_everything_with_app(app).await;
     if already_locked || locked_more {
+        crate::workspaces::emit_workspaces_changed(app);
         let _ = app.emit("vault-locked", away.as_str());
     }
 }
@@ -67,7 +74,6 @@ mod tests {
         test::{mock_builder, mock_context, noop_assets},
         Listener,
     };
-    use tokio::sync::Mutex;
 
     use super::*;
     use crate::{browser, network};
@@ -79,22 +85,19 @@ mod tests {
         Vault::create(&path, "device password").unwrap();
         let network =
             network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+        let browser = browser::Browser::open(&path);
+        let rows_seen = crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+            crate::rows_seen::MemoryRowsSeen::default(),
+        ));
         let app = mock_builder()
-            .manage(AppState {
-                vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-                archive: Mutex::new(None),
-                browser: browser::Browser::open(&path),
+            .manage(AppState::for_single_slot_test(
+                Vault::open(&path).ok(),
                 path,
                 network,
-                chosen_backup: std::sync::Mutex::new(None),
-                pending_attachments: crate::attachments::PendingAttachments::default(),
-                import: Mutex::new(None),
-                rows_seen: crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
-                    crate::rows_seen::MemoryRowsSeen::default(),
-                )),
-                health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-                biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-            })
+                browser,
+                rows_seen,
+                crate::biometric::BiometricUnlock::disabled_for_tests(),
+            ))
             .build(mock_context(noop_assets()))
             .unwrap();
         let heard = Arc::new(StdMutex::new(Vec::new()));
@@ -104,6 +107,7 @@ mod tests {
         });
         let state = app.state::<AppState>();
         state
+            .active_slot()
             .vault
             .lock()
             .await
@@ -113,7 +117,14 @@ mod tests {
             .unwrap();
 
         went_away(app.handle(), Away::ScreenLocked).await;
-        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(!state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
         assert_eq!(*heard.lock().unwrap(), ["\"screen_locked\""]);
 
         // Nothing was open the second time: nothing to say.

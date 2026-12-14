@@ -2293,6 +2293,124 @@ impl Vault {
         Ok(info)
     }
 
+    /// Copies a live item (including all secrets, passkeys, and ADR-0004 file
+    /// attachments re-encrypted under `dest`'s `vault_id` and fresh `K_att`)
+    /// directly into another unlocked vault on this device without exposing
+    /// plaintext across any UI bridge.
+    ///
+    /// Fails closed if either vault is locked, both share a `vault_id`, the
+    /// source item is in conflict, or any referenced attachment is not yet
+    /// synced to this device.
+    pub fn copy_item_to(&self, item_id: &str, dest: &mut Vault) -> Result<RevisionInfo> {
+        self.key()?;
+        dest.key()?;
+        if self.vault_id() == dest.vault_id() {
+            return Err(Error::InvalidItem(
+                "source and destination vaults must be different".into(),
+            ));
+        }
+        let found = self.get(item_id)?;
+        if found.conflict {
+            return Err(Error::Unresolved);
+        }
+        for desc in &found.item.attachments {
+            if !self.blob_store().has(&desc.id) {
+                return Err(Error::InvalidItem(
+                    "sync missing attachments to this device before copying or moving this item"
+                        .into(),
+                ));
+            }
+        }
+        // Exhaustive destructuring ensures every field (including passkeys and
+        // any future fields) is carried into the newly authored item.
+        let Item {
+            id: _,
+            title,
+            kind,
+            username,
+            password,
+            url,
+            notes,
+            totp_secret,
+            custom_fields,
+            tags,
+            favorite,
+            passkeys,
+            attachments,
+            unknown_fields,
+        } = &found.item;
+        let mut copy = Item::new(title.clone());
+        copy.kind = *kind;
+        copy.username = username.clone();
+        copy.password = password.clone();
+        copy.url = url.clone();
+        copy.notes = notes.clone();
+        copy.totp_secret = totp_secret.clone();
+        copy.custom_fields = custom_fields.clone();
+        copy.tags = tags.clone();
+        copy.favorite = *favorite;
+        copy.passkeys = passkeys.clone();
+        copy.unknown_fields = unknown_fields.clone();
+
+        let mut copied_blobs: Vec<String> = Vec::with_capacity(attachments.len());
+        for desc in attachments {
+            match dest.reencrypt_attachment_from(self, desc) {
+                Ok(reencrypted) => {
+                    copied_blobs.push(reencrypted.id.clone());
+                    copy.attachments.push(reencrypted);
+                }
+                Err(err) => {
+                    let store = dest.blob_store();
+                    for id in &copied_blobs {
+                        let _ = store.remove_blob(id);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        match dest.put(copy) {
+            Ok(info) => Ok(info),
+            Err(err) => {
+                let store = dest.blob_store();
+                for id in &copied_blobs {
+                    let _ = store.remove_blob(id);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Moves a live item from `self` (verified at `expected_revision`) into
+    /// another unlocked vault `dest`, re-encrypting all attachments under
+    /// `dest` and soft-deleting the source item into `self`'s Recently deleted.
+    pub fn move_item_to(
+        &mut self,
+        item_id: &str,
+        expected_revision: &str,
+        dest: &mut Vault,
+    ) -> Result<RevisionInfo> {
+        self.key()?;
+        dest.key()?;
+        if self.vault_id() == dest.vault_id() {
+            return Err(Error::InvalidItem(
+                "source and destination vaults must be different".into(),
+            ));
+        }
+        let found = self.get(item_id)?;
+        if found.conflict {
+            return Err(Error::Unresolved);
+        }
+        if found.revision != expected_revision {
+            return Err(Error::Conflict {
+                expected: expected_revision.to_owned(),
+                actual: found.revision,
+            });
+        }
+        let created = self.copy_item_to(item_id, dest)?;
+        self.delete(item_id, expected_revision)?;
+        Ok(created)
+    }
+
     pub fn delete(&mut self, item_id: &str, expected_revision: &str) -> Result<RevisionInfo> {
         if item_id.is_empty() {
             return Err(Error::InvalidItem("id must not be empty".into()));

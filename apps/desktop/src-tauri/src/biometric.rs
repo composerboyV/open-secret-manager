@@ -511,8 +511,9 @@ fn map_outcome_error(outcome: BiometricOutcome, label: &str) -> CommandError {
 pub async fn biometric_unlock_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<BiometricUnlockStatus, CommandError> {
-    let ids = vault_ids(&*state.vault.lock().await);
-    Ok(state.biometric.status(&state.path, ids))
+    let slot = state.active_slot();
+    let ids = vault_ids(&*slot.vault.lock().await);
+    Ok(slot.biometric.status(&slot.path, ids))
 }
 
 /// Enables biometric / Windows Hello vault unlock for the currently unlocked
@@ -523,8 +524,9 @@ pub async fn enable_biometric_unlock(
     password: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<BiometricUnlockStatus, CommandError> {
+    let slot = state.active_slot();
     let password = Zeroizing::new(password);
-    let Some(kind) = state.biometric.auth.kind() else {
+    let Some(kind) = slot.biometric.auth.kind() else {
         return Err(CommandError {
             code: "biometric_unavailable",
             message: "biometric unlock is not available on this computer".into(),
@@ -534,7 +536,7 @@ pub async fn enable_biometric_unlock(
 
     // Verify the vault is unlocked and `password` matches before prompting OS biometrics.
     let (vault_id, device_id) = {
-        let vault = state.vault.clone().lock_owned().await;
+        let vault = slot.vault.clone().lock_owned().await;
         let check_pw = password.clone();
         tokio::task::spawn_blocking(
             move || -> Result<([u8; 32], Option<[u8; 16]>), CommandError> {
@@ -556,8 +558,8 @@ pub async fn enable_biometric_unlock(
         })??
     };
 
-    // Prompt OS biometrics without holding `state.vault`.
-    let auth = state.biometric.auth.clone();
+    // Prompt OS biometrics without holding `slot.vault`.
+    let auth = slot.biometric.auth.clone();
     let reason = format!("enable {label} unlock for Open Secret Manager");
     let outcome = tokio::task::spawn_blocking(move || auth.verify(&reason))
         .await
@@ -571,7 +573,7 @@ pub async fn enable_biometric_unlock(
     };
 
     // Re-check that the same vault is still unlocked before writing anything.
-    let vault = state.vault.lock().await;
+    let vault = slot.vault.lock().await;
     let Some(inner) = vault.as_ref().filter(|vault| vault.is_unlocked()) else {
         return Err(CommandError {
             code: "locked",
@@ -584,16 +586,16 @@ pub async fn enable_biometric_unlock(
             message: "the vault changed before biometric unlock could be enabled".into(),
         });
     }
-    state.biometric.seal_password(
-        &state.path,
+    slot.biometric.seal_password(
+        &slot.path,
         &vault_id,
         device_id.as_ref(),
         &password,
         domain_state.as_deref(),
     )?;
-    Ok(state
+    Ok(slot
         .biometric
-        .status(&state.path, Some((vault_id, device_id))))
+        .status(&slot.path, Some((vault_id, device_id))))
 }
 
 /// Disables biometric / Windows Hello vault unlock for this device and removes
@@ -602,7 +604,8 @@ pub async fn enable_biometric_unlock(
 pub async fn disable_biometric_unlock(
     state: tauri::State<'_, AppState>,
 ) -> Result<BiometricUnlockStatus, CommandError> {
-    let vault = state.vault.lock().await;
+    let slot = state.active_slot();
+    let vault = slot.vault.lock().await;
     let Some(inner) = vault.as_ref().filter(|vault| vault.is_unlocked()) else {
         return Err(CommandError {
             code: "locked",
@@ -610,8 +613,8 @@ pub async fn disable_biometric_unlock(
         });
     };
     let ids = Some((inner.vault_id(), inner.device_id()));
-    state.biometric.disable(&state.path);
-    Ok(state.biometric.status(&state.path, ids))
+    slot.biometric.disable(&slot.path);
+    Ok(slot.biometric.status(&slot.path, ids))
 }
 
 /// Unlocks the vault using the OS biometric / Windows Hello verifier and the
@@ -621,7 +624,8 @@ pub async fn unlock_with_biometrics<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let Some(kind) = state.biometric.auth.kind() else {
+    let slot = state.active_slot();
+    let Some(kind) = slot.biometric.auth.kind() else {
         return Err(CommandError {
             code: "biometric_unavailable",
             message: "biometric unlock is not available on this computer".into(),
@@ -630,7 +634,7 @@ pub async fn unlock_with_biometrics<R: Runtime>(
     let label = kind.label();
 
     let (vault_id, device_id, record) = {
-        let vault = state.vault.lock().await;
+        let vault = slot.vault.lock().await;
         let inner = vault.as_ref().ok_or_else(|| CommandError {
             code: "vault_missing",
             message: "vault has not been configured".into(),
@@ -640,7 +644,7 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         }
         let vault_id = inner.vault_id();
         let device_id = inner.device_id();
-        let Some(record) = read_matching_record(&state.path, &vault_id, device_id.as_ref()) else {
+        let Some(record) = read_matching_record(&slot.path, &vault_id, device_id.as_ref()) else {
             return Err(CommandError {
                 code: "biometric_disabled",
                 message: format!("{label} unlock is not enabled for this vault"),
@@ -649,8 +653,8 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         (vault_id, device_id, record)
     };
 
-    // Prompt OS biometrics without holding `state.vault`.
-    let auth = state.biometric.auth.clone();
+    // Prompt OS biometrics without holding `slot.vault`.
+    let auth = slot.biometric.auth.clone();
     let reason = "unlock Open Secret Manager".to_owned();
     let outcome = tokio::task::spawn_blocking(move || auth.verify(&reason))
         .await
@@ -664,12 +668,11 @@ pub async fn unlock_with_biometrics<R: Runtime>(
     };
 
     let password =
-        state
-            .biometric
-            .unseal_password(&state.path, &record, label, domain_state.as_deref())?;
+        slot.biometric
+            .unseal_password(&slot.path, &record, label, domain_state.as_deref())?;
 
     {
-        let mut vault = state.vault.clone().lock_owned().await;
+        let mut vault = slot.vault.clone().lock_owned().await;
         let current = vault.as_ref().ok_or_else(|| CommandError {
             code: "vault_missing",
             message: "vault has not been configured".into(),
@@ -678,7 +681,7 @@ pub async fn unlock_with_biometrics<R: Runtime>(
             return Ok(());
         }
         if current.vault_id() != vault_id || current.device_id() != device_id {
-            state.biometric.disable(&state.path);
+            slot.biometric.disable(&slot.path);
             return Err(CommandError {
                 code: "biometric_invalidated",
                 message: format!(
@@ -703,7 +706,7 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         match unlock_result.1 {
             Ok(()) | Err(osm_vault_core::Error::AlreadyUnlocked) => {}
             Err(osm_vault_core::Error::InvalidCredentials) => {
-                state.biometric.disable(&state.path);
+                slot.biometric.disable(&slot.path);
                 return Err(CommandError {
                     code: "biometric_invalidated",
                     message: format!(
@@ -715,11 +718,12 @@ pub async fn unlock_with_biometrics<R: Runtime>(
         }
 
         if let Some(vault) = vault.as_mut().filter(|vault| vault.is_unlocked()) {
-            state.rows_seen.check(vault);
+            slot.rows_seen.check(vault);
         }
     }
     crate::idle::arm_backstop(&app);
-    network::after_unlock(&app).await;
+    network::after_unlock_slot(&app, &slot).await;
+    crate::workspaces::emit_workspaces_changed(&app);
     Ok(())
 }
 
@@ -990,21 +994,17 @@ pub(crate) mod tests {
         let network =
             crate::network::Network::open(&vault_path, Arc::new(osm_vault_peer::NoKeystore))
                 .unwrap();
+        let browser = crate::browser::Browser::open(&vault_path);
         let app = tauri::test::mock_builder()
             .manage(crate::idle::IdleLock::default())
-            .manage(AppState {
-                vault: Arc::new(tokio::sync::Mutex::new(Some(vault))),
-                archive: tokio::sync::Mutex::new(None),
-                path: vault_path.clone(),
+            .manage(AppState::for_single_slot_test(
+                Some(vault),
+                vault_path.clone(),
                 network,
-                browser: crate::browser::Browser::open(&vault_path),
-                chosen_backup: std::sync::Mutex::new(None),
-                pending_attachments: crate::attachments::PendingAttachments::default(),
-                import: tokio::sync::Mutex::new(None),
+                browser,
                 rows_seen,
-                health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
                 biometric,
-            })
+            ))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
 
@@ -1047,11 +1047,25 @@ pub(crate) mod tests {
 
         // Lock vault, then unlock with biometrics.
         crate::lock_everything(&state).await;
-        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(!state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
         unlock_with_biometrics(state.clone(), app.handle().clone())
             .await
             .unwrap();
-        assert!(state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
 
         // Lock again and simulate a new fingerprint enrolled: unlock fails and disables.
         crate::lock_everything(&state).await;
@@ -1062,7 +1076,14 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "biometric_invalidated");
-        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(!state
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
         assert!(
             !biometric_unlock_status(state.clone())
                 .await

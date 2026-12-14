@@ -15,7 +15,6 @@ use tauri::{
     test::{mock_builder, mock_context, noop_assets, MockRuntime},
     App, AppHandle, Listener, Manager,
 };
-use tokio::sync::Mutex;
 
 use crate::{archive, network, AppState};
 
@@ -42,20 +41,17 @@ fn shell_with(
 ) -> App<MockRuntime> {
     let path = dir.join("vault.sqlite3");
     let network = network::Network::open(&path, keystore).unwrap();
+    let browser = crate::browser::Browser::open(&path);
+    let rows_seen = crate::rows_seen::Checkpoint::new(rows);
     mock_builder()
-        .manage(AppState {
-            vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-            archive: Mutex::new(None),
-            browser: crate::browser::Browser::open(&path),
+        .manage(AppState::for_single_slot_test(
+            Vault::open(&path).ok(),
             path,
             network,
-            chosen_backup: std::sync::Mutex::new(None),
-            pending_attachments: crate::attachments::PendingAttachments::default(),
-            import: Mutex::new(None),
-            rows_seen: crate::rows_seen::Checkpoint::new(rows),
-            health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-            biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-        })
+            browser,
+            rows_seen,
+            crate::biometric::BiometricUnlock::disabled_for_tests(),
+        ))
         .build(mock_context(noop_assets()))
         .unwrap()
 }
@@ -90,7 +86,7 @@ pub(crate) async fn nth(seen: &Seen, index: usize) -> String {
 
 pub(crate) async fn titles(app: &AppHandle<MockRuntime>) -> Vec<String> {
     let state = app.state::<AppState>();
-    let vault = state.vault.lock().await;
+    let vault = state.active_slot().vault.clone().lock_owned().await;
     let mut titles: Vec<String> = vault
         .as_ref()
         .unwrap()
@@ -116,7 +112,7 @@ pub(crate) async fn eventually(app: &AppHandle<MockRuntime>, expected: &[&str]) 
 
 pub(crate) async fn put(app: &AppHandle<MockRuntime>, title: &str) {
     let state = app.state::<AppState>();
-    let mut vault = state.vault.lock().await;
+    let mut vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_mut().unwrap().put(Item::new(title)).unwrap();
 }
 
@@ -142,7 +138,7 @@ pub(crate) async fn until_devices(
 
 async fn current_epoch(app: &AppHandle<MockRuntime>) -> u64 {
     let state = app.state::<AppState>();
-    let vault = state.vault.lock().await;
+    let vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_ref().unwrap().current_epoch()
 }
 
@@ -248,7 +244,7 @@ fn desktop_shells_enroll_sync_remove_and_refuse_without_quorum() {
 
         // A is locked. It still takes part: B removes C, which needs two of
         // the three devices to agree.
-        crate::lock_vault(a.state()).await.unwrap();
+        crate::lock_vault(a.state(), a.clone()).await.unwrap();
         network::remove_device(c_id.clone(), b.clone())
             .await
             .unwrap();
@@ -275,7 +271,7 @@ fn desktop_shells_enroll_sync_remove_and_refuse_without_quorum() {
         network::sync_now(b.clone()).await.unwrap();
         {
             let state = a.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             assert_eq!(
                 vault.as_ref().unwrap().staged_revision_ids().unwrap().len(),
                 2
@@ -297,7 +293,14 @@ fn desktop_shells_enroll_sync_remove_and_refuse_without_quorum() {
             info.setup == "none" && info.reset_archive.is_some()
         })
         .await;
-        assert!(c.state::<AppState>().vault.lock().await.is_none());
+        assert!(c
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .clone()
+            .lock_owned()
+            .await
+            .is_none());
         let archive = std::path::PathBuf::from(reset.reset_archive.unwrap());
         let mut archived = Vault::open(archive.join("vault.sqlite3")).unwrap();
         archived.unlock("third password").unwrap();
@@ -341,7 +344,14 @@ fn desktop_shells_enroll_sync_remove_and_refuse_without_quorum() {
         }
         network::cancel_join(d.state(), d.clone()).await.unwrap();
         assert_eq!(devices(&d).await.setup, "none");
-        assert!(d.state::<AppState>().vault.lock().await.is_none());
+        assert!(d
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .clone()
+            .lock_owned()
+            .await
+            .is_none());
 
         // B goes away. With two members both are needed: A cannot remove B,
         // is told why, and nothing changes.
@@ -494,7 +504,15 @@ fn an_existing_vault_is_set_up_at_unlock_and_resumes_while_locked() {
         .await;
         assert_eq!(info.members.len(), 1);
         let state = handle.state::<AppState>();
-        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(!state
+            .active_slot()
+            .vault
+            .clone()
+            .lock_owned()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
         network::shutdown(&handle).await;
     });
 }
@@ -513,7 +531,7 @@ fn changes_held_for_review_are_kept_or_rejected_on_every_device() {
 
     async fn password_of(app: &AppHandle<MockRuntime>, title: &str) -> String {
         let state = app.state::<AppState>();
-        let vault = state.vault.lock().await;
+        let vault = state.active_slot().vault.clone().lock_owned().await;
         let vault = vault.as_ref().unwrap();
         let id = vault
             .list()
@@ -563,7 +581,7 @@ fn changes_held_for_review_are_kept_or_rejected_on_every_device() {
         // D adds an item and changes a password.
         let late = {
             let state = d.state::<AppState>();
-            let mut vault = state.vault.lock().await;
+            let mut vault = state.active_slot().vault.clone().lock_owned().await;
             let vault = vault.as_mut().unwrap();
             vault.put(Item::new("Made after removal")).unwrap();
             let shared = vault
@@ -589,7 +607,7 @@ fn changes_held_for_review_are_kept_or_rejected_on_every_device() {
         // in: staged, then verified against committed membership.
         for app in [&a, &b] {
             let state = app.state::<AppState>();
-            let mut vault = state.vault.lock().await;
+            let mut vault = state.active_slot().vault.clone().lock_owned().await;
             let vault = vault.as_mut().unwrap();
             for revision in &late {
                 vault.stage_revision(revision.clone()).unwrap();
@@ -639,7 +657,7 @@ fn changes_held_for_review_are_kept_or_rejected_on_every_device() {
         assert_eq!(password_of(&b, "Shared").await, "");
         assert!(!{
             let state = b.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             let conflict = vault
                 .as_ref()
                 .unwrap()
@@ -651,7 +669,7 @@ fn changes_held_for_review_are_kept_or_rejected_on_every_device() {
         });
 
         // A locked vault shows nothing to review.
-        crate::lock_vault(a.state()).await.unwrap();
+        crate::lock_vault(a.state(), a.clone()).await.unwrap();
         let locked = crate::list_held(a.state()).await.err().unwrap();
         assert_eq!(locked.code, "locked");
         for app in [&a, &b, &d] {
@@ -662,7 +680,7 @@ fn changes_held_for_review_are_kept_or_rejected_on_every_device() {
 
 pub(crate) async fn vault_id(app: &AppHandle<MockRuntime>) -> [u8; 32] {
     let state = app.state::<AppState>();
-    let vault = state.vault.lock().await;
+    let vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_ref().unwrap().vault_id()
 }
 
@@ -738,7 +756,7 @@ fn a_vault_that_lost_a_device_starts_over_as_a_new_vault() {
         assert_eq!(titles(&a).await, ["From A", "From B"]);
         {
             let state = a.state::<AppState>();
-            let mut vault = state.vault.lock().await;
+            let mut vault = state.active_slot().vault.clone().lock_owned().await;
             let vault = vault.as_mut().unwrap();
             // Its two items, and the note that its devices keep a control
             // plane.
@@ -806,7 +824,14 @@ fn a_vault_that_lost_a_device_starts_over_as_a_new_vault() {
             (info.setup, info.reset_reason, info.reset_archive.as_deref()),
             ("none", Some("left"), Some(archive.as_str()))
         );
-        assert!(b.state::<AppState>().vault.lock().await.is_none());
+        assert!(b
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .clone()
+            .lock_owned()
+            .await
+            .is_none());
         let status = network::sync_status(b.state()).await.unwrap();
         assert!(status.replaced.is_empty());
         // Its copy, with the edit that reached no one, is in the archive.
@@ -980,7 +1005,14 @@ fn a_removed_device_is_reset_and_joins_again() {
         for gone in ["vault.sqlite3", "control.sqlite3", "removed"] {
             assert!(!b_dir.join(gone).exists(), "{gone} was left behind");
         }
-        assert!(b.state::<AppState>().vault.lock().await.is_none());
+        assert!(b
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .clone()
+            .lock_owned()
+            .await
+            .is_none());
         assert_eq!(devices(&b).await.this_device, None);
 
         // It joins like any new device, and the note about the reset goes.
@@ -1057,7 +1089,7 @@ fn a_removed_device_is_reset_and_joins_again() {
         .await;
 
         // Locking the vault closes the archived copy and refuses deletion until unlocked.
-        crate::lock_vault(b.state()).await.unwrap();
+        crate::lock_vault(b.state(), b.clone()).await.unwrap();
         let closed = archive::copy_from_archive(held[0].id.clone(), b.state(), b.clone())
             .await
             .err()
@@ -1246,12 +1278,16 @@ fn records_taken_out_of_the_file_are_said_after_unlocking_until_the_owner_confir
         unlock().await.unwrap();
         assert!(crate::rows_changed(handle.state()).await.unwrap());
         // Said after every unlock until confirmed.
-        crate::lock_vault(handle.state()).await.unwrap();
+        crate::lock_vault(handle.state(), handle.clone())
+            .await
+            .unwrap();
         unlock().await.unwrap();
         assert!(crate::rows_changed(handle.state()).await.unwrap());
         crate::confirm_rows_changed(handle.state()).await.unwrap();
         assert!(!crate::rows_changed(handle.state()).await.unwrap());
-        crate::lock_vault(handle.state()).await.unwrap();
+        crate::lock_vault(handle.state(), handle.clone())
+            .await
+            .unwrap();
         unlock().await.unwrap();
         assert!(!crate::rows_changed(handle.state()).await.unwrap());
     });
@@ -1513,7 +1549,7 @@ fn an_item_deleted_on_one_device_is_gone_from_the_other_until_either_restores_it
 
         let (id, read) = {
             let state = a.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             let vault = vault.as_ref().unwrap();
             let summary = vault
                 .list()
@@ -1608,7 +1644,7 @@ async fn until_vault(app: &AppHandle<MockRuntime>, what: &str, check: impl Fn(&V
     for _ in 0..150 {
         {
             let state = app.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             if vault.as_ref().is_some_and(&check) {
                 return;
             }
@@ -1643,8 +1679,8 @@ fn an_item_changed_on_two_devices_is_reviewed_and_settled_on_both() {
         let id = {
             let a_state = a.state::<AppState>();
             let b_state = b.state::<AppState>();
-            let mut on_a = a_state.vault.lock().await;
-            let mut on_b = b_state.vault.lock().await;
+            let mut on_a = a_state.active_slot().vault.clone().lock_owned().await;
+            let mut on_b = b_state.active_slot().vault.clone().lock_owned().await;
             let mut id = String::new();
             for (vault, username, password) in [
                 (on_a.as_mut().unwrap(), "changed on A", ""),
@@ -1736,7 +1772,7 @@ fn an_item_changed_on_two_devices_is_reviewed_and_settled_on_both() {
         for app in [&a, &b] {
             until_vault(app, "the conflict settled", |vault| !in_conflict(vault)).await;
             let state = app.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             let item = vault.as_ref().unwrap().get(&id).unwrap().item.clone();
             assert_eq!(
                 (item.username.as_str(), item.password.as_str()),
@@ -1761,7 +1797,7 @@ async fn tell_where(app: &AppHandle<MockRuntime>, others: &[&AppHandle<MockRunti
 
 async fn password_in(app: &AppHandle<MockRuntime>, title: &str) -> String {
     let state = app.state::<AppState>();
-    let vault = state.vault.lock().await;
+    let vault = state.active_slot().vault.clone().lock_owned().await;
     let vault = vault.as_ref().unwrap();
     let id = vault
         .list()
@@ -1844,7 +1880,7 @@ fn a_removed_devices_writes_passed_on_by_a_member_that_had_not_heard_are_held_on
         network::shutdown(&b).await;
         {
             let state = d.state::<AppState>();
-            let mut vault = state.vault.lock().await;
+            let mut vault = state.active_slot().vault.clone().lock_owned().await;
             let vault = vault.as_mut().unwrap();
             vault.put(Item::new("Made after removal")).unwrap();
             let shared = vault
@@ -2032,7 +2068,15 @@ fn a_relay_set_on_one_device_is_used_by_every_device_even_while_locked() {
         })
         .await;
         let state = b.state::<AppState>();
-        assert!(!state.vault.lock().await.as_ref().unwrap().is_unlocked());
+        assert!(!state
+            .active_slot()
+            .vault
+            .clone()
+            .lock_owned()
+            .await
+            .as_ref()
+            .unwrap()
+            .is_unlocked());
 
         // Taken away on A, the relay is used by neither, B once it has
         // synced unlocked.
@@ -2140,7 +2184,7 @@ fn a_keystore_that_does_not_answer_is_named_where_device_management_cannot_start
         assert_eq!(refused.code, "keystore_unavailable");
         // Once it answers, the next unlock sets management up.
         keystore.set_unavailable(false);
-        crate::lock_vault(app.state()).await.unwrap();
+        crate::lock_vault(app.state(), app.clone()).await.unwrap();
         crate::unlock_vault(PASSWORD.into(), app.state(), app.clone())
             .await
             .unwrap();
@@ -2174,7 +2218,7 @@ fn a_keystore_that_does_not_answer_is_named_where_device_management_cannot_start
         // Once the keystore answers, the next unlock sets it up.
         keystore.set_unavailable(false);
         rows.set_answering();
-        crate::lock_vault(app.state()).await.unwrap();
+        crate::lock_vault(app.state(), app.clone()).await.unwrap();
         crate::unlock_vault(PASSWORD.into(), app.state(), app.clone())
             .await
             .unwrap();
@@ -2242,12 +2286,12 @@ fn a_device_whose_control_database_is_gone_takes_nothing_in_and_can_start_over()
         .await;
 
         // B is locked when A writes again: what reaches it waits there.
-        crate::lock_vault(b.state()).await.unwrap();
+        crate::lock_vault(b.state(), b.clone()).await.unwrap();
         put(&a, "While B was locked").await;
         network::sync_now(a.clone()).await.unwrap();
         let staged = {
             let state = b.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             vault.as_ref().unwrap().staged_revision_ids().unwrap().len()
         };
         assert!(staged > 0);
@@ -2299,7 +2343,7 @@ fn a_device_whose_control_database_is_gone_takes_nothing_in_and_can_start_over()
         // unlock still takes nothing in, as the vault now says its devices
         // keep a control plane.
         crate::confirm_rows_changed(b.state()).await.unwrap();
-        crate::lock_vault(b.state()).await.unwrap();
+        crate::lock_vault(b.state(), b.clone()).await.unwrap();
         crate::unlock_vault(PASSWORD.into(), b.state(), b.clone())
             .await
             .unwrap();
@@ -2358,7 +2402,7 @@ fn a_vault_of_one_device_whose_control_database_is_gone_sets_it_up_again() {
 /// devices, as a test that sets something up before the real unlock needs.
 async fn unlock_quietly(app: &AppHandle<MockRuntime>) {
     let state = app.state::<AppState>();
-    let mut vault = state.vault.lock().await;
+    let mut vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_mut().unwrap().unlock(PASSWORD).unwrap();
 }
 
@@ -2387,7 +2431,7 @@ fn a_control_database_without_genesis_is_finished_only_for_a_vault_of_one_device
         let b = b_app.handle().clone();
         pair(&a, &codes, &finished, 0, &b, Some(PASSWORD)).await;
         eventually(&b, &["Shared"]).await;
-        crate::lock_vault(b.state()).await.unwrap();
+        crate::lock_vault(b.state(), b.clone()).await.unwrap();
         put(&a, "While B was locked").await;
         network::sync_now(a.clone()).await.unwrap();
         network::close_all(&b).await;
@@ -2495,7 +2539,7 @@ fn rotate_vault_key_moves_devices_to_next_pq_epoch_without_removing_anyone() {
         assert_eq!(paired.epoch_pq, "hybrid");
 
         // Rotating while locked is refused.
-        crate::lock_vault(a.state()).await.unwrap();
+        crate::lock_vault(a.state(), a.clone()).await.unwrap();
         let refused = network::rotate_vault_key(a.clone()).await.unwrap_err();
         assert_eq!(refused.code, "locked");
         crate::unlock_vault(PASSWORD.into(), a.state(), a.clone())

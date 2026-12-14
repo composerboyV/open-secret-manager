@@ -88,8 +88,7 @@ class GenerateActivity : ProtectedActivity() {
         @Suppress("DEPRECATION")
         val structure = intent.getParcelableExtra<AssistStructure>(AutofillManager.EXTRA_ASSIST_STRUCTURE)
         val typed = form.username?.let { id -> structure?.let { Form.values(it, setOf(id))[id] } }.orEmpty()
-        val biometric = BiometricUnlock(this)
-        val prompts = FingerprintPrompts(this, biometric, session, requester?.said)
+        val prompts = FingerprintPrompts(this, { session.biometricForActive() }, session, requester?.said)
         setContent {
             OsmTheme {
                 GenerateScreen(
@@ -97,7 +96,6 @@ class GenerateActivity : ProtectedActivity() {
                     requester = requester,
                     typed = typed,
                     session = session,
-                    biometric = biometric,
                     prompts = prompts,
                     onSaved = ::finishWith,
                     onCancel = ::finish,
@@ -129,12 +127,14 @@ private fun GenerateScreen(
     requester: Requester?,
     typed: String,
     session: VaultSession,
-    biometric: BiometricUnlock,
     prompts: FingerprintPrompts,
     onSaved: (String, String, String?) -> Unit,
     onCancel: () -> Unit,
 ) {
     val state by session.screenState()
+    val context = LocalContext.current
+    val biometric = remember(state.activeSlotId) { BiometricUnlock(context, state.activeSlotId) }
+    val multiVault = state.slots.size > 1
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let {
@@ -143,8 +143,6 @@ private fun GenerateScreen(
         }
     }
     Scaffold(
-        // Tags as resource ids: the tests drive this screen from outside the
-        // app, as the system shows it over another one.
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
@@ -161,13 +159,15 @@ private fun GenerateScreen(
                     tr("Open Secret Manager cannot tell which app asks, so it makes nothing for it."),
                 )
                 state.screen == Screen.OPENING -> Message(tr("Opening…"))
+                state.unlockedSlotCount > 0 && state.screen == Screen.UNLOCKED -> Column {
+                    Asker(requester)
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
+                    Made(form, requester, typed, session, state.busy == null, onSaved)
+                }
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep)
-                }
-                state.screen == Screen.UNLOCKED -> Column {
-                    Asker(requester)
-                    Made(form, requester, typed, session, state.busy == null, onSaved)
                 }
                 state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
                 state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)

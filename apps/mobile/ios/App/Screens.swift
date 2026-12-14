@@ -8,6 +8,8 @@ struct RootView: View {
     /// Kept here, not in the list, so that it outlasts an item or the settings being open; let go of at a lock.
     @State private var filter = ItemFilter.all
     @State private var selectedTag: String? = nil
+    @State private var addVaultOpen = false
+    @State private var manageSlot: VaultSlotUi? = nil
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
@@ -58,50 +60,68 @@ struct RootView: View {
         }
     }
 
+    private var showVaultSwitcher: Bool {
+        model.slots.count > 1 && (model.screen != .unlocked || route == .items)
+    }
+
     var body: some View {
         NavigationStack {
-            content
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if model.screen == .unlocked && route == .items {
-                        ToolbarItem(placement: .principal) {
-                            HStack(spacing: 6) {
-                                BrandMark(size: 20)
-                                Text("Open Secret Manager").font(.headline)
-                            }
-                            .accessibilityElement(children: .combine)
+            VStack(spacing: 0) {
+                if showVaultSwitcher {
+                    VaultSwitcherStrip(
+                        slots: model.slots,
+                        onSelect: { model.selectSlot($0.slotId) },
+                        onManage: { manageSlot = $0 },
+                        onAdd: { addVaultOpen = true }
+                    )
+                    Divider()
+                }
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if model.screen == .unlocked && route == .items {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 6) {
+                            BrandMark(size: 20)
+                            Text("Open Secret Manager").font(.headline)
                         }
-                    }
-                    if model.screen == .unlocked, let back {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(action: back.action) {
-                                Label(back.name, systemImage: "chevron.backward").labelStyle(.titleAndIcon)
-                            }
-                            .accessibilityIdentifier("back")
-                        }
-                    }
-                    if model.screen == .unlocked && route == .items {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(action: model.startNew) { Label("New", systemImage: "plus") }
-                                .accessibilityIdentifier("new-item")
-                        }
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(action: model.openGenerator) { Label(L("Password generator"), systemImage: "sparkles") }
-                                .accessibilityIdentifier("open-generator")
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button(action: model.openSettings) { Label("Settings", systemImage: "gearshape") }
-                                .accessibilityIdentifier("settings")
-                        }
-                    }
-                    if model.screen == .unlocked && route != .editor {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button(action: model.lock) { Label("Lock", systemImage: "lock") }
-                                .accessibilityIdentifier("lock")
-                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
+                if model.screen == .unlocked, let back {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: back.action) {
+                            Label(back.name, systemImage: "chevron.backward").labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityIdentifier("back")
+                    }
+                }
+                if model.screen == .unlocked && route == .items {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: model.startNew) { Label("New", systemImage: "plus") }
+                            .accessibilityIdentifier("new-item")
+                    }
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: model.openGenerator) { Label(L("Password generator"), systemImage: "sparkles") }
+                            .accessibilityIdentifier("open-generator")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: model.openSettings) { Label("Settings", systemImage: "gearshape") }
+                            .accessibilityIdentifier("settings")
+                    }
+                }
+                if model.screen == .unlocked && route != .editor {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(action: model.lock) {
+                            Label(model.unlockedSlotCount > 1 ? L("Lock all") : L("Lock"), systemImage: "lock")
+                        }
+                        .accessibilityIdentifier("lock")
+                    }
+                }
+            }
         }
         .tint(OSM.accent)
         .onChange(of: model.screen) { _, screen in
@@ -123,6 +143,36 @@ struct RootView: View {
             if let req = model.remoteRequest {
                 RemoteBrowserRequestSheet(model: model, request: req)
             }
+        }
+        .sheet(isPresented: $addVaultOpen) {
+            AddVaultSheet(existingCount: model.slots.count) { name, color in
+                addVaultOpen = false
+                model.createSlot(name: name, badgeColor: color)
+            } onCancel: {
+                addVaultOpen = false
+            }
+        }
+        .sheet(item: $manageSlot) { target in
+            let current = model.slots.first(where: { $0.slotId == target.slotId }) ?? target
+            ManageVaultSheet(
+                slot: current,
+                canRemove: model.slots.count > 1,
+                onSave: { name, color in
+                    manageSlot = nil
+                    model.renameSlot(current.slotId, name: name, badgeColor: color)
+                },
+                onLock: {
+                    manageSlot = nil
+                    model.lockSlot(current.slotId)
+                },
+                onRemove: {
+                    manageSlot = nil
+                    model.removeSlot(current.slotId)
+                },
+                onCancel: {
+                    manageSlot = nil
+                }
+            )
         }
     }
 
@@ -180,7 +230,7 @@ struct RootView: View {
             case .detail:
                 if let detail = model.detail { Detail(model: model, detail: detail) }
             case .settings:
-                SettingsList(model: model)
+                SettingsList(model: model, onAddVault: { addVaultOpen = true }, onManageVault: { manageSlot = $0 })
             case .generator:
                 GeneratorScreen(model: model)
             case .items:
@@ -579,6 +629,8 @@ private struct GeneratorScreen: View {
 /// password, filling in other apps.
 private struct SettingsList: View {
     @ObservedObject var model: VaultModel
+    let onAddVault: () -> Void
+    let onManageVault: (VaultSlotUi) -> Void
     @ObservedObject private var themeSettings = ThemeSettings.shared
     /// Whether this app fills logins in other apps: unknown until the system says.
     @State private var autofill: Bool?
@@ -591,6 +643,33 @@ private struct SettingsList: View {
 
     var body: some View {
         List {
+            Section(L("Vault workspaces")) {
+                ForEach(model.slots) { slot in
+                    Button {
+                        onManageVault(slot)
+                    } label: {
+                        HStack(spacing: 12) {
+                            VaultDot(colorKey: slot.badgeColor, size: 10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(slot.name)
+                                    .foregroundStyle(.primary)
+                                    .fontWeight(slot.active ? .semibold : .regular)
+                                Text(slotStatusText(slot))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                    }
+                    .accessibilityIdentifier("vault-setting:\(slot.slotId)")
+                }
+                if model.slots.count < 8 {
+                    row(L("Add vault"), L("Join another independent vault on this phone (up to 8)"), onAddVault)
+                        .accessibilityIdentifier("settings-add-vault")
+                }
+            }
+            .listRowBackground(OSM.card)
             Section("Vault") {
                 row(L("Password generator"), L("Make a strong password or passphrase and copy it"), model.openGenerator)
                     .accessibilityIdentifier("settings-generator")
@@ -752,6 +831,7 @@ private struct Detail: View {
     @ObservedObject var model: VaultModel
     let detail: ItemDetail
     @State private var confirmingDelete = false
+    @State private var transferOpen = false
     @State private var removing: PasskeyDetail?
     @State private var pickingAttachment = false
     @State private var removingAttachment: AttachmentSummary?
@@ -806,13 +886,20 @@ private struct Detail: View {
             }
             if editable {
                 Section {
-                    HStack(spacing: 12) {
-                        Button("Edit") { model.startEdit(detail) }
-                            .buttonStyle(.wide)
-                            .accessibilityIdentifier("edit")
-                        Button("Delete…") { confirmingDelete = true }
-                            .buttonStyle(.wideQuiet)
-                            .accessibilityIdentifier("delete")
+                    VStack(spacing: 10) {
+                        HStack(spacing: 12) {
+                            Button("Edit") { model.startEdit(detail) }
+                                .buttonStyle(.wide)
+                                .accessibilityIdentifier("edit")
+                            Button("Delete…") { confirmingDelete = true }
+                                .buttonStyle(.wideQuiet)
+                                .accessibilityIdentifier("delete")
+                        }
+                        if model.slots.count > 1 {
+                            Button(L("Move / Copy to another vault")) { transferOpen = true }
+                                .buttonStyle(.wideQuiet)
+                                .accessibilityIdentifier("transfer-item")
+                        }
                     }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
@@ -1064,6 +1151,18 @@ private struct Detail: View {
                     model.finishAttachmentExport(completed: completed)
                 }
             }
+        }
+        .sheet(isPresented: $transferOpen) {
+            TransferItemSheet(
+                detail: detail,
+                sourceSlotId: model.activeSlotId,
+                slots: model.slots,
+                onConfirm: { destSlotId, moveItem in
+                    transferOpen = false
+                    model.copyOrMoveItem(detail, destSlotId: destSlotId, moveItem: moveItem)
+                },
+                onCancel: { transferOpen = false }
+            )
         }
     }
 }
@@ -2415,6 +2514,9 @@ private struct RemoteBrowserRequestSheet: View {
             List {
                 Section {
                     let browserName = request.browserLabel.isEmpty ? request.browser : request.browserLabel
+                    if model.slots.count > 1, let vName = model.remoteRequestVaultName {
+                        VaultBadge(name: vName, colorKey: model.remoteRequestBadgeColor ?? "cobalt")
+                    }
                     Text(L("From %@ (%@)", browserName, request.browser))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -2599,6 +2701,317 @@ private struct RemoteBrowserRequestSheet: View {
             signupTitle = request.origin.replacingOccurrences(of: "https://", with: "")
             generatedPassword = request.kind == .signup ? model.generatePassword() : ""
             userVerified = !request.userVerificationRequired
+        }
+    }
+}
+
+private func slotStatusText(_ slot: VaultSlotUi) -> String {
+    switch slot.screen {
+    case .unlocked:
+        let c = slot.itemCount ?? 0
+        return c == 1 ? L("Unlocked · %d item", c) : L("Unlocked · %d items", c)
+    case .locked:
+        return L("Locked")
+    case .noVault, .joining:
+        return L("Not joined yet")
+    case .removed:
+        return L("Removed")
+    default:
+        return L("Unavailable")
+    }
+}
+
+/// Compact horizontal vault switcher strip shown when 2+ vaults are configured.
+private struct VaultSwitcherStrip: View {
+    let slots: [VaultSlotUi]
+    let onSelect: (VaultSlotUi) -> Void
+    let onManage: (VaultSlotUi) -> Void
+    let onAdd: () -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(slots) { slot in
+                    Button {
+                        if slot.active { onManage(slot) } else { onSelect(slot) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            VaultDot(colorKey: slot.badgeColor, size: 8)
+                            Text(chipLabel(slot))
+                                .font(.subheadline.weight(slot.active ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(slot.active ? OSM.accent : .primary)
+                        .background(slot.active ? OSM.accent.opacity(0.14) : OSM.card, in: Capsule())
+                        .overlay(Capsule().stroke(slot.active ? OSM.accent : OSM.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("vault-chip:\(slot.slotId)")
+                }
+                if slots.count < 8 {
+                    Button(action: onAdd) {
+                        Label(L("Add vault"), systemImage: "plus")
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(OSM.accent)
+                            .background(OSM.card, in: Capsule())
+                            .overlay(Capsule().stroke(OSM.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("add-vault-chip")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(OSM.background)
+        .accessibilityIdentifier("vault-switcher")
+    }
+
+    private func chipLabel(_ slot: VaultSlotUi) -> String {
+        switch slot.screen {
+        case .unlocked: "\(slot.name) (\(slot.itemCount ?? 0))"
+        case .locked: "\(slot.name) · \(L("Locked"))"
+        case .noVault, .joining: "\(slot.name) · \(L("Setup"))"
+        default: slot.name
+        }
+    }
+}
+
+private struct VaultColorPickerRow: View {
+    @Binding var selected: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(OSM.vaultBadgeColorKeys, id: \.self) { key in
+                let dot = OSM.vaultDotColor(key)
+                let isSelected = selected == key
+                Button {
+                    selected = key
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(isSelected ? dot.opacity(0.24) : Color.clear)
+                            .frame(width: 28, height: 28)
+                        Circle()
+                            .fill(dot)
+                            .frame(width: isSelected ? 18 : 14, height: isSelected ? 18 : 14)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("vault-color:\(key)")
+            }
+        }
+    }
+}
+
+private struct AddVaultSheet: View {
+    let existingCount: Int
+    let onCreate: (String, String) -> Void
+    let onCancel: () -> Void
+    @State private var name = ""
+    @State private var color = "cobalt"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(L("Each vault has its own encrypted file, password, and synced devices. After creating a slot, scan or paste an invitation from your computer to join it."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    TextField(L("Vault name"), text: $name)
+                        .accessibilityIdentifier("vault-name-input")
+                }
+                .listRowBackground(OSM.card)
+                Section(L("Badge color")) {
+                    VaultColorPickerRow(selected: $color)
+                }
+                .listRowBackground(OSM.card)
+            }
+            .osmList()
+            .navigationTitle(L("Add vault"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel"), action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Create slot")) {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { onCreate(trimmed, color) }
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("confirm-add-vault")
+                }
+            }
+        }
+        .onAppear {
+            color = OSM.vaultBadgeColorKeys[existingCount % OSM.vaultBadgeColorKeys.count]
+        }
+    }
+}
+
+private struct ManageVaultSheet: View {
+    let slot: VaultSlotUi
+    let canRemove: Bool
+    let onSave: (String, String) -> Void
+    let onLock: () -> Void
+    let onRemove: () -> Void
+    let onCancel: () -> Void
+    @State private var name: String
+    @State private var color: String
+    @State private var confirmingRemove = false
+
+    init(
+        slot: VaultSlotUi,
+        canRemove: Bool,
+        onSave: @escaping (String, String) -> Void,
+        onLock: @escaping () -> Void,
+        onRemove: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.slot = slot
+        self.canRemove = canRemove
+        self.onSave = onSave
+        self.onLock = onLock
+        self.onRemove = onRemove
+        self.onCancel = onCancel
+        _name = State(initialValue: slot.name)
+        _color = State(initialValue: slot.badgeColor)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(L("Vault name")) {
+                    TextField(L("Vault name"), text: $name)
+                        .accessibilityIdentifier("manage-vault-name")
+                }
+                .listRowBackground(OSM.card)
+                Section(L("Badge color")) {
+                    VaultColorPickerRow(selected: $color)
+                }
+                .listRowBackground(OSM.card)
+                if slot.screen == .unlocked {
+                    Section {
+                        Button(L("Lock this vault"), action: onLock)
+                            .accessibilityIdentifier("lock-this-vault")
+                    }
+                    .listRowBackground(OSM.card)
+                }
+                Section {
+                    if !canRemove {
+                        Text(L("At least one vault must remain on this phone."))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else if !confirmingRemove {
+                        Button(L("Remove vault"), role: .destructive) { confirmingRemove = true }
+                            .accessibilityIdentifier("remove-vault")
+                    } else {
+                        Text(L("Remove “%@” from this phone? Your other synced devices keep their own copies.", slot.name))
+                            .font(.footnote)
+                            .foregroundStyle(OSM.dangerForeground)
+                        Button(L("Confirm remove vault"), role: .destructive, action: onRemove)
+                            .accessibilityIdentifier("confirm-remove-vault")
+                        Button(L("Cancel")) { confirmingRemove = false }
+                    }
+                }
+                .listRowBackground(OSM.card)
+            }
+            .osmList()
+            .navigationTitle(L("Manage vault"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel"), action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Save")) {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { onSave(trimmed, color) }
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("save-vault-changes")
+                }
+            }
+        }
+    }
+}
+
+private struct TransferItemSheet: View {
+    let detail: ItemDetail
+    let sourceSlotId: String
+    let slots: [VaultSlotUi]
+    let onConfirm: (String, Bool) -> Void
+    let onCancel: () -> Void
+    @State private var moveItem = false
+    @State private var destSlotId = ""
+
+    private var others: [VaultSlotUi] { slots.filter { $0.slotId != sourceSlotId } }
+    private var unlocked: [VaultSlotUi] { others.filter { $0.screen == .unlocked } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(L("Secrets and encrypted attachments are re-encrypted directly inside the native vault for the destination vault."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Picker(L("Action"), selection: $moveItem) {
+                        Text(L("Copy")).tag(false)
+                        Text(L("Move")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowBackground(OSM.card)
+                Section(L("Destination vault")) {
+                    if unlocked.isEmpty {
+                        Text(L("Unlock another vault first to copy or move this item into it."))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(others) { slot in
+                        let ready = slot.screen == .unlocked
+                        Button {
+                            if ready { destSlotId = slot.slotId }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VaultDot(colorKey: slot.badgeColor, size: 9)
+                                Text(ready ? slot.name : "\(slot.name) · \(L("Locked"))")
+                                    .foregroundStyle(ready ? .primary : .secondary)
+                                Spacer()
+                                if destSlotId == slot.slotId {
+                                    Image(systemName: "checkmark").foregroundStyle(OSM.accent)
+                                }
+                            }
+                        }
+                        .disabled(!ready)
+                        .accessibilityIdentifier("transfer-dest:\(slot.slotId)")
+                    }
+                }
+                .listRowBackground(OSM.card)
+            }
+            .osmList()
+            .navigationTitle(L("Move or copy item"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel"), action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(moveItem ? L("Move item") : L("Copy item")) {
+                        if !destSlotId.isEmpty { onConfirm(destSlotId, moveItem) }
+                    }
+                    .disabled(destSlotId.isEmpty)
+                    .accessibilityIdentifier("confirm-transfer-item")
+                }
+            }
+        }
+        .onAppear {
+            if destSlotId.isEmpty { destSlotId = unlocked.first?.slotId ?? "" }
         }
     }
 }

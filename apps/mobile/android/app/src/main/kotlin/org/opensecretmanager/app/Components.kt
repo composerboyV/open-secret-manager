@@ -244,3 +244,76 @@ fun Chevron() {
         modifier = Modifier.clearAndSetSemantics { },
     )
 }
+
+/** Semantic allowlist of vault badge colors matching `osm_vault_core::VAULT_BADGE_COLORS`. */
+val VAULT_BADGE_COLOR_KEYS: List<String> =
+    listOf("cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate")
+
+/** Dot/ink color for a semantic vault badge key, tuned for light & dark themes. */
+@Composable
+fun vaultBadgeDotColor(key: String): Color {
+    val dark = MaterialTheme.colorScheme.background.red < 0.5f
+    return when (key) {
+        "amber" -> if (dark) Color(0xFFE6B46E) else Color(0xFF9C5E14)
+        "emerald" -> if (dark) Color(0xFF68C995) else Color(0xFF1F7A4D)
+        "rose" -> if (dark) Color(0xFFF08CA8) else Color(0xFFB52B57)
+        "violet" -> if (dark) Color(0xFFB79CF2) else Color(0xFF623EB8)
+        "teal" -> if (dark) Color(0xFF5DC4C2) else Color(0xFF14767A)
+        "coral" -> if (dark) Color(0xFFF29674) else Color(0xFFC24A24)
+        "slate" -> if (dark) Color(0xFFA7B2C2) else Color(0xFF526072)
+        else -> if (dark) Color(0xFF7CB4F8) else Color(0xFF215DB8) // cobalt
+    }
+}
+
+/** Small colored dot identifying a vault workspace. */
+@Composable
+fun VaultDot(colorKey: String, size: Dp = 9.dp) {
+    Box(
+        Modifier
+            .size(size)
+            .background(vaultBadgeDotColor(colorKey), CircleShape)
+            .clearAndSetSemantics { },
+    )
+}
+
+/** Compact `[Vault name]` pill badge used in unified multi-vault autofill & remote prompts. */
+@Composable
+fun VaultBadge(name: String, colorKey: String, modifier: Modifier = Modifier) {
+    val dot = vaultBadgeDotColor(colorKey)
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = dot.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, dot.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            VaultDot(colorKey, size = 7.dp)
+            Text(
+                name,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = dot,
+            )
+        }
+    }
+}
+
+/** Quiet hint shown when one or more configured vaults are locked during unified autofill. */
+@Composable
+fun LockedVaultHint(lockedCount: Int, modifier: Modifier = Modifier) {
+    if (lockedCount <= 0) return
+    Text(
+        if (lockedCount == 1) {
+            tr("1 locked vault not searched")
+        } else {
+            tr("{count} locked vaults not searched", "count" to lockedCount)
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.testTag("locked-vault-hint"),
+    )
+}

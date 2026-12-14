@@ -14,6 +14,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -81,8 +84,10 @@ import org.opensecretmanager.app.Screen
 import org.opensecretmanager.app.UiState
 import org.opensecretmanager.app.Unlock
 import org.opensecretmanager.app.VaultApp
+import org.opensecretmanager.app.VaultDot
 import org.opensecretmanager.app.VaultSession
 import org.opensecretmanager.app.autofill.Asker
+import org.opensecretmanager.app.autofill.AutofillSlotStrip
 import org.opensecretmanager.app.autofill.Requester
 import org.opensecretmanager.app.autofill.SaveChoices
 import org.opensecretmanager.app.screenState
@@ -129,13 +134,12 @@ class PasskeyActivity : ProtectedActivity() {
         if (savedInstanceState == null) session.askAtOnceNext()
         asked = read(intent) ?: return finish()
         val current = asked
-        if (current is Asked.Get && session.state.value.screen == Screen.UNLOCKED && passkeyAllowed(current.asker, null)) {
-            // Chosen from an unlocked vault: nothing drawn but the check.
+        if (current is Asked.Get && session.state.value.unlockedSlotCount > 0 && passkeyAllowed(current.asker, null)) {
             background = window.decorView.background
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             return signIn(current)
         }
-        if (current is Asked.GetPassword && session.state.value.screen == Screen.UNLOCKED) {
+        if (current is Asked.GetPassword && session.state.value.unlockedSlotCount > 0) {
             background = window.decorView.background
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             return fillPassword(current)
@@ -154,11 +158,10 @@ class PasskeyActivity : ProtectedActivity() {
     private fun show() {
         background?.let(window::setBackgroundDrawable)
         background = null
-        val biometric = BiometricUnlock(this)
-        val prompts = FingerprintPrompts(this, biometric, session, asked.asker?.requester?.said, ::markUnlockedHere)
+        val prompts = FingerprintPrompts(this, { session.biometricForActive() }, session, asked.asker?.requester?.said, ::markUnlockedHere)
         setContent {
             OsmTheme {
-                PasskeyScreen(asked, session, biometric, prompts, this)
+                PasskeyScreen(asked, session, prompts, this)
             }
         }
     }
@@ -179,13 +182,15 @@ class PasskeyActivity : ProtectedActivity() {
             val option = request.credentialOptions.filterIsInstance<GetPublicKeyCredentialOption>().firstOrNull() ?: return@let null
             val item = intent.getStringExtra(ITEM) ?: return@let null
             val credential = intent.getStringExtra(CREDENTIAL) ?: return@let null
-            PasskeyAsker.of(this, request.callingAppInfo, option.clientDataHash)?.let { Asked.Get(option.requestJson, it, item, credential) }
+            val slotId = intent.getStringExtra(SLOT_ID)
+            PasskeyAsker.of(this, request.callingAppInfo, option.clientDataHash)?.let { Asked.Get(option.requestJson, it, item, credential, slotId) }
         }
         GET_PASSWORD -> PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)?.let { request ->
             val item = intent.getStringExtra(ITEM) ?: return@let null
+            val slotId = intent.getStringExtra(SLOT_ID)
             PasskeyAsker.of(this, request.callingAppInfo, null)
                 ?.takeIf { it.requester !is Requester.Web || it.requester.origin.startsWith("https://") }
-                ?.let { Asked.GetPassword(it, item) }
+                ?.let { Asked.GetPassword(it, item, slotId) }
         }
         UNLOCK -> PendingIntentHandler.retrieveBeginGetCredentialRequest(intent)?.let { Asked.Unlock(it) }
         else -> null
@@ -273,19 +278,18 @@ class PasskeyActivity : ProtectedActivity() {
 
     /** Signs in with the passkey the owner chose, once the site's request is read and the owner verified. */
     internal fun signIn(get: Asked.Get, allowOnSuccess: Boolean = false) {
-        session.forPasskey({ it.passkeySignIn(get.options, get.asker.caller) }) { read ->
+        session.forPasskeyInSlot(get.slotId, { it.passkeySignIn(get.options, get.asker.caller) }) { read ->
             val signIn = read.getOrElse { error ->
-                // Locked since the system's list: unlocked here, then signed.
                 if (error is MobileException.Locked && background != null) {
-                    return@forPasskey show()
+                    return@forPasskeyInSlot show()
                 }
-                return@forPasskey fail(error)
+                return@forPasskeyInSlot fail(error)
             }
             if (signIn.passkeys.none { it.itemId == get.item && it.credentialId == get.credential }) {
-                return@forPasskey fail(NotAllowedError(), "That passkey is not one this site takes")
+                return@forPasskeyInSlot fail(NotAllowedError(), "That passkey is not one this site takes")
             }
             verify(signIn.verification, "Sign in to ${signIn.rpId}") { verified ->
-                session.forPasskey({ it.signInWithPasskey(get.options, get.asker.caller, get.item, get.credential, verified) }) { signed ->
+                session.forPasskeyInSlot(get.slotId, { it.signInWithPasskey(get.options, get.asker.caller, get.item, get.credential, verified) }) { signed ->
                     signed.onSuccess { json ->
                         if (allowOnSuccess) allow(get.asker, signIn.rpId)
                         signedIn(json)
@@ -295,10 +299,10 @@ class PasskeyActivity : ProtectedActivity() {
         }
     }
 
-    /** Makes the passkey once the owner chose to save it, into the login [into] or a new one. */
-    internal fun create(create: Asked.Create, creation: PasskeyCreation, into: String?) {
+    /** Makes the passkey once the owner chose to save it, into the login [into] or a new one in [slotId]. */
+    internal fun create(create: Asked.Create, creation: PasskeyCreation, into: String?, slotId: String? = null) {
         verify(creation.verification, "Save a passkey for ${creation.rpId}") { verified ->
-            session.forPasskey({ it.createPasskey(create.options, create.asker.caller, verified, into) }) { made ->
+            session.forPasskeyInSlot(slotId, { it.createPasskey(create.options, create.asker.caller, verified, into) }) { made ->
                 made.onSuccess { json ->
                     allow(create.asker, creation.rpId)
                     created(json)
@@ -309,14 +313,14 @@ class PasskeyActivity : ProtectedActivity() {
 
     /** Fills the password login the owner chose in Android's Credential Manager sheet. */
     internal fun fillPassword(get: Asked.GetPassword) {
-        session.forPasskey({ it.fill(get.asker.requester.asked(), get.item, Asks.LOGIN) }) { read ->
+        session.forPasskeyInSlot(get.slotId, { it.fill(get.asker.requester.asked(), get.item, Asks.LOGIN) }) { read ->
             val filled = read.getOrElse { error ->
                 if (error is MobileException.Locked && background != null) {
-                    return@forPasskey show()
+                    return@forPasskeyInSlot show()
                 }
-                return@forPasskey fail(error)
+                return@forPasskeyInSlot fail(error)
             }
-            val creds = filled.credentials ?: return@forPasskey fail(MobileException.NotFound())
+            val creds = filled.credentials ?: return@forPasskeyInSlot fail(MobileException.NotFound())
             val result = Intent()
             PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PasswordCredential(creds.username, creds.password)))
             setResult(RESULT_OK, result)
@@ -332,14 +336,18 @@ class PasskeyActivity : ProtectedActivity() {
         finish()
     }
 
-    /** After an unlock that the system's list asked for: the passkeys and passwords for the caller, in the list. */
+    /** After an unlock that the system's list asked for: the passkeys and passwords across unlocked vaults. */
     internal fun unlocked(unlock: Asked.Unlock) {
         val passkeys = PasskeyEntries.askedPasskeys(this, unlock.request)
         val passwords = PasskeyEntries.askedPasswords(this, unlock.request)
-        session.forPasskey({ device -> PasskeyEntries.query(device, passkeys, passwords) }) { found ->
+        val multiVault = session.state.value.slots.size > 1
+        session.offeredCredentialsAll({ unlocked, _ -> PasskeyEntries.queryAll(unlocked, passkeys, passwords) }) { found ->
             val result = Intent()
-            val queried = found.getOrElse { PasskeyEntries.Queried(emptyList(), emptyList()) }
-            PendingIntentHandler.setBeginGetCredentialResponse(result, PasskeyEntries.response(this, passkeys, passwords, queried))
+            val queried = found ?: PasskeyEntries.QueriedMulti(emptyList(), emptyList())
+            PendingIntentHandler.setBeginGetCredentialResponse(
+                result,
+                PasskeyEntries.responseMulti(this, passkeys, passwords, queried, multiVault),
+            )
             setResult(RESULT_OK, result)
             finish()
         }
@@ -416,6 +424,7 @@ class PasskeyActivity : ProtectedActivity() {
         /** For [GET]: the login and the passkey the owner chose. */
         const val ITEM = "item"
         const val CREDENTIAL = "credential"
+        const val SLOT_ID = "slot_id"
         /** Maximum age of an in-activity unlock counted as fresh user verification. */
         private const val UNLOCK_VERIFICATION_TTL_MS = 60_000L
     }
@@ -438,10 +447,20 @@ internal sealed interface Asked {
     data class CreatePassword(val username: String, val password: String, override val asker: PasskeyAsker) : Asked
 
     /** A sign-in with the passkey the owner chose, from `PublicKeyCredentialRequestOptionsJSON`. */
-    data class Get(val options: String, override val asker: PasskeyAsker, val item: String, val credential: String) : Asked
+    data class Get(
+        val options: String,
+        override val asker: PasskeyAsker,
+        val item: String,
+        val credential: String,
+        val slotId: String? = null,
+    ) : Asked
 
     /** A sign-in with a password login chosen in Android's Credential Manager. */
-    data class GetPassword(override val asker: PasskeyAsker, val item: String) : Asked
+    data class GetPassword(
+        override val asker: PasskeyAsker,
+        val item: String,
+        val slotId: String? = null,
+    ) : Asked
 
     /** The vault unlocked, for the system's list to name passkeys and passwords. */
     data class Unlock(val request: BeginGetCredentialRequest) : Asked {
@@ -454,15 +473,15 @@ internal sealed interface Asked {
 private fun PasskeyScreen(
     asked: Asked,
     session: VaultSession,
-    biometric: BiometricUnlock,
     prompts: FingerprintPrompts,
     activity: PasskeyActivity,
 ) {
     val state by session.screenState()
+    val context = LocalContext.current
+    val biometric = remember(state.activeSlotId) { BiometricUnlock(context, state.activeSlotId) }
+    val multiVault = state.slots.size > 1
     val passwordPrompt = activity.verifyPasswordPrompt
     Scaffold(
-        // Tags as resource ids: the tests drive this screen from outside the
-        // app, as the system shows it over another one.
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
@@ -487,6 +506,7 @@ private fun PasskeyScreen(
                 state.screen == Screen.OPENING -> Message(tr("Opening…"))
                 state.screen == Screen.LOCKED -> Column {
                     asked.asker?.let { Asker(it.requester) }
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
                     Unlock(state, session, biometric, prompts::unlock, prompts::keep, activity::markUnlockedHere)
                 }
                 state.screen == Screen.UNLOCKED -> Unlocked(asked, state, session, activity)
@@ -579,10 +599,9 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
             }
         }
         is Asked.Get -> {
-            // The site's request read, to name it for an app not yet allowed.
             var signIn by remember { mutableStateOf<PasskeySignIn?>(null) }
             LaunchedEffect(Unit) {
-                session.forPasskey({ it.passkeySignIn(asked.options, asked.asker.caller) }) { read ->
+                session.forPasskeyInSlot(asked.slotId, { it.passkeySignIn(asked.options, asked.asker.caller) }) { read ->
                     read.onSuccess { found ->
                         if (activity.passkeyAllowed(asked.asker, found.rpId)) activity.signIn(asked) else signIn = found
                     }.onFailure(activity::fail)
@@ -600,15 +619,30 @@ private fun Unlocked(asked: Asked, state: UiState, session: VaultSession, activi
             }
         }
         is Asked.Create -> {
-            var creation by remember { mutableStateOf<PasskeyCreation?>(null) }
-            LaunchedEffect(Unit) {
+            val unlockedSlots = remember(state.slots) { state.slots.filter { it.screen == Screen.UNLOCKED } }
+            var targetSlotId by remember(state.activeSlotId, unlockedSlots) {
+                mutableStateOf(
+                    unlockedSlots.firstOrNull { it.slotId == state.activeSlotId }?.slotId
+                        ?: unlockedSlots.firstOrNull()?.slotId
+                        ?: state.activeSlotId,
+                )
+            }
+            var creation by remember(targetSlotId) { mutableStateOf<PasskeyCreation?>(null) }
+            LaunchedEffect(targetSlotId) {
                 if (asked.conditional) return@LaunchedEffect activity.fail(NotAllowedError(), "A passkey is made here only when you choose to")
-                session.forPasskey({ it.passkeyCreation(asked.options, asked.asker.caller) }) { read ->
+                session.forPasskeyInSlot(targetSlotId, { it.passkeyCreation(asked.options, asked.asker.caller) }) { read ->
                     read.onSuccess { creation = it }.onFailure(activity::fail)
                 }
             }
             val shown = creation ?: return Busy(tr("Opening…"))
-            SaveChoice(asked, shown, activity)
+            SaveChoice(
+                create = asked,
+                creation = shown,
+                unlockedSlots = unlockedSlots,
+                targetSlotId = targetSlotId,
+                onSelectTargetSlot = { targetSlotId = it },
+                activity = activity,
+            )
         }
     }
 }
@@ -635,10 +669,17 @@ private fun AppWarning(asker: PasskeyAsker, rpId: String, asks: String) {
     HorizontalDivider()
 }
 
-/** Where a new passkey goes: a new login for the site, or one of its logins. */
+/** Where a new passkey goes: a new login for the site, or one of its logins, in the selected vault. */
 @Composable
-private fun SaveChoice(create: Asked.Create, creation: PasskeyCreation, activity: PasskeyActivity) {
-    var into by remember { mutableStateOf<String?>(null) }
+private fun SaveChoice(
+    create: Asked.Create,
+    creation: PasskeyCreation,
+    unlockedSlots: List<org.opensecretmanager.app.VaultSlotUi>,
+    targetSlotId: String,
+    onSelectTargetSlot: (String) -> Unit,
+    activity: PasskeyActivity,
+) {
+    var into by remember(targetSlotId) { mutableStateOf<String?>(null) }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Asker(create.asker.requester)
         if (!activity.passkeyAllowed(create.asker, creation.rpId)) AppWarning(create.asker, creation.rpId, tr("to save a passkey for {rpId}", "rpId" to creation.rpId))
@@ -649,6 +690,27 @@ private fun SaveChoice(create: Asked.Create, creation: PasskeyCreation, activity
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.testTag("passkey-account"),
             )
+            if (unlockedSlots.size > 1) {
+                Text(
+                    tr("Save to vault"),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    unlockedSlots.forEach { slot ->
+                        FilterChip(
+                            selected = targetSlotId == slot.slotId,
+                            onClick = { onSelectTargetSlot(slot.slotId) },
+                            leadingIcon = { VaultDot(slot.badgeColor, size = 8.dp) },
+                            label = { Text(slot.name) },
+                            modifier = Modifier.testTag("passkey-vault:${slot.slotId}"),
+                        )
+                    }
+                }
+            }
         }
         HorizontalDivider()
         Choice(tr("A new login for {rpId}", "rpId" to creation.rpId), null, into == null, "save-new") { into = null }
@@ -656,7 +718,7 @@ private fun SaveChoice(create: Asked.Create, creation: PasskeyCreation, activity
             Choice(tr("Add to {title}", "title" to login.title), login.username, into == login.id, "save-into:${login.title}") { into = login.id }
         }
         Row(Modifier.padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { activity.create(create, creation, into) }, modifier = Modifier.testTag("save-passkey")) { Text(tr("Save")) }
+            Button(onClick = { activity.create(create, creation, into, targetSlotId) }, modifier = Modifier.testTag("save-passkey")) { Text(tr("Save")) }
         }
     }
 }

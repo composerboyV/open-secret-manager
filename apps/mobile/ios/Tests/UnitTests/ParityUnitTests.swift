@@ -61,6 +61,16 @@ final class BiometricUnlockTests: XCTestCase {
         wiped.wipe()
         XCTAssertTrue(wiped.take().isEmpty)
     }
+
+    func testSlotScopedAccountNamePreservesDefaultLegacyAccount() {
+        XCTAssertEqual(BiometricUnlock().accountName, "device")
+        XCTAssertEqual(BiometricUnlock(slotId: "default").accountName, "device")
+        XCTAssertEqual(BiometricUnlock(slotId: "work").accountName, "device-work")
+        XCTAssertNotEqual(
+            BiometricUnlock(slotId: "work").accountName,
+            BiometricUnlock(slotId: "family").accountName
+        )
+    }
 }
 
 final class UpdateCheckerTests: XCTestCase {

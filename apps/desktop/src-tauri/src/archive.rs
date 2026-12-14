@@ -16,7 +16,7 @@ use osm_vault_core::{Item, ItemKind, Vault};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime};
 
-use crate::{network, AppState, CommandError};
+use crate::{network, workspaces::VaultSlot, AppState, CommandError};
 
 /// Added to the title of a copied item when the vault already has that
 /// item, so that the two can be told apart.
@@ -74,12 +74,12 @@ pub(crate) fn archived_at(name: &str) -> Option<u64> {
     seconds.parse().ok()
 }
 
-fn directory(state: &AppState) -> &Path {
-    state.path.parent().unwrap_or(Path::new("."))
+fn directory(slot: &VaultSlot) -> &Path {
+    slot.path.parent().unwrap_or(Path::new("."))
 }
 
-fn vault_file(state: &AppState, folder: &Path) -> PathBuf {
-    folder.join(state.path.file_name().unwrap_or_default())
+fn vault_file(slot: &VaultSlot, folder: &Path) -> PathBuf {
+    folder.join(slot.path.file_name().unwrap_or_default())
 }
 
 fn no_archive() -> CommandError {
@@ -92,9 +92,9 @@ fn no_archive() -> CommandError {
 /// The folder of an archived copy. `name` is only ever the name of a
 /// folder this app made beside the vault, never a path, and a link in
 /// that place is not followed.
-fn archive_folder(state: &AppState, name: &str) -> Result<PathBuf, CommandError> {
+fn archive_folder(slot: &VaultSlot, name: &str) -> Result<PathBuf, CommandError> {
     archived_at(name).ok_or_else(no_archive)?;
-    let folder = directory(state).join(name);
+    let folder = directory(slot).join(name);
     let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir());
     if is_folder {
         Ok(folder)
@@ -108,7 +108,8 @@ fn archive_folder(state: &AppState, name: &str) -> Result<PathBuf, CommandError>
 pub async fn list_archives(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<ArchiveInfo>, CommandError> {
-    let Ok(entries) = std::fs::read_dir(directory(&state)) else {
+    let slot = state.active_slot();
+    let Ok(entries) = std::fs::read_dir(directory(&slot)) else {
         return Ok(Vec::new());
     };
     let mut archives: Vec<ArchiveInfo> = entries
@@ -116,9 +117,9 @@ pub async fn list_archives(
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let archived_at = archived_at(&name)?;
-            let folder = archive_folder(&state, &name).ok()?;
+            let folder = archive_folder(&slot, &name).ok()?;
             Some(ArchiveInfo {
-                has_vault: std::fs::symlink_metadata(vault_file(&state, &folder))
+                has_vault: std::fs::symlink_metadata(vault_file(&slot, &folder))
                     .is_ok_and(|meta| meta.is_file()),
                 path: folder.to_string_lossy().into_owned(),
                 archived_at,
@@ -191,9 +192,10 @@ pub async fn open_archive(
     password: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<ArchivedItem>, CommandError> {
+    let slot = state.active_slot();
     let password = zeroize::Zeroizing::new(password);
-    let folder = archive_folder(&state, &name)?;
-    let path = vault_file(&state, &folder);
+    let folder = archive_folder(&slot, &name)?;
+    let path = vault_file(&slot, &folder);
     if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
         return Err(no_archive());
     }
@@ -207,8 +209,8 @@ pub async fn open_archive(
         code: "storage",
         message: error.to_string(),
     })??;
-    let current = state.vault.lock().await;
-    let mut archive = state.archive.lock().await;
+    let current = slot.vault.lock().await;
+    let mut archive = slot.archive.lock().await;
     let opened = archive.insert(Opened { name, vault });
     items(opened, current.as_ref())
 }
@@ -223,8 +225,9 @@ pub async fn copy_from_archive<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Vec<ArchivedItem>, CommandError> {
-    let mut current = state.vault.lock().await;
-    let archive = state.archive.lock().await;
+    let slot = state.active_slot();
+    let mut current = slot.vault.lock().await;
+    let archive = slot.archive.lock().await;
     let opened = archive.as_ref().ok_or_else(no_archive)?;
     let vault = current
         .as_mut()
@@ -300,14 +303,16 @@ pub async fn copy_from_archive<R: Runtime>(
         }
         return Err(error.into());
     }
-    state.rows_seen.keep_up(vault);
-    network::schedule_sync(&app);
+    slot.rows_seen.keep_up(vault);
+    network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
     items(opened, Some(vault))
 }
 
 #[tauri::command]
 pub async fn close_archive(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    *state.archive.lock().await = None;
+    let slot = state.active_slot();
+    *slot.archive.lock().await = None;
     Ok(())
 }
 
@@ -321,11 +326,12 @@ pub async fn delete_archive<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<(), CommandError> {
-    let folder = archive_folder(&state, &name)?;
+    let slot = state.active_slot();
+    let folder = archive_folder(&slot, &name)?;
     {
         // Respect lock order: `vault`, then `archive`.
-        let vault = state.vault.lock().await;
-        let mut archive = state.archive.lock().await;
+        let vault = slot.vault.lock().await;
+        let mut archive = slot.archive.lock().await;
         match vault.as_ref() {
             Some(vault) if !vault.is_unlocked() => {
                 return Err(CommandError {
@@ -351,7 +357,7 @@ pub async fn delete_archive<R: Runtime>(
         message: error.to_string(),
     })?;
     // What happened to this device's last vault no longer points anywhere.
-    state.network.forget_archive(&folder);
+    slot.network.forget_archive(&folder);
     let _ = app.emit("devices-changed", ());
     Ok(())
 }

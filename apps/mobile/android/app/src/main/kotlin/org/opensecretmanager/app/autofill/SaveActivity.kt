@@ -5,10 +5,12 @@ import android.view.WindowManager
 import android.widget.Toast
 import org.opensecretmanager.app.OsmTheme
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,12 +38,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import org.opensecretmanager.app.AttributedSaveCandidate
 import org.opensecretmanager.app.BiometricUnlock
 import org.opensecretmanager.app.Busy
 import org.opensecretmanager.app.FingerprintPrompts
@@ -51,6 +57,8 @@ import org.opensecretmanager.app.Unlock
 import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.trText
 import org.opensecretmanager.app.VaultApp
+import org.opensecretmanager.app.VaultBadge
+import org.opensecretmanager.app.VaultDot
 import org.opensecretmanager.app.VaultSession
 import org.opensecretmanager.app.screenState
 import org.opensecretmanager.vault.SaveCandidate
@@ -80,15 +88,13 @@ class SaveActivity : ProtectedActivity() {
         val session = (application as VaultApp).session
         if (savedInstanceState == null) session.askAtOnceNext()
         val requester = save?.let { Requester.of(this, it.form) }
-        val biometric = BiometricUnlock(this)
-        val prompts = FingerprintPrompts(this, biometric, session, requester?.said)
+        val prompts = FingerprintPrompts(this, { session.biometricForActive() }, session, requester?.said)
         setContent {
             OsmTheme {
                 SaveScreen(
                     save = save,
                     requester = requester,
                     session = session,
-                    biometric = biometric,
                     prompts = prompts,
                     onSaved = ::saved,
                     onCancel = ::finish,
@@ -119,12 +125,14 @@ private fun SaveScreen(
     save: PendingSave.Save?,
     requester: Requester?,
     session: VaultSession,
-    biometric: BiometricUnlock,
     prompts: FingerprintPrompts,
     onSaved: (String?) -> Unit,
     onCancel: () -> Unit,
 ) {
     val state by session.screenState()
+    val context = LocalContext.current
+    val biometric = remember(state.activeSlotId) { BiometricUnlock(context, state.activeSlotId) }
+    val multiVault = state.slots.size > 1
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let {
@@ -133,8 +141,6 @@ private fun SaveScreen(
         }
     }
     Scaffold(
-        // Tags as resource ids: the tests drive this screen from outside the
-        // app, as the system shows it over another one.
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
@@ -152,12 +158,9 @@ private fun SaveScreen(
                     tr("Open Secret Manager cannot tell which app sent this login, so it saves nothing."),
                 )
                 state.screen == Screen.OPENING -> Message(tr("Opening…"))
-                state.screen == Screen.LOCKED -> Column {
+                state.unlockedSlotCount > 0 && state.screen == Screen.UNLOCKED -> Column {
                     Asker(requester)
-                    Unlock(state, session, biometric, prompts::unlock, prompts::keep)
-                }
-                state.screen == Screen.UNLOCKED -> Column {
-                    Asker(requester)
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
                     Column(
                         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -170,6 +173,11 @@ private fun SaveScreen(
                         SaveChoices(save.username, save.password, requester, session, state.busy == null, made = false, onSaved)
                     }
                 }
+                state.screen == Screen.LOCKED -> Column {
+                    Asker(requester)
+                    if (multiVault) AutofillSlotStrip(state.slots) { session.selectSlot(it) }
+                    Unlock(state, session, biometric, prompts::unlock, prompts::keep)
+                }
                 state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
                 state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
                 else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
@@ -179,14 +187,6 @@ private fun SaveScreen(
     }
 }
 
-/**
- * Where [password] goes: into a login the same form could be filled with
- * under [username], in place of its password (the one it had stays in its
- * history), or into a new login, for the trusted browser's page's origin or
- * for the app. A form's password already saved is said so. [made]: the
- * password was made here for a sign-up, not sent by the form. [onSaved]
- * gets what to tell the owner.
- */
 @Composable
 internal fun SaveChoices(
     username: String,
@@ -197,32 +197,43 @@ internal fun SaveChoices(
     made: Boolean,
     onSaved: (String?) -> Unit,
 ) {
-    var candidates by remember { mutableStateOf<List<SaveCandidate>?>(null) }
-    // Read again after an update found its login changed, and as the username changes.
+    val state by session.screenState()
+    val unlockedSlots = remember(state.slots) { state.slots.filter { it.screen == Screen.UNLOCKED } }
+    val multiVault = state.slots.size > 1
+    var targetSlotId by remember(state.activeSlotId, unlockedSlots) {
+        mutableStateOf(
+            unlockedSlots.firstOrNull { it.slotId == state.activeSlotId }?.slotId
+                ?: unlockedSlots.firstOrNull()?.slotId
+                ?: state.activeSlotId,
+        )
+    }
+    var candidates by remember { mutableStateOf<List<AttributedSaveCandidate>?>(null) }
     var reads by remember { mutableIntStateOf(0) }
-    LaunchedEffect(reads, username) {
-        session.saveCandidates(requester.asked(), username, password) { candidates = it }
+    LaunchedEffect(reads, username, state.unlockedSlotCount) {
+        session.saveCandidatesAll(requester.asked(), username, password) { candidates = it }
     }
     val shown = candidates ?: return
     var title by remember { mutableStateOf(requester.title) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val already = shown.firstOrNull { it.hasThisPassword }
+        val already = shown.firstOrNull { it.candidate.hasThisPassword }
         if (already != null) {
             Text(
-                tr("Already saved, in {title}", "title" to already.title),
+                tr("Already saved, in {title}", "title" to already.candidate.title),
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.testTag("already-saved"),
             )
+            if (multiVault) VaultBadge(already.vaultName, already.badgeColor)
             Button(onClick = { onSaved(null) }, modifier = Modifier.testTag("done")) { Text(tr("Done")) }
             return@Column
         }
         if (shown.isNotEmpty()) {
             HorizontalDivider()
             Text(if (made) tr("A new password for a login") else tr("Update a login"), style = MaterialTheme.typography.titleMedium)
-            shown.forEach { candidate ->
+            shown.forEach { entry ->
+                val candidate = entry.candidate
                 OutlinedButton(
                     onClick = {
-                        session.updateSaved(requester.asked(), candidate, username, password) { saved ->
+                        session.updateSavedInSlot(entry.slotId, requester.asked(), candidate, username, password) { saved ->
                             if (saved) onSaved(trText("Password updated in {title}", "title" to candidate.title)) else reads++
                         }
                     },
@@ -234,12 +245,32 @@ internal fun SaveChoices(
                     } else {
                         tr("Update the password of {title}", "title" to candidate.title)
                     }
-                    Text(label)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(label, modifier = Modifier.weight(1f, fill = false))
+                        if (multiVault) VaultBadge(entry.vaultName, entry.badgeColor)
+                    }
                 }
             }
         }
         HorizontalDivider()
         Text(if (shown.isEmpty()) tr("Save a new login") else tr("Or save a new login"), style = MaterialTheme.typography.titleMedium)
+        if (unlockedSlots.size > 1) {
+            Text(tr("Save to vault"), style = MaterialTheme.typography.labelMedium)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                unlockedSlots.forEach { slot ->
+                    FilterChip(
+                        selected = targetSlotId == slot.slotId,
+                        onClick = { targetSlotId = slot.slotId },
+                        leadingIcon = { VaultDot(slot.badgeColor, size = 8.dp) },
+                        label = { Text(slot.name) },
+                        modifier = Modifier.testTag("save-vault:${slot.slotId}"),
+                    )
+                }
+            }
+        }
         OutlinedTextField(
             value = title,
             onValueChange = { title = it },
@@ -256,9 +287,7 @@ internal fun SaveChoices(
         )
         Button(
             onClick = {
-                // For the page's origin, or for the app, which the vault
-                // remembers it for.
-                session.saveNew(requester.asked(), title, username, password) {
+                session.saveNewInSlot(targetSlotId, requester.asked(), title, username, password) {
                     onSaved(
                         if (made) "Saved as $title · if the sign-up does not go through, delete it in Open Secret Manager"
                         else "Saved in Open Secret Manager",

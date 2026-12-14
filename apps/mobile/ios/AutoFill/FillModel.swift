@@ -16,11 +16,48 @@ struct PendingPasswordVerification {
     let onVerified: () async -> Void
 }
 
-/// The fill, passkey, or save screen's state: the device opened on the vault
-/// the app shares, never online, unlocked for this one request and dropped
-/// when it ends. A fill is of a login's username and password, a passkey
-/// assertion or registration, a one-time code, or the text of one field of
-/// any item.
+/// Non-secret summary of one configured vault slot inside the AutoFill extension.
+struct FillSlotSummary: Identifiable, Equatable {
+    var id: String { slotId }
+    let slotId: String
+    let name: String
+    let badgeColor: String
+    let unlocked: Bool
+    let locked: Bool
+}
+
+/// An item attributed to the unlocked vault slot that holds it.
+struct AttributedFillItem: Identifiable, Equatable {
+    var id: String { "\(slotId):\(item.id)" }
+    let slotId: String
+    let vaultName: String
+    let badgeColor: String
+    let item: ItemSummary
+}
+
+/// A save-update candidate attributed to its unlocked vault slot.
+struct AttributedFillSaveCandidate: Identifiable, Equatable {
+    var id: String { "\(slotId):\(candidate.id)" }
+    let slotId: String
+    let vaultName: String
+    let badgeColor: String
+    let candidate: SaveCandidate
+}
+
+/// A passkey assertion choice attributed to its unlocked vault slot.
+struct AttributedFillPasskeyChoice: Identifiable, Equatable {
+    var id: String { "\(slotId):\(choice.credentialId)" }
+    let slotId: String
+    let vaultName: String
+    let badgeColor: String
+    let rpId: String
+    let verification: PasskeyVerification
+    let choice: PasskeyChoice
+}
+
+/// The fill, passkey, or save screen's state: all configured vault slots opened
+/// from the App Group container, never online, unlocked on demand and dropped
+/// when the request ends.
 @MainActor
 final class FillModel: ObservableObject {
     enum Stage: Equatable { case opening, locked, unlocked, noVault, removed, unreadable(String), nothingToFill }
@@ -42,35 +79,49 @@ final class FillModel: ObservableObject {
     let passkeySignIn: IosPasskeyAssertionRequest?
     /// True when only a passkey ceremony is active (no password login list).
     let passkeyOnly: Bool
-    /// For text to insert: the item chosen, and what of it can be inserted.
-    @Published private(set) var insertingFrom: (item: ItemSummary, fields: [InsertField])?
+    /// Configured vault slots on this phone (ADR-0005).
+    @Published private(set) var slots: [FillSlotSummary] = []
+    /// Vault slot currently selected for unlocking or default save targeting.
+    @Published private(set) var activeSlotId: String = BiometricUnlock.defaultSlotId
+    /// Destination vault slot chosen for saving a new login or passkey.
+    @Published var targetSlotId: String = BiometricUnlock.defaultSlotId
+    /// Number of configured locked vaults not searched during unified autofill.
+    @Published private(set) var lockedVaultCount: Int = 0
+    /// For text to insert: the item chosen, its vault slot, and what of it can be inserted.
+    @Published private(set) var insertingFrom: (entry: AttributedFillItem, fields: [InsertField])?
     @Published private(set) var stage: Stage = .opening
-    /// What may be filled: the logins for the origins, or those chosen for the app.
-    @Published private(set) var offered: [ItemSummary] = []
-    /// Every login, once the owner asks to choose one for an app.
-    @Published private(set) var all: [ItemSummary]?
-    /// For a save: the logins the form could be filled with, under its username.
-    @Published private(set) var candidates: [SaveCandidate] = []
+    /// What may be filled across all unlocked vaults: logins for origins, or chosen for app.
+    @Published private(set) var offered: [AttributedFillItem] = []
+    /// Every login across all unlocked vaults, once the owner asks to choose one for an app.
+    @Published private(set) var all: [AttributedFillItem]?
+    /// For a save: matching logins across all unlocked vaults.
+    @Published private(set) var candidates: [AttributedFillSaveCandidate] = []
     /// Set while the owner is generating a strong password for a sign-up or
     /// password-change form inside AutoFill.
     @Published private(set) var generating = false
     /// Existing logins matching the requester and username while generating a
-    /// new password, so the owner can update one instead of creating a duplicate.
-    @Published private(set) var generateCandidates: [SaveCandidate] = []
-    /// For passkey registration: what the owner is asked and which on-site logins it may attach to.
+    /// new password across all unlocked vaults.
+    @Published private(set) var generateCandidates: [AttributedFillSaveCandidate] = []
+    /// For passkey registration: what the owner is asked and which on-site logins in `targetSlotId` it may attach to.
     @Published private(set) var passkeyCreation: PasskeyCreation?
-    /// For passkey sign-in: the passkeys the vault holds for the relying party.
+    /// For passkey sign-in: the passkeys across all unlocked vaults for the relying party.
     @Published private(set) var passkeyAssertion: PasskeySignIn?
+    @Published private(set) var attributedPasskeys: [AttributedFillPasskeyChoice] = []
     /// If the passkey request itself was refused by core validation.
     @Published private(set) var passkeyError: String?
     /// Set when a passkey ceremony needs explicit vault-password re-verification.
     @Published private(set) var verifyPasswordPrompt: PendingPasswordVerification?
     @Published private(set) var busy: String?
     @Published var notice: String?
-    let biometric = BiometricUnlock()
+
+    var biometric: BiometricUnlock { BiometricUnlock(slotId: activeSlotId) }
+    var multiVault: Bool { slots.count > 1 }
+    var unlockedSlots: [FillSlotSummary] { slots.filter(\.unlocked) }
 
     private let queue = DispatchQueue(label: "org.opensecretmanager.autofill")
-    private var device: Device?
+    private var slotInfos: [VaultSlotInfo] = []
+    private var slotDevices: [String: Device] = [:]
+    private var device: Device? { slotDevices[activeSlotId] }
     /// The request ended: a device still opening is let go at once.
     private var closed = false
     /// A face or a finger was asked for as the screen showed: see `askAtOnce`.
@@ -124,14 +175,15 @@ final class FillModel: ObservableObject {
         Task { await open() }
     }
 
-    private func call<T>(_ busy: String? = nil, _ work: @escaping (Device) throws -> T) async -> T? {
+    private func call<T>(_ busy: String? = nil, slotId: String? = nil, _ work: @escaping (Device) throws -> T) async -> T? {
         if let busy { self.busy = busy }
         defer { if busy != nil { self.busy = nil } }
+        let target = slotDevices[slotId ?? activeSlotId]
         do {
             return try await withCheckedThrowingContinuation { continuation in
-                queue.async { [device] in
-                    guard let device else { return continuation.resume(throwing: MobileError.NoVault) }
-                    continuation.resume(with: Result { try work(device) })
+                queue.async {
+                    guard let target else { return continuation.resume(throwing: MobileError.NoVault) }
+                    continuation.resume(with: Result { try work(target) })
                 }
             }
         } catch {
@@ -140,20 +192,106 @@ final class FillModel: ObservableObject {
         }
     }
 
+    private func refreshSlotSummaries() async {
+        let infos = slotInfos
+        let devices = slotDevices
+        let built: [FillSlotSummary] = await withCheckedContinuation { continuation in
+            queue.async {
+                let list = infos.map { info -> FillSlotSummary in
+                    let st = devices[info.slotId]?.state()
+                    return FillSlotSummary(
+                        slotId: info.slotId,
+                        name: info.name,
+                        badgeColor: info.badgeColor,
+                        unlocked: st == .unlocked,
+                        locked: st == .locked
+                    )
+                }
+                continuation.resume(returning: list)
+            }
+        }
+        slots = built
+        lockedVaultCount = built.filter(\.locked).count
+        if !built.contains(where: { $0.slotId == targetSlotId && $0.unlocked }) {
+            targetSlotId = built.first(where: { $0.slotId == activeSlotId && $0.unlocked })?.slotId
+                ?? built.first(where: \.unlocked)?.slotId
+                ?? activeSlotId
+        }
+    }
+
+    /// Switches which vault slot is active inside the AutoFill sheet (allowing
+    /// the owner to unlock an additional vault simultaneously).
+    func selectSlot(_ slotId: String) {
+        guard slotId != activeSlotId, slotInfos.contains(where: { $0.slotId == slotId }) else { return }
+        activeSlotId = slotId
+        askedAtOnce = false
+        Task {
+            await refreshSlotSummaries()
+            guard let dev = slotDevices[slotId] else {
+                stage = .noVault
+                return
+            }
+            let st: DeviceState = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: dev.state()) }
+            }
+            switch st {
+            case .locked:
+                stage = .locked
+            case .unlocked:
+                targetSlotId = slotId
+                await listOffered()
+            case .removed:
+                stage = .removed
+            case .noVault, .joining:
+                stage = .noVault
+            }
+        }
+    }
+
+    /// Changes the explicit destination vault for saving a new login or passkey.
+    func selectTargetSlot(_ slotId: String) {
+        guard slots.contains(where: { $0.slotId == slotId && $0.unlocked }) else { return }
+        targetSlotId = slotId
+        if passkeyCreate != nil {
+            Task { await listOffered() }
+        }
+    }
+
     private func open() async {
         do {
             let folder = try DeviceFolder.url()
-            let opened = try await withCheckedThrowingContinuation { continuation in
+            let (infos, devices) = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<([VaultSlotInfo], [String: Device]), Error>) in
                 queue.async {
                     continuation.resume(with: Result {
-                        let device = try Device.open(folder: folder.path, keystore: KeychainKeystore.shared)
-                        EarlierAppLogins.move(into: device)
-                        return device
+                        let loaded = try listVaultSlots(dataDir: folder.path)
+                        var devs: [String: Device] = [:]
+                        for slot in loaded {
+                            if let dev = try? Device.open(folder: slot.folderPath, keystore: KeychainKeystore.shared) {
+                                if slot.slotId == BiometricUnlock.defaultSlotId {
+                                    EarlierAppLogins.move(into: dev)
+                                }
+                                devs[slot.slotId] = dev
+                            }
+                        }
+                        if devs.isEmpty, let first = loaded.first {
+                            // Propagate the real UnreadableVault error when zero slots open.
+                            let dev = try Device.open(folder: first.folderPath, keystore: KeychainKeystore.shared)
+                            devs[first.slotId] = dev
+                        }
+                        return (loaded, devs)
                     })
                 }
             }
             guard !closed else { return }
-            device = opened
+            slotInfos = infos
+            slotDevices = devices
+            activeSlotId = infos.first?.slotId ?? BiometricUnlock.defaultSlotId
+            targetSlotId = activeSlotId
+            await refreshSlotSummaries()
+            guard let opened = device else {
+                stage = .noVault
+                return
+            }
             switch opened.state() {
             case .locked: stage = .locked
             case .unlocked: await listOffered()
@@ -270,10 +408,21 @@ final class FillModel: ObservableObject {
         }
     }
 
+    private func unlockedPairs() -> [(VaultSlotInfo, Device)] {
+        slotInfos.compactMap { info in
+            guard let dev = slotDevices[info.slotId] else { return nil }
+            return (info, dev)
+        }
+    }
+
     private func listOffered() async {
+        await refreshSlotSummaries()
+        let pairs = unlockedPairs()
         if let create = passkeyCreate {
+            let targetId = slots.contains(where: { $0.slotId == targetSlotId && $0.unlocked }) ? targetSlotId : activeSlotId
+            targetSlotId = targetId
             do {
-                let found: PasskeyCreation = try await runRaw { device in
+                let found: PasskeyCreation = try await runRaw(slotId: targetId) { device in
                     try device.iosPasskeyCreation(request: create)
                 }
                 passkeyCreation = found
@@ -287,13 +436,43 @@ final class FillModel: ObservableObject {
         }
         if let signIn = passkeySignIn {
             do {
-                let found: PasskeySignIn = try await runRaw { device in
-                    try device.iosPasskeySignIn(request: signIn)
+                let (combined, attributed): (PasskeySignIn?, [AttributedFillPasskeyChoice]) = try await withCheckedThrowingContinuation { continuation in
+                    queue.async {
+                        continuation.resume(with: Result {
+                            var firstSignIn: PasskeySignIn?
+                            var allChoices: [AttributedFillPasskeyChoice] = []
+                            var lastError: Error?
+                            for (info, dev) in pairs where dev.state() == .unlocked {
+                                do {
+                                    let res = try dev.iosPasskeySignIn(request: signIn)
+                                    if firstSignIn == nil { firstSignIn = res }
+                                    for choice in res.passkeys {
+                                        allChoices.append(
+                                            AttributedFillPasskeyChoice(
+                                                slotId: info.slotId,
+                                                vaultName: info.name,
+                                                badgeColor: info.badgeColor,
+                                                rpId: res.rpId,
+                                                verification: res.verification,
+                                                choice: choice
+                                            )
+                                        )
+                                    }
+                                } catch {
+                                    lastError = error
+                                }
+                            }
+                            if firstSignIn == nil, let lastError { throw lastError }
+                            return (firstSignIn, allChoices)
+                        })
+                    }
                 }
-                passkeyAssertion = found
+                passkeyAssertion = combined
+                attributedPasskeys = attributed
                 passkeyError = nil
             } catch {
                 passkeyAssertion = nil
+                attributedPasskeys = []
                 passkeyError = describe(error)
             }
             if passkeyOnly {
@@ -302,38 +481,55 @@ final class FillModel: ObservableObject {
             }
         }
         if inserting {
-            // Any item's field, for the field the owner chose; cards in
-            // conflict are omitted until settled on a computer.
-            offered = await call { device in
-                try device.items()
-                    .filter { !($0.kind == .card && $0.conflict) }
-                    .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-            } ?? []
+            let found: [AttributedFillItem] = await withCheckedContinuation { continuation in
+                queue.async {
+                    var list: [AttributedFillItem] = []
+                    for (info, dev) in pairs where dev.state() == .unlocked {
+                        if let items = try? dev.items() {
+                            for item in items where !(item.kind == .card && item.conflict) {
+                                list.append(AttributedFillItem(slotId: info.slotId, vaultName: info.name, badgeColor: info.badgeColor, item: item))
+                            }
+                        }
+                    }
+                    list.sort { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
+                    continuation.resume(returning: list)
+                }
+            }
+            offered = found
             stage = .unlocked
             return
         }
-        // The vault's offer: a page's logins for its origins, an app's chosen
-        // logins, nothing for no one named.
         let asked = requester.asked
         let asks = asks
-        let found: [ItemSummary]? = await call { device in
-            guard let asked else { return [] }
-            return try device.offer(requester: asked, asks: asks).logins
+        let found: [AttributedFillItem] = await withCheckedContinuation { continuation in
+            queue.async {
+                guard let asked else { return continuation.resume(returning: []) }
+                var list: [AttributedFillItem] = []
+                for (info, dev) in pairs where dev.state() == .unlocked {
+                    if let offer = try? dev.offer(requester: asked, asks: asks) {
+                        for item in offer.logins {
+                            list.append(AttributedFillItem(slotId: info.slotId, vaultName: info.name, badgeColor: info.badgeColor, item: item))
+                        }
+                    }
+                }
+                list.sort { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
+                continuation.resume(returning: list)
+            }
         }
-        guard let found else { return }
-        offered = found.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        offered = found
         if saving != nil {
             await listCandidates()
         }
         stage = .unlocked
-        if saving == nil, (passkeyAssertion?.passkeys.isEmpty ?? true), case .unnamed = requester { await chooseAny() }
+        if saving == nil, attributedPasskeys.isEmpty, case .unnamed = requester { await chooseAny() }
     }
 
-    private func runRaw<T>(_ work: @escaping (Device) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { [device] in
-                guard let device else { return continuation.resume(throwing: MobileError.NoVault) }
-                continuation.resume(with: Result { try work(device) })
+    private func runRaw<T>(slotId: String? = nil, _ work: @escaping (Device) throws -> T) async throws -> T {
+        let target = slotDevices[slotId ?? activeSlotId]
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                guard let target else { return continuation.resume(throwing: MobileError.NoVault) }
+                continuation.resume(with: Result { try work(target) })
             }
         }
     }
@@ -433,13 +629,13 @@ final class FillModel: ObservableObject {
         verifyPasswordPrompt = nil
     }
 
-    /// Creates and saves the requested passkey (into `into` login or a new
-    /// login) after verifying the owner as the site asked.
+    /// Creates and saves the requested passkey into `targetSlotId` (into `loginId` or a new login).
     func createPasskey(into loginId: String?) {
         guard let request = passkeyCreate, let creation = passkeyCreation else { return }
+        let destSlot = targetSlotId
         verifyOwner(for: creation.verification, title: L("Save a passkey for %@", creation.rpId)) { [weak self] verified in
             guard let self else { return }
-            guard let created: IosPasskeyRegistration = await self.call(L("Saving passkey…"), { device -> IosPasskeyRegistration in
+            guard let created: IosPasskeyRegistration = await self.call(L("Saving passkey…"), slotId: destSlot, { device -> IosPasskeyRegistration in
                 try device.iosCreatePasskey(request: request, verified: verified, into: loginId)
             }) else { return }
             self.close()
@@ -447,17 +643,16 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// Signs in with the chosen passkey after verifying the owner as the site
-    /// asked.
-    func signInWithPasskey(_ choice: PasskeyChoice) {
-        guard let request = passkeySignIn, let signIn = passkeyAssertion else { return }
-        verifyOwner(for: signIn.verification, title: L("Sign in to %@", signIn.rpId)) { [weak self] verified in
+    /// Signs in with the chosen attributed passkey after verifying the owner as the site asked.
+    func signInWithPasskey(_ entry: AttributedFillPasskeyChoice) {
+        guard let request = passkeySignIn else { return }
+        verifyOwner(for: entry.verification, title: L("Sign in to %@", entry.rpId)) { [weak self] verified in
             guard let self else { return }
-            guard let assertion: IosPasskeyAssertion = await self.call(L("Signing in…"), { device -> IosPasskeyAssertion in
+            guard let assertion: IosPasskeyAssertion = await self.call(L("Signing in…"), slotId: entry.slotId, { device -> IosPasskeyAssertion in
                 try device.iosSignInWithPasskey(
                     request: request,
-                    itemId: choice.itemId,
-                    credentialId: choice.credentialId,
+                    itemId: entry.choice.itemId,
+                    credentialId: entry.choice.credentialId,
                     verified: verified
                 )
             }) else { return }
@@ -466,46 +661,69 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// Of the logins the form could be filled with, those its save could go into.
+    /// Of the logins the form could be filled with across all unlocked vaults, those its save could go into.
     private func listCandidates() async {
         guard let saving, let asked = requester.asked else { return }
-        candidates = await call { device in
-            try device.saveCandidatesFor(requester: asked, username: saving.username, password: saving.password)
-        }?.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } ?? []
+        let pairs = unlockedPairs()
+        let found: [AttributedFillSaveCandidate] = await withCheckedContinuation { continuation in
+            queue.async {
+                var list: [AttributedFillSaveCandidate] = []
+                for (info, dev) in pairs where dev.state() == .unlocked {
+                    if let items = try? dev.saveCandidatesFor(requester: asked, username: saving.username, password: saving.password) {
+                        for item in items {
+                            list.append(AttributedFillSaveCandidate(slotId: info.slotId, vaultName: info.name, badgeColor: info.badgeColor, candidate: item))
+                        }
+                    }
+                }
+                list.sort { $0.candidate.title.localizedCaseInsensitiveCompare($1.candidate.title) == .orderedAscending }
+                continuation.resume(returning: list)
+            }
+        }
+        candidates = found
     }
 
-    /// Every login (with a one-time code, for a code), for an app the owner
-    /// chooses one for.
+    /// Every login across all unlocked vaults (with a one-time code, for a code).
     func chooseAny() async {
         let asks = asks
-        all = await call { device in
-            try device.loginsToChoose(asks: asks)
-                .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let pairs = unlockedPairs()
+        let found: [AttributedFillItem] = await withCheckedContinuation { continuation in
+            queue.async {
+                var list: [AttributedFillItem] = []
+                for (info, dev) in pairs where dev.state() == .unlocked {
+                    if let items = try? dev.loginsToChoose(asks: asks) {
+                        for item in items {
+                            list.append(AttributedFillItem(slotId: info.slotId, vaultName: info.name, badgeColor: info.badgeColor, item: item))
+                        }
+                    }
+                }
+                list.sort { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
+                continuation.resume(returning: list)
+            }
         }
+        all = found
     }
 
     /// What the form asks for: a login, or a one-time code.
     private var asks: Asks { oneTimeCode ? .oneTimeCode : .login }
 
-    /// Fills a login the vault offered this requester.
-    func fill(_ login: ItemSummary) {
-        fill(login, chosenNow: false)
+    /// Fills a login offered for this requester from its owning vault slot.
+    func fill(_ entry: AttributedFillItem) {
+        fill(entry, chosenNow: false)
     }
 
-    /// Fills a login the owner chose among every login: for an app, which
-    /// the vault then keeps it for, or for a request that names no one.
-    func fillChosen(_ login: ItemSummary) {
-        fill(login, chosenNow: true)
+    /// Fills a login the owner chose among every login from its owning vault slot.
+    func fillChosen(_ entry: AttributedFillItem) {
+        fill(entry, chosenNow: true)
     }
 
-    private func fill(_ login: ItemSummary, chosenNow: Bool) {
+    private func fill(_ entry: AttributedFillItem, chosenNow: Bool) {
         guard let asked = requester.asked else { return }
         let asks = asks
         Task {
-            guard let filled = await call(nil, { device -> Filled in
+            guard let filled = await call(nil, slotId: entry.slotId, { device -> Filled in
                 try chosenNow
-                    ? device.fillChosen(requester: asked, id: login.id, asks: asks)
-                    : device.fill(requester: asked, id: login.id, asks: asks)
+                    ? device.fillChosen(requester: asked, id: entry.item.id, asks: asks)
+                    : device.fill(requester: asked, id: entry.item.id, asks: asks)
             }) else { return }
             close()
             if let code = filled.oneTimeCode {
@@ -516,19 +734,19 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// What of `item` can be inserted, once the owner chose it.
-    func chooseToInsert(_ item: ItemSummary) {
-        if item.kind == .card && item.conflict {
+    /// What of `entry` can be inserted, once the owner chose it.
+    func chooseToInsert(_ entry: AttributedFillItem) {
+        if entry.item.kind == .card && entry.item.conflict {
             notice = L("Two devices changed this card at once · choose a version on your computer")
             return
         }
         Task {
-            guard let detail = await call(nil, { try $0.item(id: item.id) }) else { return }
+            guard let detail = await call(nil, slotId: entry.slotId, { try $0.item(id: entry.item.id) }) else { return }
             if detail.kind == .card && detail.conflict {
                 notice = L("Two devices changed this card at once · choose a version on your computer")
                 return
             }
-            insertingFrom = (item, InsertField.of(detail))
+            insertingFrom = (entry, InsertField.of(detail))
         }
     }
 
@@ -539,9 +757,9 @@ final class FillModel: ObservableObject {
 
     /// Gives the text of `field` of the item chosen, and ends the request.
     func insert(_ field: InsertField) {
-        guard let item = insertingFrom?.item else { return }
+        guard let entry = insertingFrom?.entry else { return }
         Task {
-            guard let text = await call(nil, { try field.text(of: item.id, in: $0) }) else { return }
+            guard let text = await call(nil, slotId: entry.slotId, { try field.text(of: entry.item.id, in: $0) }) else { return }
             close()
             onText(text)
         }
@@ -557,33 +775,32 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// Saves the form's login as a new one: for the page's origin, or for
-    /// the app the system names.
+    /// Saves the form's login as a new one into `targetSlotId`.
     func saveNew(title: String) {
-        // For the page's origin, or for the app, which the vault keeps it for.
         guard let saving, let asked = requester.asked else { return }
+        let destSlot = targetSlotId
         Task {
-            guard await call(L("Saving…"), {
+            guard await call(L("Saving…"), slotId: destSlot, {
                 try $0.saveNew(requester: asked, title: title, username: saving.username, password: saving.password)
             }) != nil else { return }
             finishSave()
         }
     }
 
-    /// Puts the form's password into `candidate`, as it was read. If it
-    /// changed since, it is read again for the owner to choose again.
-    func update(_ candidate: SaveCandidate) {
+    /// Puts the form's password into `entry.candidate` in `entry.slotId`.
+    func update(_ entry: AttributedFillSaveCandidate) {
         guard let saving, let asked = requester.asked else { return }
+        let target = slotDevices[entry.slotId]
         Task {
             do {
                 busy = L("Saving…")
                 defer { busy = nil }
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    queue.async { [device] in
-                        guard let device else { return continuation.resume(throwing: MobileError.NoVault) }
+                    queue.async {
+                        guard let target else { return continuation.resume(throwing: MobileError.NoVault) }
                         continuation.resume(with: Result {
-                            try device.updateSaved(
-                                requester: asked, id: candidate.id, revision: candidate.revision,
+                            try target.updateSaved(
+                                requester: asked, id: entry.candidate.id, revision: entry.candidate.revision,
                                 username: saving.username, password: saving.password
                             )
                         })
@@ -617,26 +834,37 @@ final class FillModel: ObservableObject {
         generateCandidates = []
     }
 
-    /// Refreshes which existing logins for this requester match `username`
-    /// while the owner is generating a new password.
+    /// Refreshes which existing logins across all unlocked vaults match `username`.
     func refreshGenerateCandidates(username: String, password: String) async {
         guard !inserting, let asked = requester.asked, !password.isEmpty else {
             generateCandidates = []
             return
         }
-        generateCandidates = await call { device in
-            try device.saveCandidatesFor(requester: asked, username: username, password: password)
-        }?.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } ?? []
+        let pairs = unlockedPairs()
+        let found: [AttributedFillSaveCandidate] = await withCheckedContinuation { continuation in
+            queue.async {
+                var list: [AttributedFillSaveCandidate] = []
+                for (info, dev) in pairs where dev.state() == .unlocked {
+                    if let items = try? dev.saveCandidatesFor(requester: asked, username: username, password: password) {
+                        for item in items {
+                            list.append(AttributedFillSaveCandidate(slotId: info.slotId, vaultName: info.name, badgeColor: info.badgeColor, candidate: item))
+                        }
+                    }
+                }
+                list.sort { $0.candidate.title.localizedCaseInsensitiveCompare($1.candidate.title) == .orderedAscending }
+                continuation.resume(returning: list)
+            }
+        }
+        generateCandidates = found
     }
 
-    /// Saves a newly generated strong password into a new login for this
-    /// requester, then immediately fills it into the requesting form (or
-    /// inserts the password text in iOS 18+ text-insertion mode).
+    /// Saves a newly generated strong password into `targetSlotId`, then fills it immediately.
     func saveAndFillNew(title: String, username: String, password: String) {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty, !password.isEmpty, let asked = requester.asked else { return }
+        let destSlot = targetSlotId
         Task {
-            guard await call(L("Saving…"), {
+            guard await call(L("Saving…"), slotId: destSlot, {
                 try $0.saveNew(requester: asked, title: trimmedTitle, username: username, password: password)
             }) != nil else { return }
             close()
@@ -648,22 +876,22 @@ final class FillModel: ObservableObject {
         }
     }
 
-    /// Updates an existing login for this requester with a freshly generated
-    /// strong password (keeping the old one in history), then fills it at once.
-    func updateAndFill(_ candidate: SaveCandidate, username: String, password: String) {
+    /// Updates an existing login in `entry.slotId` with a freshly generated password, then fills it.
+    func updateAndFill(_ entry: AttributedFillSaveCandidate, username: String, password: String) {
         guard !inserting, !password.isEmpty, let asked = requester.asked else { return }
+        let target = slotDevices[entry.slotId]
         Task {
             do {
                 busy = L("Saving…")
                 defer { busy = nil }
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    queue.async { [device] in
-                        guard let device else { return continuation.resume(throwing: MobileError.NoVault) }
+                    queue.async {
+                        guard let target else { return continuation.resume(throwing: MobileError.NoVault) }
                         continuation.resume(with: Result {
-                            try device.updateSaved(
+                            try target.updateSaved(
                                 requester: asked,
-                                id: candidate.id,
-                                revision: candidate.revision,
+                                id: entry.candidate.id,
+                                revision: entry.candidate.revision,
                                 username: username,
                                 password: password
                             )
@@ -671,7 +899,7 @@ final class FillModel: ObservableObject {
                     }
                 }
                 close()
-                onFill(FillCredentials(username: username.isEmpty ? candidate.username : username, password: password))
+                onFill(FillCredentials(username: username.isEmpty ? entry.candidate.username : username, password: password))
             } catch MobileError.ChangedElsewhere {
                 notice = L("That login changed since this screen read it · choose again")
                 await refreshGenerateCandidates(username: username, password: password)
@@ -686,15 +914,17 @@ final class FillModel: ObservableObject {
         onCancel()
     }
 
-    /// Locks and lets the device go: nothing of the vault stays open.
+    /// Locks and releases ALL open vault devices: nothing stays open.
     func close() {
         closed = true
         generating = false
         unlockedInRequestAt = nil
         verifyPasswordPrompt = nil
-        let device = device
-        self.device = nil
-        queue.async { device?.lock() }
+        let devices = Array(slotDevices.values)
+        slotDevices.removeAll()
+        queue.async {
+            for dev in devices { dev.lock() }
+        }
     }
 }
 

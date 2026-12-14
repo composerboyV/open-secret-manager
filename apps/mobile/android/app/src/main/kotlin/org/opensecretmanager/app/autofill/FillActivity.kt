@@ -14,15 +14,20 @@ import android.widget.Toast
 import org.opensecretmanager.app.OsmTheme
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,7 +53,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import org.opensecretmanager.app.AttributedItem
+import org.opensecretmanager.app.AttributedOffer
 import org.opensecretmanager.app.BiometricUnlock
+import org.opensecretmanager.app.LockedVaultHint
+import org.opensecretmanager.app.VaultBadge
+import org.opensecretmanager.app.VaultDot
 import org.opensecretmanager.app.tr
 import org.opensecretmanager.app.Busy
 import org.opensecretmanager.app.FingerprintPrompts
@@ -93,31 +104,31 @@ class FillActivity : ProtectedActivity() {
         this.requester = requester
         // Chosen in the list: filled only if the vault would offer it here.
         val chosen = intent.getStringExtra(ITEM)?.takeIf { requester != null }
-        if (requester == null || chosen == null) return show(session, requester, null)
+        val chosenSlot = intent.getStringExtra(SLOT_ID)
+        if (requester == null || chosen == null) return show(session, requester, null, null)
         // Nothing drawn while it fills: the app that asked stays in sight.
         val background = window.decorView.background
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        session.fillListed(requester.asked(), chosen, form.asks) { filled ->
+        session.fillListedInSlot(chosenSlot, requester.asked(), chosen, form.asks) { filled ->
             if (filled != null) {
                 finishWith(filled.credentials, filled.oneTimeCode)
             } else {
                 window.setBackgroundDrawable(background)
-                show(session, requester, chosen)
+                show(session, requester, chosen, chosenSlot)
             }
         }
     }
 
-    private fun show(session: VaultSession, requester: Requester?, chosen: String?) {
-        val biometric = BiometricUnlock(this)
-        val prompts = FingerprintPrompts(this, biometric, session, requester?.said)
+    private fun show(session: VaultSession, requester: Requester?, chosen: String?, chosenSlot: String?) {
+        val prompts = FingerprintPrompts(this, { session.biometricForActive() }, session, requester?.said)
         setContent {
             OsmTheme {
                 FillScreen(
                     requester = requester,
                     asks = form.asks,
                     chosen = chosen,
+                    chosenSlot = chosenSlot,
                     session = session,
-                    biometric = biometric,
                     prompts = prompts,
                     onFill = ::finishWith,
                     onCancel = ::finish,
@@ -182,6 +193,8 @@ class FillActivity : ProtectedActivity() {
     companion object {
         /** The extra naming the login the owner chose in the system's list. */
         const val ITEM = "item"
+        /** Optional extra naming which vault slot holds [ITEM]. */
+        const val SLOT_ID = "slot_id"
     }
 }
 
@@ -191,13 +204,15 @@ private fun FillScreen(
     requester: Requester?,
     asks: Asks,
     chosen: String?,
+    chosenSlot: String?,
     session: VaultSession,
-    biometric: BiometricUnlock,
     prompts: FingerprintPrompts,
     onFill: (FillCredentials?, String?) -> Unit,
     onCancel: () -> Unit,
 ) {
     val state by session.screenState()
+    val context = LocalContext.current
+    val biometric = remember(state.activeSlotId) { BiometricUnlock(context, state.activeSlotId) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let {
@@ -205,36 +220,29 @@ private fun FillScreen(
             session.dismissNotice()
         }
     }
-    // A login chosen in the system's list, the vault locked meanwhile:
-    // filled once it is unlocked, or tried once more, with what went wrong
-    // shown, if it was unlocked.
     var pending by remember { mutableStateOf(chosen) }
-    LaunchedEffect(state.screen, pending) {
+    LaunchedEffect(state.screen, pending, state.unlockedSlotCount) {
         val item = pending ?: return@LaunchedEffect
-        if (state.screen != Screen.UNLOCKED || requester == null) return@LaunchedEffect
+        if (state.unlockedSlotCount <= 0 || requester == null) return@LaunchedEffect
         pending = null
-        session.fill(requester.asked(), item, asks, chosenNow = false) { filled -> onFill(filled.credentials, filled.oneTimeCode) }
+        session.fillInSlot(chosenSlot, requester.asked(), item, asks, chosenNow = false) { filled ->
+            onFill(filled.credentials, filled.oneTimeCode)
+        }
     }
-    // Fills what the form asks for from a login; one the owner chose for an
-    // app here, of its suggestions or of every login, the vault remembers
-    // for it, and the owner is told so, as nothing asks to save a login
-    // that was filled.
-    val context = LocalContext.current
     val codeOnly = asks == Asks.ONE_TIME_CODE
-    val fill: (ItemSummary, Boolean) -> Unit = { item, chosenNow ->
+    val multiVault = state.slots.size > 1
+    val fill: (AttributedItem, Boolean) -> Unit = { entry, chosenNow ->
         val asked = requester?.asked()
         if (asked != null) {
-            session.fill(asked, item.id, asks, chosenNow) { filled ->
+            session.fillInSlot(entry.slotId, asked, entry.item.id, asks, chosenNow) { filled ->
                 if (chosenNow && requester is Requester.App) {
-                    Toast.makeText(context.applicationContext, "${item.title} is offered in ${requester.label} from now on", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context.applicationContext, "${entry.item.title} is offered in ${requester.label} from now on", Toast.LENGTH_LONG).show()
                 }
                 onFill(filled.credentials, filled.oneTimeCode)
             }
         }
     }
     Scaffold(
-        // Tags as resource ids: the tests drive this screen from outside the
-        // app, as the system shows it over another one.
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             TopAppBar(
@@ -251,22 +259,60 @@ private fun FillScreen(
                     tr("Open Secret Manager cannot tell which app asks, so it fills nothing."),
                 )
                 state.screen == Screen.OPENING -> Message(tr("Opening…"))
+                state.unlockedSlotCount > 0 && state.screen == Screen.UNLOCKED -> Column {
+                    Asker(requester)
+                    if (multiVault) {
+                        AutofillSlotStrip(state.slots) { session.selectSlot(it) }
+                    }
+                    when (requester) {
+                        is Requester.Web -> WebLogins(requester, asks, multiVault, state.unlockedSlotCount, session) { fill(it, false) }
+                        is Requester.App -> AppLoginsList(requester, state.items, asks, multiVault, state.unlockedSlotCount, session, fill)
+                    }
+                }
                 state.screen == Screen.LOCKED -> Column {
                     Asker(requester)
-                    Unlock(state, session, biometric, prompts::unlock, prompts::keep)
-                }
-                state.screen == Screen.UNLOCKED -> Column {
-                    Asker(requester)
-                    when (requester) {
-                        is Requester.Web -> WebLogins(requester, asks, session) { fill(it, false) }
-                        is Requester.App -> AppLoginsList(requester, state.items, asks, session, fill)
+                    if (multiVault) {
+                        AutofillSlotStrip(state.slots) { session.selectSlot(it) }
                     }
+                    Unlock(state, session, biometric, prompts::unlock, prompts::keep)
                 }
                 state.screen == Screen.REMOVED -> Message(tr("This phone was removed from the vault"))
                 state.screen == Screen.UNREADABLE -> Message(tr("The vault on this phone cannot be opened"), state.unreadable)
-                else -> Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
+                else -> Column {
+                    if (multiVault) {
+                        AutofillSlotStrip(state.slots) { session.selectSlot(it) }
+                    }
+                    Message(tr("This phone has no vault yet"), tr("Join your vault in Open Secret Manager first."))
+                }
             }
             state.busy?.let { Busy(it) }
+        }
+    }
+}
+
+@Composable
+internal fun AutofillSlotStrip(
+    slots: List<org.opensecretmanager.app.VaultSlotUi>,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        slots.forEach { slot ->
+            FilterChip(
+                selected = slot.active,
+                onClick = { onSelect(slot.slotId) },
+                leadingIcon = { VaultDot(slot.badgeColor, size = 8.dp) },
+                label = {
+                    val suffix = if (slot.screen == Screen.LOCKED) " · ${tr("Locked")}" else ""
+                    Text("${slot.name}$suffix")
+                },
+                modifier = Modifier.testTag("autofill-slot:${slot.slotId}"),
+            )
         }
     }
 }
@@ -301,14 +347,21 @@ internal fun Asker(requester: Requester) {
 }
 
 @Composable
-private fun WebLogins(requester: Requester.Web, asks: Asks, session: VaultSession, onChoose: (ItemSummary) -> Unit) {
-    var logins by remember(requester) { mutableStateOf<List<ItemSummary>?>(null) }
-    LaunchedEffect(requester) {
-        session.offering(requester.asked(), asks) { logins = it.logins }
+private fun WebLogins(
+    requester: Requester.Web,
+    asks: Asks,
+    multiVault: Boolean,
+    unlockedCount: Int,
+    session: VaultSession,
+    onChoose: (AttributedItem) -> Unit,
+) {
+    var offer by remember(requester) { mutableStateOf<AttributedOffer?>(null) }
+    LaunchedEffect(requester, unlockedCount) {
+        session.offeringAll(requester.asked(), asks) { offer = it }
     }
-    val shown = logins ?: return
-    if (shown.isEmpty()) {
-        Column(Modifier.padding(24.dp)) {
+    val shown = offer ?: return
+    if (shown.logins.isEmpty()) {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 if (asks == Asks.ONE_TIME_CODE) tr("No login with a one-time code for this site") else tr("No login for this site"),
                 style = MaterialTheme.typography.titleMedium,
@@ -321,10 +374,16 @@ private fun WebLogins(requester: Requester.Web, asks: Asks, session: VaultSessio
                 ),
                 style = MaterialTheme.typography.bodyMedium,
             )
+            LockedVaultHint(shown.lockedVaultCount)
         }
         return
     }
-    LoginRows(shown, onChoose = onChoose)
+    Column {
+        LoginRows(shown.logins, multiVault, Modifier.weight(1f, fill = false), onChoose = onChoose)
+        if (shown.lockedVaultCount > 0) {
+            LockedVaultHint(shown.lockedVaultCount, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        }
+    }
 }
 
 @Composable
@@ -332,25 +391,24 @@ private fun AppLoginsList(
     requester: Requester.App,
     items: List<ItemSummary>,
     asks: Asks,
+    multiVault: Boolean,
+    unlockedCount: Int,
     session: VaultSession,
-    fill: (ItemSummary, Boolean) -> Unit,
+    fill: (AttributedItem, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val asked = remember(requester) { requester.asked(requester.linkedFor(LinkedSites.of(context, requester.packageName))) }
-    // Read again as the vault's items change.
-    var offer by remember(requester) { mutableStateOf<Offer?>(null) }
-    LaunchedEffect(items, asks) { session.offering(asked, asks) { offer = it } }
-    var all by remember(requester) { mutableStateOf<List<ItemSummary>?>(null) }
-    LaunchedEffect(items, asks) { session.loginsToChoose(asks) { all = it } }
+    var offer by remember(requester) { mutableStateOf<AttributedOffer?>(null) }
+    LaunchedEffect(items, asks, unlockedCount) { session.offeringAll(asked, asks) { offer = it } }
+    var allPair by remember(requester) { mutableStateOf<Pair<List<AttributedItem>, Int>?>(null) }
+    LaunchedEffect(items, asks, unlockedCount) { session.loginsToChooseAll(asks) { allPair = it } }
     val offered = offer ?: return
     val remembered = offered.logins
-    // Saved for a site that says this app is its own: suggested, and the
-    // app's once the owner chooses one.
     val linked = offered.suggested
     var choosing by remember(requester) { mutableStateOf(false) }
     if (!choosing) {
         Column {
-            LoginRows(remembered, Modifier.weight(1f, fill = false)) { item -> fill(item, false) }
+            LoginRows(remembered, multiVault, Modifier.weight(1f, fill = false)) { entry -> fill(entry, false) }
             if (linked.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
                     Text(
@@ -363,7 +421,10 @@ private fun AppLoginsList(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                LoginRows(linked, Modifier.weight(1f, fill = false)) { item -> fill(item, true) }
+                LoginRows(linked, multiVault, Modifier.weight(1f, fill = false)) { entry -> fill(entry, true) }
+            }
+            if (offered.lockedVaultCount > 0) {
+                LockedVaultHint(offered.lockedVaultCount, Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
             }
             TextButton(
                 onClick = { choosing = true },
@@ -373,9 +434,11 @@ private fun AppLoginsList(
         return
     }
     var query by remember(requester) { mutableStateOf("") }
-    val shown = all.orEmpty().filter {
-        query.isBlank() || it.title.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) ||
-            it.url.contains(query, ignoreCase = true)
+    val all = allPair?.first.orEmpty()
+    val shown = all.filter {
+        query.isBlank() || it.item.title.contains(query, ignoreCase = true) ||
+            it.item.username.contains(query, ignoreCase = true) ||
+            it.item.url.contains(query, ignoreCase = true)
     }
     Column {
         Text(
@@ -394,17 +457,28 @@ private fun AppLoginsList(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).testTag("fill-search"),
         )
-        LoginRows(shown) { item -> fill(item, true) }
+        if ((allPair?.second ?: 0) > 0) {
+            LockedVaultHint(allPair?.second ?: 0, Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+        }
+        LoginRows(shown, multiVault) { entry -> fill(entry, true) }
     }
 }
 
 @Composable
-private fun LoginRows(logins: List<ItemSummary>, modifier: Modifier = Modifier, onChoose: (ItemSummary) -> Unit) {
+private fun LoginRows(
+    logins: List<AttributedItem>,
+    showVaultBadge: Boolean,
+    modifier: Modifier = Modifier,
+    onChoose: (AttributedItem) -> Unit,
+) {
     LazyColumn(modifier.padding(horizontal = 24.dp)) {
-        items(logins, key = { it.id }) { item ->
-            Column(Modifier.fillMaxWidth().clickable { onChoose(item) }.padding(vertical = 12.dp).testTag("fill:${item.title}")) {
-                Text(item.title, style = MaterialTheme.typography.titleMedium)
-                if (item.username.isNotEmpty()) Text(item.username, style = MaterialTheme.typography.bodySmall)
+        items(logins, key = { "${it.slotId}:${it.item.id}" }) { entry ->
+            Column(Modifier.fillMaxWidth().clickable { onChoose(entry) }.padding(vertical = 12.dp).testTag("fill:${entry.item.title}")) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(entry.item.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                    if (showVaultBadge) VaultBadge(entry.vaultName, entry.badgeColor)
+                }
+                if (entry.item.username.isNotEmpty()) Text(entry.item.username, style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
         }

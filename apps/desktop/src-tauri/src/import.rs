@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroizing;
 
-use crate::{network, AppState, CommandError};
+use crate::{network, workspaces::VaultSlot, AppState, CommandError};
 
 /// An export larger than this is no export of a person's logins; the
 /// shared code refuses one past its own limit too.
@@ -96,9 +96,10 @@ pub async fn choose_import<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<Option<ImportSummary>, CommandError> {
+    let slot = state.active_slot();
     let (format, kind, extension) = format_of(&format)?;
     // The owner is not asked for a file that cannot be imported.
-    if !state
+    if !slot
         .vault
         .lock()
         .await
@@ -127,13 +128,22 @@ pub async fn choose_import<R: Runtime>(
     else {
         return Ok(None);
     };
-    preview_file(&state, &path, format).await.map(Some)
+    preview_file_in_slot(&slot, &path, format).await.map(Some)
 }
 
 /// Reads the export at `path` and keeps what it would add, replacing any
 /// import not yet confirmed.
+#[cfg(test)]
 pub(crate) async fn preview_file(
     state: &AppState,
+    path: &Path,
+    format: ImportFormat,
+) -> Result<ImportSummary, CommandError> {
+    preview_file_in_slot(&state.active_slot(), path, format).await
+}
+
+pub(crate) async fn preview_file_in_slot(
+    slot: &VaultSlot,
     path: &Path,
     format: ImportFormat,
 ) -> Result<ImportSummary, CommandError> {
@@ -173,7 +183,7 @@ pub(crate) async fn preview_file(
         });
     }
     let preview = preview_import(format, &bytes)?;
-    let vault = state.vault.lock().await;
+    let vault = slot.vault.lock().await;
     let existing = vault
         .as_ref()
         .filter(|vault| vault.is_unlocked())
@@ -218,10 +228,10 @@ pub(crate) async fn preview_file(
             })
             .collect(),
     };
-    // Store while still holding `state.vault` (respecting `vault -> import`
-    // lock order) so a concurrent lock cannot clear `state.import` before the
+    // Store while still holding `slot.vault` (respecting `vault -> import`
+    // lock order) so a concurrent lock cannot clear `slot.import` before the
     // plaintext preview is installed.
-    *state.import.lock().await = Some(preview);
+    *slot.import.lock().await = Some(preview);
     Ok(summary)
 }
 
@@ -232,18 +242,25 @@ pub async fn confirm_import<R: Runtime>(
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<usize, CommandError> {
-    let added = confirm(&state).await?;
-    network::schedule_sync(&app);
+    let slot = state.active_slot();
+    let added = confirm_in_slot(&slot).await?;
+    network::schedule_sync_slot(&app, &slot);
+    crate::workspaces::emit_workspaces_changed(&app);
     Ok(added)
 }
 
+#[cfg(test)]
 pub(crate) async fn confirm(state: &AppState) -> Result<usize, CommandError> {
-    let mut vault = state.vault.lock().await;
+    confirm_in_slot(&state.active_slot()).await
+}
+
+pub(crate) async fn confirm_in_slot(slot: &VaultSlot) -> Result<usize, CommandError> {
+    let mut vault = slot.vault.lock().await;
     let vault = vault
         .as_mut()
         .filter(|vault| vault.is_unlocked())
         .ok_or_else(locked)?;
-    let preview = state
+    let preview = slot
         .import
         .lock()
         .await
@@ -253,13 +270,13 @@ pub(crate) async fn confirm(state: &AppState) -> Result<usize, CommandError> {
             message: "choose an export first".into(),
         })?;
     let added = vault.confirm_import(preview)?.len();
-    state.rows_seen.keep_up(vault);
+    slot.rows_seen.keep_up(vault);
     Ok(added)
 }
 
 /// Drops the export read for an import the owner did not confirm.
 #[tauri::command]
 pub async fn cancel_import(state: tauri::State<'_, AppState>) -> Result<(), CommandError> {
-    state.import.lock().await.take();
+    state.active_slot().import.lock().await.take();
     Ok(())
 }

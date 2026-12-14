@@ -52,7 +52,8 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
             .unwrap();
         {
             let state = old.state::<AppState>();
-            let mut vault = state.vault.lock().await;
+            let slot = state.active_slot();
+            let mut vault = slot.vault.lock().await;
             let vault = vault.as_mut().unwrap();
             let first = vault.put(mail("first password")).unwrap();
             let second = vault
@@ -77,7 +78,7 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
         let written = std::fs::read(&saved_to).unwrap();
         assert_eq!(code(backup::write(&old.state(), &saved_to).await), "exists");
         assert_eq!(std::fs::read(&saved_to).unwrap(), written);
-        lock_vault(old.state()).await.unwrap();
+        lock_vault(old.state(), old.clone()).await.unwrap();
         assert_eq!(code(backup::write(&old.state(), &saved_to).await), "locked");
 
         // The computer is lost.
@@ -92,7 +93,11 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
             code(restore(&recovery_key, NEW_PASSWORD).await),
             "no_backup"
         );
-        *new.state::<AppState>().chosen_backup.lock().unwrap() = Some(saved_to.clone());
+        *new.state::<AppState>()
+            .active_slot()
+            .chosen_backup
+            .lock()
+            .unwrap() = Some(saved_to.clone());
         assert_eq!(
             code(restore("not a recovery key", NEW_PASSWORD).await),
             "invalid_recovery_key"
@@ -106,7 +111,13 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
             code(restore(&other_vaults_key, NEW_PASSWORD).await),
             "invalid_credentials"
         );
-        assert!(new.state::<AppState>().vault.lock().await.is_none());
+        assert!(new
+            .state::<AppState>()
+            .active_slot()
+            .vault
+            .lock()
+            .await
+            .is_none());
         assert!(!new_dir.join("vault.sqlite3").exists());
         assert!(archive::list_archives(new.state())
             .await
@@ -131,7 +142,8 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
         assert_eq!(titles(&new).await, ["Bank", "Mail"]);
         {
             let state = new.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let slot = state.active_slot();
+            let vault = slot.vault.lock().await;
             let vault = vault.as_ref().unwrap();
             assert_eq!(vault.get("mail").unwrap().item.password, "third password");
             assert_ne!(vault.vault_id(), old_vault);
@@ -204,7 +216,8 @@ fn after_every_device_is_lost_a_backup_and_the_recovery_key_bring_the_vault_back
         network::schedule_sync(&new);
         let saved_by = {
             let state = new.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let slot = state.active_slot();
+            let vault = slot.vault.lock().await;
             crate::history::short_device(&vault.as_ref().unwrap().device_id().unwrap())
         };
         let new_age = age_on(new.clone()).await;
@@ -252,7 +265,12 @@ fn a_vault_file_that_cannot_be_opened_is_put_away_before_anything_else() {
             .unwrap()
             .is_some());
         // Nothing is made over it.
-        *handle.state::<AppState>().chosen_backup.lock().unwrap() = Some(saved_to);
+        *handle
+            .state::<AppState>()
+            .active_slot()
+            .chosen_backup
+            .lock()
+            .unwrap() = Some(saved_to);
         let restore = || {
             backup::restore_backup(
                 recovery.clone(),
@@ -311,7 +329,7 @@ fn a_forgotten_password_is_replaced_with_the_recovery_key() {
         let recovery_key = crate::create_vault(PASSWORD.into(), handle.state(), handle.clone())
             .await
             .unwrap();
-        lock_vault(handle.state()).await.unwrap();
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
         let reset = |key: &str| {
             backup::reset_password(
                 key.into(),
@@ -336,7 +354,7 @@ fn a_forgotten_password_is_replaced_with_the_recovery_key() {
             crate::vault_status(handle.state()).await.unwrap(),
             "unlocked"
         );
-        lock_vault(handle.state()).await.unwrap();
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
         assert_eq!(
             code(unlock_vault(PASSWORD.into(), handle.state(), handle.clone()).await),
             "invalid_credentials"
@@ -387,7 +405,7 @@ fn a_new_password_shorter_than_twelve_characters_is_refused_without_the_window()
         let recovery_key = crate::create_vault(PASSWORD.into(), handle.state(), handle.clone())
             .await
             .unwrap();
-        lock_vault(handle.state()).await.unwrap();
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
         assert_eq!(
             code(
                 backup::reset_password(recovery_key, short.into(), handle.state(), handle.clone())
@@ -426,7 +444,7 @@ fn the_password_changes_given_the_current_one() {
             "unlocked"
         );
 
-        lock_vault(handle.state()).await.unwrap();
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
         assert_eq!(code(change(NEW_PASSWORD, PASSWORD).await), "locked");
         assert_eq!(
             code(unlock_vault(PASSWORD.into(), handle.state(), handle.clone()).await),

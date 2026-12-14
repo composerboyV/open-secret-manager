@@ -31,11 +31,29 @@ struct History: Equatable {
     let versions: [HistoryEntry]
 }
 
+/// Non-secret display state for one configured vault slot on this iPhone.
+struct VaultSlotUi: Identifiable, Equatable {
+    var id: String { slotId }
+    let slotId: String
+    let name: String
+    let badgeColor: String
+    let order: UInt32
+    let screen: Screen
+    let active: Bool
+    let itemCount: Int?
+}
+
 /// The device of the vault, as the screens use it. Every call to it runs off
 /// the main thread, one at a time; the screens follow what is published.
 @MainActor
 final class VaultModel: ObservableObject {
     @Published private(set) var screen: Screen = .opening
+    /// Configured vault workspaces on this phone, in display order (ADR-0005).
+    @Published private(set) var slots: [VaultSlotUi] = []
+    /// Currently viewed vault slot ID.
+    @Published private(set) var activeSlotId: String = BiometricUnlock.defaultSlotId
+    /// Number of simultaneously unlocked vault slots on this phone.
+    @Published private(set) var unlockedSlotCount: Int = 0
     @Published private(set) var items: [ItemSummary] = []
     /// What each login that needs attention is told, by id; cleared when the vault locks, and kept nowhere else.
     @Published private(set) var attention: [String: [String]] = [:]
@@ -97,6 +115,10 @@ final class VaultModel: ObservableObject {
     @Published private(set) var browserPairPrompt: BrowserPairingPrompt?
     /// Incoming Track 1 remote browser fill/passkey request awaiting approval.
     @Published private(set) var remoteRequest: RemoteBrowserRequest?
+    /// Slot ID, display name, and badge color of the vault that received `remoteRequest`.
+    @Published private(set) var remoteRequestSlotId: String?
+    @Published private(set) var remoteRequestVaultName: String?
+    @Published private(set) var remoteRequestBadgeColor: String?
     /// Opt-in 24-hour periodic update check preference (default OFF).
     @Published var periodicUpdateCheckEnabled: Bool = UpdateChecker.isPeriodicEnabled() {
         didSet {
@@ -113,10 +135,15 @@ final class VaultModel: ObservableObject {
     @Published private(set) var checkingUpdates = false
     /// Error message from the last manual update check.
     @Published private(set) var updateError: String?
-    let biometric = BiometricUnlock()
+    /// Slot-scoped Face ID / Touch ID storage (default slot uses legacy `"device"` account tag).
+    var biometric: BiometricUnlock { BiometricUnlock(slotId: activeSlotId) }
 
     private let queue = DispatchQueue(label: "org.opensecretmanager.device")
-    private var device: Device?
+    private var dataDirURL: URL?
+    private var slotInfos: [VaultSlotInfo] = []
+    private var slotDevices: [String: Device] = [:]
+    private var slotUnreadable: [String: String] = [:]
+    private var device: Device? { slotDevices[activeSlotId] }
     private var refresher: Task<Void, Never>?
     private var remotePoller: Task<Void, Never>?
     private var browserPairTask: Task<Void, Never>?
@@ -181,53 +208,136 @@ final class VaultModel: ObservableObject {
         return nil
     }
 
-    /// Reads where the device stands, and what an unlocked vault holds.
-    private func refresh(checkHealth: Bool = true) async {
-        guard let device else { return }
-        let asked = healthAsked
-        let (stale, checkedAt, shown) = (healthStale, healthAt, self.items)
-        guard let (state, items, attention, sync, rowsChanged, paired, wsUrl, pendingRemote) = try? await onQueue({ () -> (DeviceState, [ItemSummary], [String: [String]]?, SyncStatus, Bool, [PairedBrowserInfo], String?, RemoteBrowserRequest?) in
-            let state = device.state()
-            let items = state == .unlocked
-                ? ((try? device.items()) ?? []).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-                : []
-            // Asked for again when owed (see healthStale), as a password edited alone leaves the list as it was; a failed check leaves the marks as they were and is tried again at the next read.
-            var attention: [String: [String]]? = nil
-            if state != .unlocked {
-                attention = [:]
-            } else if checkHealth && (stale || checkedAt.map({ ProcessInfo.processInfo.systemUptime - $0 >= 60 }) != false
-                        || items != shown) {
-                #if DEBUG
-                TestSupport.noteHealthCheck()
-                #endif
-                attention = (try? device.passwordHealth()).map(attentionOf)
-            }
-            let paired = device.pairedBrowsers()
-            let wsUrl = state == .unlocked ? (try? device.relayWsUrl()) ?? nil : nil
-            let pendingRemote = (try? device.remoteBrowserRequest()) ?? nil
-            return (state, items, attention, device.syncStatus(), state == .unlocked && device.rowsChanged(), paired, wsUrl, pendingRemote)
-        }) else { return }
-        guard screen != .unreadable else { return }
-        screen = switch state {
+    private static func screenOf(_ state: DeviceState) -> Screen {
+        switch state {
         case .noVault: .noVault
         case .joining: .joining
         case .locked: .locked
         case .unlocked: .unlocked
         case .removed: .removed
         }
-        self.items = items
-        if let attention {
-            self.attention = attention
-            // Owed again at the next unlock; checked now otherwise.
-            if asked == healthAsked { healthStale = state != .unlocked }
-            healthAt = state == .unlocked ? ProcessInfo.processInfo.systemUptime : nil
+    }
+
+    /// Reads where every vault slot stands, and what the active unlocked vault holds.
+    private func refresh(checkHealth: Bool = true) async {
+        let activeId = activeSlotId
+        let infos = slotInfos
+        let devices = slotDevices
+        let unreadableMap = slotUnreadable
+        let activeDevice = devices[activeId]
+        let asked = healthAsked
+        let (stale, checkedAt, shown) = (healthStale, healthAt, self.items)
+
+        struct RefreshSnapshot {
+            let activeScreen: Screen
+            let activeUnreadable: String?
+            let slotUis: [VaultSlotUi]
+            let unlockedCount: Int
+            let items: [ItemSummary]
+            let attention: [String: [String]]?
+            let sync: SyncStatus?
+            let rowsChanged: Bool
+            let paired: [PairedBrowserInfo]
+            let wsUrl: String?
+            let remote: (VaultSlotInfo, RemoteBrowserRequest)?
         }
-        self.sync = sync
-        self.rowsChanged = rowsChanged
-        self.pairedBrowsers = paired
-        if let wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
-        if self.remoteRequest != pendingRemote { self.remoteRequest = pendingRemote }
-        // A detail stays open only while its item does.
+
+        guard let snap = try? await onQueue({ () -> RefreshSnapshot in
+            let activeBad = unreadableMap[activeId]
+            let activeState = activeDevice?.state()
+            let activeScreen: Screen = if activeBad != nil {
+                .unreadable
+            } else if let activeState {
+                Self.screenOf(activeState)
+            } else {
+                .opening
+            }
+            let items = activeScreen == .unlocked && activeDevice != nil
+                ? ((try? activeDevice!.items()) ?? []).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                : []
+            var unlockedCount = 0
+            let slotUis: [VaultSlotUi] = infos.map { info in
+                let bad = unreadableMap[info.slotId]
+                let dev = devices[info.slotId]
+                let slotScreen: Screen = if bad != nil {
+                    .unreadable
+                } else if let dev {
+                    Self.screenOf(dev.state())
+                } else {
+                    .opening
+                }
+                if slotScreen == .unlocked { unlockedCount += 1 }
+                let count: Int? = if slotScreen == .unlocked {
+                    info.slotId == activeId ? items.count : (try? dev?.items().count)
+                } else {
+                    nil
+                }
+                return VaultSlotUi(
+                    slotId: info.slotId,
+                    name: info.name,
+                    badgeColor: info.badgeColor,
+                    order: info.order,
+                    screen: slotScreen,
+                    active: info.slotId == activeId,
+                    itemCount: count
+                )
+            }
+            var attention: [String: [String]]? = nil
+            if activeScreen != .unlocked || activeDevice == nil {
+                attention = [:]
+            } else if checkHealth && (stale || checkedAt.map({ ProcessInfo.processInfo.systemUptime - $0 >= 60 }) != false
+                        || items != shown) {
+                #if DEBUG
+                TestSupport.noteHealthCheck()
+                #endif
+                attention = (try? activeDevice!.passwordHealth()).map(attentionOf)
+            }
+            let paired = activeDevice?.pairedBrowsers() ?? []
+            let wsUrl = activeScreen == .unlocked ? (try? activeDevice?.relayWsUrl()) ?? nil : nil
+            let orderedInfos = infos.sorted { ($0.slotId == activeId ? 0 : 1) < ($1.slotId == activeId ? 0 : 1) }
+            var foundRemote: (VaultSlotInfo, RemoteBrowserRequest)? = nil
+            for info in orderedInfos {
+                if let dev = devices[info.slotId], let req = (try? dev.remoteBrowserRequest()) ?? nil {
+                    foundRemote = (info, req)
+                    break
+                }
+            }
+            return RefreshSnapshot(
+                activeScreen: activeScreen,
+                activeUnreadable: activeBad,
+                slotUis: slotUis,
+                unlockedCount: unlockedCount,
+                items: items,
+                attention: attention,
+                sync: activeDevice?.syncStatus(),
+                rowsChanged: activeScreen == .unlocked && activeDevice?.rowsChanged() == true,
+                paired: paired,
+                wsUrl: wsUrl,
+                remote: foundRemote
+            )
+        }) else { return }
+
+        guard activeId == activeSlotId else { return }
+        screen = snap.activeScreen
+        unreadable = snap.activeUnreadable
+        slots = snap.slotUis
+        unlockedSlotCount = snap.unlockedCount
+        self.items = snap.items
+        if let attention = snap.attention {
+            self.attention = attention
+            if asked == healthAsked { healthStale = snap.activeScreen != .unlocked }
+            healthAt = snap.activeScreen == .unlocked ? ProcessInfo.processInfo.systemUptime : nil
+        }
+        self.sync = snap.sync
+        self.rowsChanged = snap.rowsChanged
+        self.pairedBrowsers = snap.paired
+        if let wsUrl = snap.wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
+        if self.remoteRequest != snap.remote?.1 || self.remoteRequestSlotId != snap.remote?.0.slotId {
+            self.remoteRequest = snap.remote?.1
+            self.remoteRequestSlotId = snap.remote?.0.slotId
+            self.remoteRequestVaultName = snap.remote?.0.name
+            self.remoteRequestBadgeColor = snap.remote?.0.badgeColor
+        }
         if let detail, !(screen == .unlocked && items.contains { $0.id == detail.id }) { self.detail = nil }
         if screen != .joining { joinCode = nil }
         if screen != .unlocked {
@@ -254,13 +364,34 @@ final class VaultModel: ObservableObject {
         Self.cleanupStaleCxfTemps()
         do {
             let folder = try DeviceFolder.url()
+            dataDirURL = folder
             #if DEBUG
             TestSupport.prepareOnce(folder)
             #endif
-            device = try await onQueue {
-                let opened = try Device.open(folder: folder.path, keystore: KeychainKeystore.shared)
-                EarlierAppLogins.move(into: opened)
-                return opened
+            let (infos, devices, unreadableMap) = try await onQueue { () -> ([VaultSlotInfo], [String: Device], [String: String]) in
+                let loaded = try listVaultSlots(dataDir: folder.path)
+                var devs: [String: Device] = [:]
+                var bad: [String: String] = [:]
+                for slot in loaded {
+                    do {
+                        let opened = try Device.open(folder: slot.folderPath, keystore: KeychainKeystore.shared)
+                        if slot.slotId == BiometricUnlock.defaultSlotId {
+                            EarlierAppLogins.move(into: opened)
+                        }
+                        devs[slot.slotId] = opened
+                    } catch MobileError.UnreadableVault(let reason) {
+                        bad[slot.slotId] = reason
+                    } catch {
+                        bad[slot.slotId] = error.localizedDescription
+                    }
+                }
+                return (loaded, devs, bad)
+            }
+            slotInfos = infos
+            slotDevices = devices
+            slotUnreadable = unreadableMap
+            if !infos.contains(where: { $0.slotId == activeSlotId }) {
+                activeSlotId = infos.first?.slotId ?? BiometricUnlock.defaultSlotId
             }
             await refresh()
         } catch MobileError.UnreadableVault(let reason) {
@@ -270,6 +401,168 @@ final class VaultModel: ObservableObject {
             screen = .unreadable
             unreadable = describe(error)
         }
+    }
+
+    /// Switches the active displayed vault slot without locking any other unlocked vault.
+    func selectSlot(_ slotId: String) {
+        guard slotId != activeSlotId, slotInfos.contains(where: { $0.slotId == slotId }) else { return }
+        clearActiveSubscreens()
+        activeSlotId = slotId
+        relayWsUrl = ""
+        markHealthStale()
+        Task { await refresh(checkHealth: true) }
+    }
+
+    /// Creates a new isolated vault slot (`0700` directory) and switches to it so the owner can join a vault.
+    func createSlot(name: String, badgeColor: String?) {
+        guard let folder = dataDirURL else { return }
+        Task {
+            busy = L("Creating vault…")
+            notice = nil
+            defer { busy = nil }
+            do {
+                let (created, opened) = try await onQueue { () -> (VaultSlotInfo, Device) in
+                    let info = try createVaultSlot(dataDir: folder.path, name: name, badgeColor: badgeColor)
+                    let dev = try Device.open(folder: info.folderPath, keystore: KeychainKeystore.shared)
+                    return (info, dev)
+                }
+                slotInfos.append(created)
+                slotDevices[created.slotId] = opened
+                slotUnreadable.removeValue(forKey: created.slotId)
+                clearActiveSubscreens()
+                activeSlotId = created.slotId
+                relayWsUrl = ""
+                notice = L("Added vault %@", created.name)
+                await refresh(checkHealth: false)
+            } catch {
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+        }
+    }
+
+    /// Renames and/or recolors a configured vault slot in `vaults.json`.
+    func renameSlot(_ slotId: String, name: String, badgeColor: String?) {
+        guard let folder = dataDirURL else { return }
+        Task {
+            do {
+                let updated = try await onQueue {
+                    try renameVaultSlot(dataDir: folder.path, slotId: slotId, name: name, badgeColor: badgeColor)
+                }
+                if let idx = slotInfos.firstIndex(where: { $0.slotId == updated.slotId }) {
+                    slotInfos[idx] = updated
+                }
+                notice = L("Vault updated")
+                await refresh(checkHealth: false)
+            } catch {
+                notice = describe(error)
+            }
+        }
+    }
+
+    /// Removes a vault slot from this phone (refuses removing the last remaining vault).
+    func removeSlot(_ slotId: String) {
+        guard let folder = dataDirURL else { return }
+        guard slotInfos.count > 1 else {
+            notice = L("At least one vault must remain on this phone.")
+            return
+        }
+        Task {
+            let removedDevice = slotDevices.removeValue(forKey: slotId)
+            do {
+                let remaining = try await onQueue { () -> [VaultSlotInfo] in
+                    if let removedDevice {
+                        removedDevice.cancelBrowserPairing()
+                        removedDevice.goOffline()
+                        removedDevice.lock()
+                    }
+                    return try removeVaultSlot(dataDir: folder.path, slotId: slotId)
+                }
+                BiometricUnlock(slotId: slotId).disable()
+                slotInfos = remaining
+                slotUnreadable.removeValue(forKey: slotId)
+                if activeSlotId == slotId {
+                    clearActiveSubscreens()
+                    activeSlotId = remaining.first?.slotId ?? BiometricUnlock.defaultSlotId
+                    relayWsUrl = ""
+                }
+                notice = L("Vault removed")
+                markHealthStale()
+                await refresh(checkHealth: true)
+            } catch {
+                if let removedDevice { slotDevices[slotId] = removedDevice }
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+        }
+    }
+
+    /// Locks only `slotId`, leaving any other simultaneously unlocked vaults open.
+    func lockSlot(_ slotId: String) {
+        askAtOnce = false
+        guard let target = slotDevices[slotId] else { return }
+        if slotId == activeSlotId {
+            clearActiveSubscreens()
+        }
+        Task {
+            _ = try? await onQueue {
+                target.cancelBrowserPairing()
+                target.lock()
+            }
+            markHealthStale()
+            await refresh(checkHealth: false)
+        }
+    }
+
+    /// Zero-plaintext cross-vault Copy or Move between two simultaneously unlocked vaults.
+    func copyOrMoveItem(_ item: ItemDetail, destSlotId: String, moveItem: Bool) {
+        guard let srcDev = device, let dstDev = slotDevices[destSlotId] else { return }
+        let destName = slotInfos.first(where: { $0.slotId == destSlotId })?.name ?? destSlotId
+        Task {
+            busy = moveItem ? L("Moving…") : L("Copying…")
+            notice = nil
+            defer { busy = nil }
+            do {
+                _ = try await onQueue {
+                    try copyOrMoveItemBetweenDevices(
+                        source: srcDev,
+                        dest: dstDev,
+                        itemId: item.id,
+                        expectedRevision: item.revision,
+                        moveItem: moveItem
+                    )
+                }
+                if moveItem { detail = nil }
+                notice = moveItem
+                    ? L("Moved %@ to %@", item.title, destName)
+                    : L("Copied %@ to %@", item.title, destName)
+                markHealthStale()
+                await refresh(checkHealth: true)
+            } catch {
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+        }
+    }
+
+    private func clearActiveSubscreens() {
+        detail = nil
+        editor = nil
+        history = nil
+        deleted = nil
+        passwordChange = false
+        cxfImport = false
+        importPreview = nil
+        cxfExport = false
+        lastExport = nil
+        clearPendingExport()
+        settings = false
+        generator = false
+        remoteBrowsers = false
+        browserPairStart = nil
+        browserPairPrompt = nil
+        browserPairTask?.cancel()
+        browserPairTask = nil
     }
 
     /// Runs deferred password-health scanning, network participation, and any
@@ -430,7 +723,7 @@ final class VaultModel: ObservableObject {
         }
     }
 
-    /// The owner's own Lock, which asks for no face or finger until the app leaves the screen.
+    /// Locks ALL unlocked vaults on this phone simultaneously (ADR-0005 lock-all invariant).
     func lock() {
         askAtOnce = false
         postUnlockTask?.cancel()
@@ -439,28 +732,17 @@ final class VaultModel: ObservableObject {
         updateCheckTask?.cancel()
         updateCheckTask = nil
         checkingUpdates = false
+        let devices = Array(slotDevices.values)
         Task {
-            detail = nil
-            editor = nil
-            history = nil
-            deleted = nil
-            passwordChange = false
-            cxfImport = false
-            importPreview = nil
-            cxfExport = false
-            lastExport = nil
-            clearPendingExport()
-            settings = false
-            generator = false
-            remoteBrowsers = false
-            browserPairStart = nil
-            browserPairPrompt = nil
-            browserPairTask?.cancel()
-            browserPairTask = nil
-            await call {
-                $0.cancelBrowserPairing()
-                $0.lock()
+            clearActiveSubscreens()
+            _ = try? await onQueue {
+                for dev in devices {
+                    dev.cancelBrowserPairing()
+                    dev.lock()
+                }
             }
+            markHealthStale()
+            await refresh(checkHealth: false)
         }
     }
 
@@ -1322,119 +1604,192 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    private var remoteTargetDevice: Device? {
+        slotDevices[remoteRequestSlotId ?? activeSlotId] ?? device
+    }
+
+    private func clearRemoteRequest() {
+        remoteRequest = nil
+        remoteRequestSlotId = nil
+        remoteRequestVaultName = nil
+        remoteRequestBadgeColor = nil
+    }
+
     func approveRemoteLogin(requestId: String, itemId: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(nil, { try $0.approveRemoteLogin(requestId: requestId, itemId: itemId) }) != nil {
-                remoteRequest = nil
+            do {
+                try await onQueue { try target.approveRemoteLogin(requestId: requestId, itemId: itemId) }
+                clearRemoteRequest()
                 notice = L("Filled login on remote browser")
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func approveRemoteNewLogin(requestId: String, title: String, username: String, password: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(L("Saving…"), invalidatesHealth: true, {
-                try $0.approveRemoteNewLogin(requestId: requestId, title: title, username: username, password: password)
-            }) != nil {
-                remoteRequest = nil
+            busy = L("Saving…")
+            defer { busy = nil }
+            do {
+                _ = try await onQueue {
+                    try target.approveRemoteNewLogin(requestId: requestId, title: title, username: username, password: password)
+                }
+                clearRemoteRequest()
                 notice = L("Saved and filled new login on remote browser")
+                markHealthStale()
+                await refresh()
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func approveRemoteUpdatePassword(requestId: String, itemId: String, password: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(L("Saving…"), invalidatesHealth: true, {
-                try $0.approveRemoteUpdatePassword(requestId: requestId, itemId: itemId, password: password)
-            }) != nil {
-                remoteRequest = nil
+            busy = L("Saving…")
+            defer { busy = nil }
+            do {
+                try await onQueue {
+                    try target.approveRemoteUpdatePassword(requestId: requestId, itemId: itemId, password: password)
+                }
+                clearRemoteRequest()
                 notice = L("Updated password on remote browser")
+                markHealthStale()
+                await refresh()
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func approveRemoteCard(requestId: String, itemId: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(nil, { try $0.approveRemoteCard(requestId: requestId, itemId: itemId) }) != nil {
-                remoteRequest = nil
+            do {
+                try await onQueue { try target.approveRemoteCard(requestId: requestId, itemId: itemId) }
+                clearRemoteRequest()
                 notice = L("Filled card on remote browser")
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func approveRemoteIdentity(requestId: String, itemId: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(nil, { try $0.approveRemoteIdentity(requestId: requestId, itemId: itemId) }) != nil {
-                remoteRequest = nil
+            do {
+                try await onQueue { try target.approveRemoteIdentity(requestId: requestId, itemId: itemId) }
+                clearRemoteRequest()
                 notice = L("Filled identity on remote browser")
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func approveRemotePasskeyCreate(requestId: String, intoItemId: String?, verified: Bool) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(L("Saving…"), invalidatesHealth: true, {
-                try $0.approveRemotePasskeyCreate(requestId: requestId, intoItemId: intoItemId, verified: verified)
-            }) != nil {
-                remoteRequest = nil
+            busy = L("Saving…")
+            defer { busy = nil }
+            do {
+                try await onQueue {
+                    try target.approveRemotePasskeyCreate(requestId: requestId, intoItemId: intoItemId, verified: verified)
+                }
+                clearRemoteRequest()
                 notice = L("Saved passkey on remote browser")
+                markHealthStale()
+                await refresh()
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func approveRemotePasskeyGet(requestId: String, itemId: String, credentialId: String, verified: Bool) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            if await call(nil, {
-                try $0.approveRemotePasskeyGet(requestId: requestId, itemId: itemId, credentialId: credentialId, verified: verified)
-            }) != nil {
-                remoteRequest = nil
+            do {
+                try await onQueue {
+                    try target.approveRemotePasskeyGet(requestId: requestId, itemId: itemId, credentialId: credentialId, verified: verified)
+                }
+                clearRemoteRequest()
                 notice = L("Signed in on remote browser")
+            } catch {
+                notice = describe(error)
             }
         }
     }
 
     func useBrowserRemotePasskey(requestId: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            _ = await call(nil, { $0.useBrowserRemotePasskey(requestId: requestId) })
-            remoteRequest = nil
+            _ = try? await onQueue { _ = target.useBrowserRemotePasskey(requestId: requestId) }
+            clearRemoteRequest()
         }
     }
 
     func denyRemoteBrowserRequest(requestId: String) {
+        guard let target = remoteTargetDevice else { return }
         Task {
-            _ = await call(nil, { $0.denyRemoteBrowserRequest(requestId: requestId) })
-            remoteRequest = nil
+            _ = try? await onQueue { _ = target.denyRemoteBrowserRequest(requestId: requestId) }
+            clearRemoteRequest()
         }
     }
 
-    /// The app came to the front: open the device again if it was let go,
-    /// ask for a face or a finger if it opens locked, take part, and keep the
-    /// list current. The phone's own sheet for the check makes the app
-    /// inactive and active again, which asks nothing more.
+    /// The app came to the front: open all slots again if let go, bring enrolled
+    /// slots online, and poll for Track 1 remote browser requests across all slots.
     func becameActive() {
         let enabled = UpdateChecker.isPeriodicEnabled()
         if enabled != periodicUpdateCheckEnabled { periodicUpdateCheckEnabled = enabled }
         refresher?.cancel()
         remotePoller?.cancel()
         refresher = Task {
-            if device == nil { await openDevice() }
+            if slotDevices.isEmpty { await openDevice() }
             if askAtOnce {
                 askAtOnce = false
                 if screen == .locked && biometric.available && biometric.enabled { unlockWithBiometrics() }
             }
-            if screen == .locked || screen == .unlocked { await call(checkHealth: !deferredHealthPending) { try? $0.goOnline() } }
+            let onlineDevices = Array(slotDevices.values)
+            if !onlineDevices.isEmpty {
+                _ = try? await onQueue {
+                    for dev in onlineDevices {
+                        let st = dev.state()
+                        if st == .locked || st == .unlocked { try? dev.goOnline() }
+                    }
+                }
+                await refresh(checkHealth: !deferredHealthPending)
+            }
             remotePoller = Task {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(800))
                     if Task.isCancelled { break }
-                    guard let dev = self.device else { continue }
-                    let pending = await withCheckedContinuation { (continuation: CheckedContinuation<RemoteBrowserRequest?, Never>) in
+                    let activeId = self.activeSlotId
+                    let pairs: [(VaultSlotInfo, Device)] = self.slotInfos
+                        .sorted { ($0.slotId == activeId ? 0 : 1) < ($1.slotId == activeId ? 0 : 1) }
+                        .compactMap { info in self.slotDevices[info.slotId].map { (info, $0) } }
+                    if pairs.isEmpty { continue }
+                    let pending = await withCheckedContinuation { (continuation: CheckedContinuation<(VaultSlotInfo, RemoteBrowserRequest)?, Never>) in
                         DispatchQueue.global(qos: .utility).async {
-                            continuation.resume(returning: (try? dev.remoteBrowserRequest()) ?? nil)
+                            for (info, dev) in pairs {
+                                if let req = (try? dev.remoteBrowserRequest()) ?? nil {
+                                    continuation.resume(returning: (info, req))
+                                    return
+                                }
+                            }
+                            continuation.resume(returning: nil)
                         }
                     }
-                    if !Task.isCancelled && self.remoteRequest != pending {
-                        self.remoteRequest = pending
+                    if !Task.isCancelled && (self.remoteRequest != pending?.1 || self.remoteRequestSlotId != pending?.0.slotId) {
+                        self.remoteRequest = pending?.1
+                        self.remoteRequestSlotId = pending?.0.slotId
+                        self.remoteRequestVaultName = pending?.0.name
+                        self.remoteRequestBadgeColor = pending?.0.badgeColor
                     }
                 }
             }
@@ -1446,9 +1801,8 @@ final class VaultModel: ObservableObject {
         }
     }
 
-    /// The app left the screen: lock, stop taking part, end a join, and let
-    /// the device go, so that no file of the shared folder stays open while
-    /// iOS suspends the app.
+    /// The app left the screen: lock ALL vaults, stop taking part, end any join,
+    /// and release every Device handle so no file in the App Group stays open.
     func wentToBackground() {
         askAtOnce = true
         refresher?.cancel()
@@ -1463,26 +1817,14 @@ final class VaultModel: ObservableObject {
         updateCheckTask?.cancel()
         updateCheckTask = nil
         checkingUpdates = false
-        guard let device else { return }
-        self.device = nil
+        let devices = Array(slotDevices.values)
+        guard !devices.isEmpty else { return }
+        slotDevices.removeAll()
+        unlockedSlotCount = 0
         attention = [:]
-        markHealthStale()  // a refresh still running must not settle the debt
-        detail = nil
-        editor = nil
-        history = nil
-        deleted = nil
-        passwordChange = false
-        cxfImport = false
-        importPreview = nil
-        cxfExport = false
-        lastExport = nil
-        clearPendingExport()
-        settings = false
-        generator = false
-        remoteBrowsers = false
-        browserPairStart = nil
-        browserPairPrompt = nil
-        remoteRequest = nil
+        markHealthStale()
+        clearActiveSubscreens()
+        clearRemoteRequest()
         if joinCode != nil {
             joinCode = nil
             notice = L("The join stopped when the app left the screen · start again from your computer")
@@ -1492,10 +1834,12 @@ final class VaultModel: ObservableObject {
         var task = UIBackgroundTaskIdentifier.invalid
         task = app.beginBackgroundTask { app.endBackgroundTask(task) }
         queue.async {
-            if device.state() == .joining { device.cancelJoin() }
-            device.cancelBrowserPairing()
-            device.lock()
-            device.goOffline()
+            for dev in devices {
+                if dev.state() == .joining { dev.cancelJoin() }
+                dev.cancelBrowserPairing()
+                dev.lock()
+                dev.goOffline()
+            }
             DispatchQueue.main.async { app.endBackgroundTask(task) }
         }
     }

@@ -89,8 +89,8 @@ surface. The project explicitly does **not** intend to:
    and branch coverage toward OpenSSF Gold targets.
 4. **Additional vault capabilities within the strict security boundary:**
    Bounded encrypted file attachments ([ADR-0004](docs/adr/0004-encrypted-file-attachments.md))
-   are implemented across core, streaming Backup v5, pull-only peer blob sync,
-   desktop, mobile, and Track 2 metadata-only extension UI. Next, evaluate
-   cryptographically isolated multi-vault workspaces ([ADR-0005](docs/adr/0005-multi-vault-workspaces.md))
-   while preserving the zero-plaintext UI, write-only secret, and Raft membership
-   invariants in [`docs/threat-model.md`](docs/threat-model.md).
+   and cryptographically isolated multi-vault workspaces with simultaneous unlock
+   ([ADR-0005](docs/adr/0005-multi-vault-workspaces.md)) are implemented across
+   core, desktop, and mobile (`osm-mobile`, Android, and iOS) while preserving
+   zero-plaintext UI, write-only secrets, vault-agnostic browser messaging, and
+   Raft membership invariants in [`docs/threat-model.md`](docs/threat-model.md).

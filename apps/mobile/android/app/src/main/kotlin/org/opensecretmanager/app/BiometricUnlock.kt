@@ -33,9 +33,13 @@ sealed class BiometricSecret {
  * the vault's salt and wrapper, invalidating any stored key. Legacy plaintext
  * entries written by earlier builds continue to unlock transparently.
  */
-class BiometricUnlock(context: Context) {
-    private val preferences =
-        context.getSharedPreferences("biometric-unlock", Context.MODE_PRIVATE)
+class BiometricUnlock(context: Context, val slotId: String = DEFAULT_SLOT_ID) {
+    private val keyAlias: String =
+        if (slotId == DEFAULT_SLOT_ID) KEY_ALIAS else "$KEY_ALIAS-$slotId"
+    private val preferences = context.getSharedPreferences(
+        if (slotId == DEFAULT_SLOT_ID) PREFS_PREFIX else "$PREFS_PREFIX-$slotId",
+        Context.MODE_PRIVATE,
+    )
     private val manager = BiometricManager.from(context)
 
     /** The phone has a strong biometric enrolled. */
@@ -122,15 +126,15 @@ class BiometricUnlock(context: Context) {
 
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    private fun existingKey(): SecretKey? = keyStore().getKey(KEY_ALIAS, null) as SecretKey?
+    private fun existingKey(): SecretKey? = keyStore().getKey(keyAlias, null) as SecretKey?
 
     private fun deleteKey() {
-        keyStore().deleteEntry(KEY_ALIAS)
+        keyStore().deleteEntry(keyAlias)
     }
 
     private fun newKey(): SecretKey {
         val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
+            keyAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -150,13 +154,15 @@ class BiometricUnlock(context: Context) {
             .generateKey()
     }
 
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "device-password"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val CIPHERTEXT = "ciphertext"
-        const val IV = "iv"
-        const val FORMAT = "format"
-        const val FORMAT_WRAPPING_KEY = "wrapping-key-v1"
+    companion object {
+        const val DEFAULT_SLOT_ID = "default"
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val PREFS_PREFIX = "biometric-unlock"
+        private const val KEY_ALIAS = "device-password"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val CIPHERTEXT = "ciphertext"
+        private const val IV = "iv"
+        private const val FORMAT = "format"
+        private const val FORMAT_WRAPPING_KEY = "wrapping-key-v1"
     }
 }

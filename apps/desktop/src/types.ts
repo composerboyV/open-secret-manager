@@ -402,6 +402,37 @@ export type ArchivedItem = {
 
 export type SyncState = "connected" | "received" | "offline";
 
+/** Allowed semantic vault badge color identifiers (matches `osm_vault_core::VAULT_BADGE_COLORS`). */
+export type VaultBadgeColor = "cobalt" | "amber" | "emerald" | "rose" | "violet" | "teal" | "coral" | "slate";
+
+/** Non-secret summary of one cryptographically isolated vault slot on this device (ADR-0005). */
+export type VaultSlotSummary = {
+  slotId: string;
+  name: string;
+  badgeColor: VaultBadgeColor | string;
+  order: number;
+  status: "missing" | "locked" | "unlocked";
+  active: boolean;
+  /** Live item count while unlocked; null while locked or missing. */
+  itemCount: number | null;
+  sync: SyncStatus;
+};
+
+/** Outcome of copying or moving an item directly between two unlocked vaults in Rust. */
+export type TransferItemResult = {
+  destSlotId: string;
+  destItemId: string;
+  moved: boolean;
+};
+
+/** An unlocked vault eligible to receive a newly saved browser login or passkey. */
+export type UnlockedVaultChoice = {
+  slotId: string;
+  name: string;
+  badgeColor: string;
+  session: string;
+};
+
 /** Mirrors the desktop shell's sync status; secrets never appear here. */
 export type SyncStatus = {
   /** `local` means there is no other device to sync with. */
@@ -527,6 +558,11 @@ export type FillLogin = {
   conflict: boolean;
   /** Whether the login has a configured one-time (TOTP) code. */
   hasTotp?: boolean;
+  /** Vault slot attribution for multi-vault autofill (ADR-0005). */
+  slotId?: string;
+  vaultName?: string;
+  vaultColor?: string;
+  session?: string;
 };
 
 /** A login that is not offered although its address names the same host. */
@@ -535,13 +571,25 @@ export type FillNotOffered = {
   url: string;
   /** The address lacks `https://`, or is an `http://` address. */
   reason: "no_scheme" | "not_https";
+  slotId?: string;
+  vaultName?: string;
+  vaultColor?: string;
 };
 
 /** What a field of a card form asks for, as the extension names it. */
 export type CardFieldName = "number" | "cardholder" | "expiry" | "expiry_month" | "expiry_year" | "security_code";
 
 /** A card the owner may choose for a browser fill: of its number only the last four digits are included. */
-export type FillCardChoice = { id: string; title: string; brand: string | null; ending: string | null };
+export type FillCardChoice = {
+  id: string;
+  title: string;
+  brand: string | null;
+  ending: string | null;
+  slotId?: string;
+  vaultName?: string;
+  vaultColor?: string;
+  session?: string;
+};
 
 /** A document of the page that a card's fields would go to: the page itself, or a frame in it. */
 export type FillCardDocument = { origin: string; page: boolean; fields: CardFieldName[] };
@@ -550,10 +598,27 @@ export type FillCardDocument = { origin: string; page: boolean; fields: CardFiel
 export type IdentityFieldName = "full_name" | "title_prefix" | "first_name" | "middle_name" | "last_name" | "company" | "email" | "phone" | "address1" | "address2" | "address3" | "city" | "state" | "postal_code" | "country";
 
 /** An identity the owner may choose for a browser fill. */
-export type FillIdentityChoice = { id: string; title: string };
+export type FillIdentityChoice = {
+  id: string;
+  title: string;
+  slotId?: string;
+  vaultName?: string;
+  vaultColor?: string;
+  session?: string;
+};
 
 /** A passkey the owner may sign in with, and the login it is on: its key is not here. */
-export type FillPasskey = { itemId: string; title: string; credentialId: string; userName: string; userDisplayName: string };
+export type FillPasskey = {
+  itemId: string;
+  title: string;
+  credentialId: string;
+  userName: string;
+  userDisplayName: string;
+  slotId?: string;
+  vaultName?: string;
+  vaultColor?: string;
+  session?: string;
+};
 
 /** What a page's request for a passkey asks. */
 export type PasskeyAsked = {
@@ -585,6 +650,9 @@ export type PasskeyChoice = {
   password?: string;
   /** The system's check of the owner instead (macOS Touch ID/password or Windows Hello). */
   ownerCheck?: boolean;
+  /** Target vault slot and unlock session for multi-vault passkey ceremonies. */
+  slotId?: string;
+  session?: string;
 };
 
 /** A login whose stored address does not match the page's exact origin, offered on explicit choice with a warning. */
@@ -615,11 +683,11 @@ export type FillAsked = {
   /** The kind of browser the request came from. */
   browser: string;
   secondsLeft: number;
-  /** Names the unlock the logins were listed under; null while the vault is locked or missing. Handed back with the choice. */
+  /** Names the default target unlock session; null while every vault is locked or missing. */
   session: string | null;
-  /** The logins stored for exactly that origin. */
+  /** The logins stored for exactly that origin across all unlocked vaults. */
   logins: FillLogin[];
-  /** Other logins in the vault, same-site first, for explicit cross-origin fill after a warning. */
+  /** Other logins across unlocked vaults, same-site first, for explicit cross-origin fill after a warning. */
   otherLogins: FillOtherLogin[];
   notOffered: FillNotOffered[];
   /** For a card form: where each of the card's fields would go, and every card. */
@@ -632,6 +700,12 @@ export type FillAsked = {
   signUp?: SignUpAsked | null;
   /** Present for a captured browser login waiting to be saved or updated (`save_request` v3). */
   save?: SaveAsked | null;
+  /** Number of configured vaults on this device that are currently locked and not searched. */
+  lockedVaultCount?: number;
+  /** Unlocked vaults available as destinations when saving a login or creating a passkey. */
+  unlockedVaults?: UnlockedVaultChoice[];
+  /** Preferred destination slot when saving or creating. */
+  defaultTargetSlotId?: string | null;
 };
 
 export type BrowserInfo = {
@@ -779,21 +853,30 @@ export type DesktopBridge = {
   /** The request from a browser that waits for the owner, if any. */
   fillRequest: () => Promise<FillAsked | null>;
   /** Sends the chosen login's user name and password to the page that asked. Resolves true if its TOTP code was copied. */
-  approveFill: (requestId: string, itemId: string, session: string) => Promise<boolean>;
+  approveFill: (requestId: string, itemId: string, session: string, slotId?: string) => Promise<boolean>;
   /** Sends an explicitly chosen login whose address differs from the page's exact origin, after a warning. Resolves true if its TOTP code was copied. */
-  approveFillOther: (requestId: string, itemId: string, session: string) => Promise<boolean>;
+  approveFillOther: (requestId: string, itemId: string, session: string, slotId?: string) => Promise<boolean>;
   /** Saves a brand-new login for the waiting page's exact origin and sends its credentials to the page. */
-  approveNewLogin: (requestId: string, session: string, title: string, username: string, password: string) => Promise<string>;
+  approveNewLogin: (requestId: string, session: string, title: string, username: string, password: string, slotId?: string) => Promise<string>;
   /** Updates the password of an existing login saved for the waiting page's exact origin and sends it to the page. */
-  approveUpdatePassword: (requestId: string, itemId: string, session: string, password: string) => Promise<void>;
+  approveUpdatePassword: (requestId: string, itemId: string, session: string, password: string, slotId?: string) => Promise<void>;
   /** Saves a captured browser login (`save_request` v3) as a brand-new login for that exact origin. */
-  approveSaveNew: (requestId: string, session: string, title: string, username: string) => Promise<string>;
+  approveSaveNew: (requestId: string, session: string, title: string, username: string, slotId?: string) => Promise<string>;
   /** Updates an existing login for that exact origin with the captured password from a `save_request` v3. */
-  approveSaveUpdate: (requestId: string, itemId: string, session: string) => Promise<void>;
-  approveCard: (requestId: string, itemId: string, session: string) => Promise<void>;
-  approveIdentity: (requestId: string, itemId: string, session: string) => Promise<void>;
+  approveSaveUpdate: (requestId: string, itemId: string, session: string, slotId?: string) => Promise<void>;
+  approveCard: (requestId: string, itemId: string, session: string, slotId?: string) => Promise<void>;
+  approveIdentity: (requestId: string, itemId: string, session: string, slotId?: string) => Promise<void>;
   /** Makes or uses the passkey a page asked for, as the owner chose; the owner is verified on the way when the site asks. */
   approvePasskey: (requestId: string, session: string, choice: PasskeyChoice) => Promise<void>;
+  /** Multi-vault workspace management (ADR-0005). */
+  listVaultSlots: () => Promise<VaultSlotSummary[]>;
+  selectVaultSlot: (slotId: string) => Promise<VaultSlotSummary[]>;
+  createVaultSlot: (name: string, badgeColor?: string) => Promise<VaultSlotSummary>;
+  renameVaultSlot: (slotId: string, name: string, badgeColor?: string) => Promise<VaultSlotSummary>;
+  removeVaultSlot: (slotId: string, keepArchive: boolean) => Promise<VaultSlotSummary[]>;
+  lockVaultSlot: (slotId: string) => Promise<VaultSlotSummary[]>;
+  lockAllVaults: () => Promise<VaultSlotSummary[]>;
+  copyOrMoveItemToVault: (sourceSlotId: string, destSlotId: string, itemId: string, expectedRevision: string, moveItem: boolean) => Promise<TransferItemResult>;
   /** Leaves a page's request for a passkey to the browser's own passkeys. */
   useBrowserPasskey: (requestId: string) => Promise<void>;
   denyFill: (requestId: string) => Promise<void>;

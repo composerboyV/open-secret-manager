@@ -143,7 +143,7 @@ class MainActivity : ProtectedActivity() {
         enableEdgeToEdge()
         val session = (application as VaultApp).session
         biometric = BiometricUnlock(this)
-        val prompts = FingerprintPrompts(this, biometric, session)
+        val prompts = FingerprintPrompts(this, { session.biometricForActive() }, session)
         setContent {
             OsmTheme {
                 VaultScreen(
@@ -192,6 +192,11 @@ fun VaultScreen(
         }
     }
     val context = LocalContext.current
+    val activeBiometric = remember(state.activeSlotId, biometric) {
+        if (state.activeSlotId == biometric.slotId) biometric else BiometricUnlock(context, state.activeSlotId)
+    }
+    var addVaultOpen by remember { mutableStateOf(false) }
+    var manageSlot by remember { mutableStateOf<VaultSlotUi?>(null) }
     var periodicUpdate by remember { mutableStateOf<AndroidUpdateResult?>(null) }
     LaunchedEffect(state.screen) {
         if (state.screen == Screen.UNLOCKED && UpdateChecker.shouldRunPeriodicCheck(context)) {
@@ -250,7 +255,9 @@ fun VaultScreen(
                                 modifier = Modifier.testTag("settings"),
                             ) { Text(tr("Settings")) }
                         }
-                        TextButton(onClick = session::lock, modifier = Modifier.testTag("lock")) { Text(tr("Lock")) }
+                        TextButton(onClick = session::lock, modifier = Modifier.testTag("lock")) {
+                            Text(if (state.unlockedSlotCount > 1) tr("Lock all") else tr("Lock"))
+                        }
                     }
                 },
             )
@@ -268,6 +275,17 @@ fun VaultScreen(
     ) { padding ->
         // The keyboard's own room: edge to edge, the window no longer shrinks for it.
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
+            val showSwitcher = state.slots.size > 1 && fields == null && !inSettings && !inGenerator &&
+                state.detail == null && state.history == null && state.deleted == null &&
+                !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.remoteBrowsers
+            if (showSwitcher) {
+                VaultSwitcherStrip(
+                    slots = state.slots,
+                    onSelect = { session.selectSlot(it.slotId) },
+                    onManage = { manageSlot = it },
+                    onAdd = { addVaultOpen = true },
+                )
+            }
             if (fields == null && state.screen == Screen.UNLOCKED) WaitingSave()
             if (fields == null && state.screen == Screen.UNLOCKED && !place.settings) {
                 periodicUpdate?.let { found ->
@@ -321,7 +339,7 @@ fun VaultScreen(
                     Screen.OPENING -> Message(tr("Opening…"))
                     Screen.NO_VAULT -> JoinStart(state, session)
                     Screen.JOINING -> JoinConfirm(state, session)
-                    Screen.LOCKED -> Unlock(state, session, biometric, onUnlockWithBiometric, onRememberWithBiometric)
+                    Screen.LOCKED -> Unlock(state, session, activeBiometric, onUnlockWithBiometric, onRememberWithBiometric)
                     Screen.UNLOCKED -> fields?.let { ItemEditor(it, state.editor?.detail, state.editor?.changedElsewhere.orEmpty(), state.pendingEditorAttachments, session) }
                         ?: state.history?.let { HistoryList(it, session) }
                         ?: state.deleted?.let { DeletedList(it, session) }
@@ -329,9 +347,15 @@ fun VaultScreen(
                         ?: state.cxfImport.takeIf { it }?.let { CxfImportScreen(state, session) }
                         ?: state.cxfExport.takeIf { it }?.let { CxfExportScreen(state, session) }
                         ?: state.remoteBrowsers.takeIf { it }?.let { RemoteBrowsersScreen(state, session) }
-                        ?: state.detail?.let { Detail(it, state.attention[it.id].orEmpty(), session) }
+                        ?: state.detail?.let { Detail(it, state.attention[it.id].orEmpty(), state.slots, state.activeSlotId, session) }
                         ?: if (place.settings) {
-                            SettingsScreen(state, session, place)
+                            SettingsScreen(
+                                state = state,
+                                session = session,
+                                place = place,
+                                onAddVault = { addVaultOpen = true },
+                                onManageVault = { manageSlot = it },
+                            )
                         } else if (place.generator) {
                             GeneratorScreen(session, place)
                         } else {
@@ -351,8 +375,45 @@ fun VaultScreen(
         }
         if (state.screen == Screen.UNLOCKED) {
             state.remoteRequest?.takeIf { !it.locked }?.let { request ->
-                RemoteBrowserRequestDialog(request = request, session = session)
+                RemoteBrowserRequestDialog(
+                    request = request,
+                    vaultName = state.remoteRequestVaultName.takeIf { state.slots.size > 1 },
+                    vaultColor = state.remoteRequestBadgeColor,
+                    session = session,
+                )
             }
+        }
+        if (addVaultOpen) {
+            AddVaultDialog(
+                existingCount = state.slots.size,
+                onDismiss = { addVaultOpen = false },
+                onCreate = { name, color ->
+                    addVaultOpen = false
+                    place.settings = false
+                    session.createSlot(name, color)
+                },
+            )
+        }
+        manageSlot?.let { target ->
+            val current = state.slots.firstOrNull { it.slotId == target.slotId } ?: target
+            ManageVaultDialog(
+                slot = current,
+                canRemove = state.slots.size > 1,
+                onDismiss = { manageSlot = null },
+                onSave = { name, color ->
+                    manageSlot = null
+                    session.renameSlot(current.slotId, name, color)
+                },
+                onLock = {
+                    manageSlot = null
+                    session.lockSlot(current.slotId)
+                },
+                onRemove = {
+                    manageSlot = null
+                    place.settings = false
+                    session.removeSlot(current.slotId)
+                },
+            )
         }
     }
 }
@@ -942,13 +1003,68 @@ private fun GeneratorScreen(session: VaultSession, place: ListPlace) {
 
 /** What the list's toolbar and the old bottom of the list held: the phone's own settings. */
 @Composable
-private fun SettingsScreen(state: UiState, session: VaultSession, place: ListPlace) {
+private fun SettingsScreen(
+    state: UiState,
+    session: VaultSession,
+    place: ListPlace,
+    onAddVault: () -> Unit,
+    onManageVault: (VaultSlotUi) -> Unit,
+) {
     BackHandler { place.settings = false }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TextButton(onClick = { place.settings = false }, modifier = Modifier.testTag("back")) { Text(tr("‹ All items")) }
+        SectionLabel(tr("Vault workspaces"))
+        CardRows(
+            buildList {
+                state.slots.forEach { slot ->
+                    add {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onManageVault(slot) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("vault-setting:${slot.slotId}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            VaultDot(slot.badgeColor, size = 10.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    slot.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (slot.active) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                val status = when (slot.screen) {
+                                    Screen.UNLOCKED -> {
+                                        val c = slot.itemCount ?: 0
+                                        if (c == 1) tr("Unlocked · {count} item", "count" to c)
+                                        else tr("Unlocked · {count} items", "count" to c)
+                                    }
+                                    Screen.LOCKED -> tr("Locked")
+                                    Screen.NO_VAULT, Screen.JOINING -> tr("Not joined yet")
+                                    Screen.REMOVED -> tr("Removed")
+                                    else -> tr("Unavailable")
+                                }
+                                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Chevron()
+                        }
+                    }
+                }
+                if (state.slots.size < 8) {
+                    add {
+                        SettingRow(
+                            tr("Add vault"),
+                            tr("Join another independent vault on this phone (up to 8)"),
+                            Modifier.clickable(onClick = onAddVault).testTag("settings-add-vault"),
+                        ) { Chevron() }
+                    }
+                }
+            },
+        )
         SectionLabel(tr("Vault"))
         CardRows(
             listOf(
@@ -1423,8 +1539,15 @@ private fun formatAttachmentSize(bytes: ULong): String {
 }
 
 @Composable
-private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSession) {
+private fun Detail(
+    detail: ItemDetail,
+    attention: List<String>,
+    slots: List<VaultSlotUi>,
+    activeSlotId: String,
+    session: VaultSession,
+) {
     var confirmingDelete by remember(detail.id) { mutableStateOf(false) }
+    var transferOpen by remember(detail.id) { mutableStateOf(false) }
     var removing by remember(detail.id) { mutableStateOf<PasskeyDetail?>(null) }
     var removingAttachment by remember(detail.id) { mutableStateOf<AttachmentSummary?>(null) }
     val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1488,6 +1611,24 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                 Button(onClick = { session.startEdit(detail) }, modifier = Modifier.weight(1f).height(48.dp).testTag("edit")) { Text(tr("Edit")) }
                 OutlinedButton(onClick = { confirmingDelete = true }, modifier = Modifier.weight(1f).height(48.dp).testTag("delete")) { Text(tr("Delete…")) }
             }
+            if (slots.size > 1) {
+                OutlinedButton(
+                    onClick = { transferOpen = true },
+                    modifier = Modifier.fillMaxWidth().height(44.dp).testTag("transfer-item"),
+                ) { Text(tr("Move / Copy to another vault")) }
+            }
+        }
+        if (transferOpen) {
+            TransferItemDialog(
+                detail = detail,
+                sourceSlotId = activeSlotId,
+                slots = slots,
+                onDismiss = { transferOpen = false },
+                onConfirm = { destSlotId, moveItem ->
+                    transferOpen = false
+                    session.copyOrMoveItem(detail, destSlotId, moveItem)
+                },
+            )
         }
         // Group primary fields into one cohesive record card, matching Desktop and iOS.
         val primaryRows = buildList<@Composable () -> Unit> {
@@ -3173,7 +3314,12 @@ private fun RemoteBrowsersScreen(state: UiState, session: VaultSession) {
 
 /** Approval dialog shown when a paired Track 1 remote browser asks to fill a page. */
 @Composable
-private fun RemoteBrowserRequestDialog(request: RemoteBrowserRequest, session: VaultSession) {
+private fun RemoteBrowserRequestDialog(
+    request: RemoteBrowserRequest,
+    vaultName: String?,
+    vaultColor: String?,
+    session: VaultSession,
+) {
     var signupTitle by remember(request.requestId) { mutableStateOf(request.origin.removePrefix("https://")) }
     var signupUsername by remember(request.requestId) { mutableStateOf("") }
     var generatedPassword by remember(request.requestId) {
@@ -3186,16 +3332,21 @@ private fun RemoteBrowserRequestDialog(request: RemoteBrowserRequest, session: V
     AlertDialog(
         onDismissRequest = { session.denyRemoteBrowserRequest(request.requestId) },
         title = {
-            Text(
-                when (request.kind) {
-                    RemoteBrowserKind.LOGIN -> tr("Remote login request")
-                    RemoteBrowserKind.SIGNUP -> tr("Remote password request")
-                    RemoteBrowserKind.CARD -> tr("Remote card request")
-                    RemoteBrowserKind.IDENTITY -> tr("Remote identity request")
-                    RemoteBrowserKind.PASSKEY_CREATE -> tr("Remote passkey creation")
-                    RemoteBrowserKind.PASSKEY_GET -> tr("Remote passkey sign-in")
-                },
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    when (request.kind) {
+                        RemoteBrowserKind.LOGIN -> tr("Remote login request")
+                        RemoteBrowserKind.SIGNUP -> tr("Remote password request")
+                        RemoteBrowserKind.CARD -> tr("Remote card request")
+                        RemoteBrowserKind.IDENTITY -> tr("Remote identity request")
+                        RemoteBrowserKind.PASSKEY_CREATE -> tr("Remote passkey creation")
+                        RemoteBrowserKind.PASSKEY_GET -> tr("Remote passkey sign-in")
+                    },
+                )
+                if (!vaultName.isNullOrBlank()) {
+                    VaultBadge(vaultName, vaultColor ?: "cobalt")
+                }
+            }
         },
         text = {
             Column(
@@ -3369,6 +3520,271 @@ private fun RemoteBrowserRequestDialog(request: RemoteBrowserRequest, session: V
                 onClick = { session.denyRemoteBrowserRequest(request.requestId) },
                 modifier = Modifier.testTag("remote-deny"),
             ) { Text(tr("Deny")) }
+        },
+    )
+}
+
+/** Compact horizontal vault switcher strip shown when 2+ vaults are configured. */
+@Composable
+private fun VaultSwitcherStrip(
+    slots: List<VaultSlotUi>,
+    onSelect: (VaultSlotUi) -> Unit,
+    onManage: (VaultSlotUi) -> Unit,
+    onAdd: () -> Unit,
+) {
+    val active = slots.firstOrNull { it.active }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("vault-switcher"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        slots.forEach { slot ->
+            val label = when (slot.screen) {
+                Screen.UNLOCKED -> "${slot.name} (${slot.itemCount ?: 0})"
+                Screen.LOCKED -> "${slot.name} · ${tr("Locked")}"
+                Screen.NO_VAULT, Screen.JOINING -> "${slot.name} · ${tr("Setup")}"
+                else -> slot.name
+            }
+            FilterChip(
+                selected = slot.active,
+                onClick = { if (slot.active) onManage(slot) else onSelect(slot) },
+                leadingIcon = { VaultDot(slot.badgeColor, size = 8.dp) },
+                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.testTag("vault-chip:${slot.slotId}"),
+            )
+        }
+        if (slots.size < 8) {
+            OutlinedButton(
+                onClick = onAdd,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("add-vault-chip"),
+            ) { Text("+ ${tr("Add vault")}") }
+        }
+        if (active != null) {
+            TextButton(
+                onClick = { onManage(active) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("manage-active-vault"),
+            ) { Text(tr("Manage")) }
+        }
+    }
+}
+
+@Composable
+private fun ColorPaletteRow(selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        VAULT_BADGE_COLOR_KEYS.forEach { key ->
+            val dot = vaultBadgeDotColor(key)
+            val isSelected = selected == key
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) dot.copy(alpha = 0.25f) else Color.Transparent)
+                    .clickable { onSelect(key) }
+                    .testTag("vault-color:$key"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(if (isSelected) 18.dp else 14.dp).background(dot, CircleShape))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddVaultDialog(
+    existingCount: Int,
+    onDismiss: () -> Unit,
+    onCreate: (String, String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var color by remember { mutableStateOf(VAULT_BADGE_COLOR_KEYS[existingCount % VAULT_BADGE_COLOR_KEYS.size]) }
+    val trimmed = name.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Add vault")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    tr("Each vault has its own encrypted file, password, and synced devices. After creating a slot, scan or paste an invitation from your computer to join it."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 64) name = it },
+                    label = { Text(tr("Vault name")) },
+                    placeholder = { Text(tr("e.g. Work, Finance, Family")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("vault-name-input"),
+                )
+                Text(tr("Badge color"), style = MaterialTheme.typography.labelMedium)
+                ColorPaletteRow(selected = color, onSelect = { color = it })
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(trimmed, color) },
+                enabled = trimmed.isNotEmpty(),
+                modifier = Modifier.testTag("confirm-add-vault"),
+            ) { Text(tr("Create slot")) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
+        },
+    )
+}
+
+@Composable
+private fun ManageVaultDialog(
+    slot: VaultSlotUi,
+    canRemove: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onLock: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var name by remember(slot.slotId) { mutableStateOf(slot.name) }
+    var color by remember(slot.slotId) { mutableStateOf(slot.badgeColor) }
+    var confirmingRemove by remember(slot.slotId) { mutableStateOf(false) }
+    val trimmed = name.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Manage vault")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 64) name = it },
+                    label = { Text(tr("Vault name")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("manage-vault-name"),
+                )
+                Text(tr("Badge color"), style = MaterialTheme.typography.labelMedium)
+                ColorPaletteRow(selected = color, onSelect = { color = it })
+                if (slot.screen == Screen.UNLOCKED) {
+                    OutlinedButton(
+                        onClick = onLock,
+                        modifier = Modifier.fillMaxWidth().testTag("lock-this-vault"),
+                    ) { Text(tr("Lock this vault")) }
+                }
+                HorizontalDivider()
+                if (!canRemove) {
+                    Text(
+                        tr("At least one vault must remain on this phone."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (!confirmingRemove) {
+                    OutlinedButton(
+                        onClick = { confirmingRemove = true },
+                        modifier = Modifier.fillMaxWidth().testTag("remove-vault"),
+                    ) { Text(tr("Remove vault"), color = MaterialTheme.colorScheme.error) }
+                } else {
+                    Text(
+                        tr("Remove “{name}” from this phone? Your other synced devices keep their own copies.", "name" to slot.name),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { confirmingRemove = false }, modifier = Modifier.weight(1f)) { Text(tr("Cancel")) }
+                        Button(
+                            onClick = onRemove,
+                            modifier = Modifier.weight(1f).testTag("confirm-remove-vault"),
+                        ) { Text(tr("Remove")) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(trimmed, color) },
+                enabled = trimmed.isNotEmpty(),
+                modifier = Modifier.testTag("save-vault-changes"),
+            ) { Text(tr("Save")) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
+        },
+    )
+}
+
+@Composable
+private fun TransferItemDialog(
+    detail: ItemDetail,
+    sourceSlotId: String,
+    slots: List<VaultSlotUi>,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Boolean) -> Unit,
+) {
+    val others = slots.filter { it.slotId != sourceSlotId }
+    val unlocked = others.filter { it.screen == Screen.UNLOCKED }
+    var moveItem by remember(detail.id) { mutableStateOf(false) }
+    var destSlotId by remember(detail.id) { mutableStateOf(unlocked.firstOrNull()?.slotId ?: "") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Move or copy item")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    tr("Secrets and encrypted attachments are re-encrypted directly inside the native vault for the destination vault."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !moveItem,
+                        onClick = { moveItem = false },
+                        label = { Text(tr("Copy")) },
+                        modifier = Modifier.weight(1f).testTag("transfer-mode-copy"),
+                    )
+                    FilterChip(
+                        selected = moveItem,
+                        onClick = { moveItem = true },
+                        label = { Text(tr("Move")) },
+                        modifier = Modifier.weight(1f).testTag("transfer-mode-move"),
+                    )
+                }
+                Text(tr("Destination vault"), style = MaterialTheme.typography.labelMedium)
+                others.forEach { slot ->
+                    val ready = slot.screen == Screen.UNLOCKED
+                    FilterChip(
+                        selected = destSlotId == slot.slotId,
+                        onClick = { if (ready) destSlotId = slot.slotId },
+                        enabled = ready,
+                        leadingIcon = { VaultDot(slot.badgeColor, size = 8.dp) },
+                        label = {
+                            Text(
+                                if (ready) slot.name else "${slot.name} · ${tr("Locked")}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("transfer-dest:${slot.slotId}"),
+                    )
+                }
+                if (unlocked.isEmpty()) {
+                    Text(
+                        tr("Unlock another vault first to copy or move this item into it."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(destSlotId, moveItem) },
+                enabled = destSlotId.isNotEmpty(),
+                modifier = Modifier.testTag("confirm-transfer-item"),
+            ) { Text(if (moveItem) tr("Move item") else tr("Copy item")) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
         },
     )
 }

@@ -25,7 +25,6 @@ use tauri::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
-    sync::Mutex,
     time::timeout,
 };
 
@@ -46,22 +45,19 @@ fn shell(dir: &Path, home: &Path, host: Option<PathBuf>) -> App<MockRuntime> {
     let path = dir.join("vault.sqlite3");
     let network =
         network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+    let browser = browser::Browser::with(&path, Some(home.to_owned()), host);
+    let rows_seen = crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+        crate::rows_seen::MemoryRowsSeen::default(),
+    ));
     mock_builder()
-        .manage(AppState {
-            vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-            archive: Mutex::new(None),
-            browser: browser::Browser::with(&path, Some(home.to_owned()), host),
+        .manage(AppState::for_single_slot_test(
+            Vault::open(&path).ok(),
             path,
             network,
-            chosen_backup: std::sync::Mutex::new(None),
-            pending_attachments: crate::attachments::PendingAttachments::default(),
-            import: Mutex::new(None),
-            rows_seen: crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
-                crate::rows_seen::MemoryRowsSeen::default(),
-            )),
-            health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-            biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-        })
+            browser,
+            rows_seen,
+            crate::biometric::BiometricUnlock::disabled_for_tests(),
+        ))
         .build(mock_context(noop_assets()))
         .unwrap()
 }
@@ -76,7 +72,7 @@ fn login(title: &str, address: &str) -> Item {
 
 async fn unlock(app: &AppHandle<MockRuntime>) {
     let state = app.state::<AppState>();
-    let mut vault = state.vault.lock().await;
+    let mut vault = state.active_slot().vault.clone().lock_owned().await;
     vault.as_mut().unwrap().unlock(PASSWORD).unwrap();
 }
 
@@ -251,6 +247,7 @@ fn a_request_from_the_browser_waits_in_the_app_for_the_owners_choice() {
                     "first".into(),
                     exact.id.clone(),
                     "00".repeat(16),
+                    None,
                     handle.state(),
                     handle.clone()
                 )
@@ -288,6 +285,7 @@ fn a_request_from_the_browser_waits_in_the_app_for_the_owners_choice() {
                         "first".into(),
                         item.id.clone(),
                         first_unlock.clone(),
+                        None,
                         handle.state(),
                         handle.clone()
                     )
@@ -301,12 +299,15 @@ fn a_request_from_the_browser_waits_in_the_app_for_the_owners_choice() {
 
         // The vault locks before the owner's choice arrives: nothing is
         // sent, also after unlocking again.
-        crate::lock_vault(handle.state()).await.unwrap();
+        crate::lock_vault(handle.state(), handle.clone())
+            .await
+            .unwrap();
         let choose = |session: String| {
             browser::approve_fill(
                 "first".into(),
                 exact.id.clone(),
                 session,
+                None,
                 handle.state(),
                 handle.clone(),
             )
@@ -362,6 +363,7 @@ fn a_request_from_the_browser_waits_in_the_app_for_the_owners_choice() {
                     "third".into(),
                     exact.id.clone(),
                     second_unlock,
+                    None,
                     handle.state(),
                     handle.clone()
                 )
@@ -452,7 +454,16 @@ fn a_card_request_shows_its_documents_and_cards_and_sends_the_card_chosen() {
         );
         assert_eq!(
             sent["card"]["cards"],
-            serde_json::json!([{ "id": visa.id, "title": "Visa", "brand": "Visa", "ending": "1111" }])
+            serde_json::json!([{
+                "id": visa.id,
+                "title": "Visa",
+                "brand": "Visa",
+                "ending": "1111",
+                "slotId": "default",
+                "vaultName": "Personal",
+                "vaultColor": "cobalt",
+                "session": shown.session.clone().unwrap(),
+            }])
         );
         let text = sent.to_string();
         assert!(
@@ -467,6 +478,7 @@ fn a_card_request_shows_its_documents_and_cards_and_sends_the_card_chosen() {
                     "card".into(),
                     bank.id.clone(),
                     unlock.clone(),
+                    None,
                     handle.state(),
                     handle.clone()
                 )
@@ -478,6 +490,7 @@ fn a_card_request_shows_its_documents_and_cards_and_sends_the_card_chosen() {
             "card".into(),
             visa.id.clone(),
             unlock,
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -579,6 +592,7 @@ fn a_pages_passkey_is_made_once_the_owner_is_verified_and_a_sign_in_without_one_
                 None,
                 password.map(Into::into),
                 false,
+                None,
                 handle.state(),
                 handle.clone(),
             )
@@ -601,7 +615,7 @@ fn a_pages_passkey_is_made_once_the_owner_is_verified_and_a_sign_in_without_one_
         until_idle(&handle).await;
         {
             let state = handle.state::<AppState>();
-            let vault = state.vault.lock().await;
+            let vault = state.active_slot().vault.clone().lock_owned().await;
             let held = vault
                 .as_ref()
                 .unwrap()
@@ -632,6 +646,7 @@ fn a_pages_passkey_is_made_once_the_owner_is_verified_and_a_sign_in_without_one_
             Some(chosen),
             None,
             false,
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -678,6 +693,7 @@ fn a_device_without_a_vault_shows_the_request_and_can_only_deny_it() {
                     "first".into(),
                     "anything".into(),
                     "00".repeat(16),
+                    None,
                     handle.state(),
                     handle.clone()
                 )
@@ -1002,23 +1018,20 @@ fn browser_approval_cooldown_rejects_premature_clickjacking_approval() {
     let home = dir.path().join("home");
     let network =
         network::Network::open(&path, std::sync::Arc::new(osm_vault_peer::NoKeystore)).unwrap();
+    let browser =
+        browser::Browser::with(&path, Some(home), None).with_cooldown(Duration::from_millis(120));
+    let rows_seen = crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
+        crate::rows_seen::MemoryRowsSeen::default(),
+    ));
     let app = mock_builder()
-        .manage(AppState {
-            vault: Arc::new(Mutex::new(Vault::open(&path).ok())),
-            archive: Mutex::new(None),
-            browser: browser::Browser::with(&path, Some(home), None)
-                .with_cooldown(Duration::from_millis(120)),
+        .manage(AppState::for_single_slot_test(
+            Vault::open(&path).ok(),
             path,
             network,
-            chosen_backup: std::sync::Mutex::new(None),
-            pending_attachments: crate::attachments::PendingAttachments::default(),
-            import: Mutex::new(None),
-            rows_seen: crate::rows_seen::Checkpoint::new(std::sync::Arc::new(
-                crate::rows_seen::MemoryRowsSeen::default(),
-            )),
-            health_budget: std::sync::Mutex::new(crate::HealthBudget::default()),
-            biometric: crate::biometric::BiometricUnlock::disabled_for_tests(),
-        })
+            browser,
+            rows_seen,
+            crate::biometric::BiometricUnlock::disabled_for_tests(),
+        ))
         .build(mock_context(noop_assets()))
         .unwrap();
     let handle = app.handle().clone();
@@ -1039,6 +1052,7 @@ fn browser_approval_cooldown_rejects_premature_clickjacking_approval() {
                     "cooldown-1".into(),
                     item_id.clone(),
                     session.clone(),
+                    None,
                     handle.state(),
                     handle.clone(),
                 )
@@ -1051,6 +1065,7 @@ fn browser_approval_cooldown_rejects_premature_clickjacking_approval() {
             "cooldown-1".into(),
             item_id,
             session,
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1119,6 +1134,7 @@ fn other_logins_are_grouped_by_site_and_can_be_filled_or_created_explicitly() {
                     "sub-1".into(),
                     same_site_id.clone(),
                     session.clone(),
+                    None,
                     handle.state(),
                     handle.clone(),
                 )
@@ -1133,6 +1149,7 @@ fn other_logins_are_grouped_by_site_and_can_be_filled_or_created_explicitly() {
                     "sub-1".into(),
                     note_id,
                     session.clone(),
+                    None,
                     handle.state(),
                     handle.clone(),
                 )
@@ -1145,6 +1162,7 @@ fn other_logins_are_grouped_by_site_and_can_be_filled_or_created_explicitly() {
             "sub-1".into(),
             same_site_id,
             session.clone(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1168,6 +1186,7 @@ fn other_logins_are_grouped_by_site_and_can_be_filled_or_created_explicitly() {
             "Signup Site".into(),
             "new@example.org".into(),
             "FreshStrong#92!Pass".into(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1232,6 +1251,7 @@ fn fill_reports_totp_and_auto_copies_when_enabled() {
             "totp-1".into(),
             with_totp_id.clone(),
             shown.session.clone().unwrap(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1250,6 +1270,7 @@ fn fill_reports_totp_and_auto_copies_when_enabled() {
             "totp-2".into(),
             without_totp_id,
             shown.session.clone().unwrap(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1268,6 +1289,7 @@ fn fill_reports_totp_and_auto_copies_when_enabled() {
             "totp-3".into(),
             with_totp_id,
             shown.session.clone().unwrap(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1329,6 +1351,7 @@ fn signup_request_creates_updates_and_preserves_origin_boundaries() {
             "Fresh".into(),
             "new@fresh.example".into(),
             "Generated!Pass#2026".into(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1357,6 +1380,7 @@ fn signup_request_creates_updates_and_preserves_origin_boundaries() {
             other_id,
             shown.session.clone().unwrap(),
             "Rotated!Pass#2026".into(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1369,6 +1393,7 @@ fn signup_request_creates_updates_and_preserves_origin_boundaries() {
             existing_id.clone(),
             shown.session.clone().unwrap(),
             "Rotated!Pass#2026".into(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1382,7 +1407,7 @@ fn signup_request_creates_updates_and_preserves_origin_boundaries() {
 
         // Verify the vault stored both items and kept the old password in history.
         let state = handle.state::<AppState>();
-        let vault = state.vault.lock().await;
+        let vault = state.active_slot().vault.clone().lock_owned().await;
         let vault = vault.as_ref().unwrap();
         assert_eq!(
             vault.get(&created_id).unwrap().item.password,
@@ -1461,6 +1486,7 @@ fn identity_request_releases_only_asked_non_secret_fields_and_never_government_i
             "id-fill-1".into(),
             login_id,
             shown.session.clone().unwrap(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1473,6 +1499,7 @@ fn identity_request_releases_only_asked_non_secret_fields_and_never_government_i
             "id-fill-1".into(),
             identity_id,
             shown.session.clone().unwrap(),
+            None,
             handle.state(),
             handle.clone(),
         )
@@ -1492,5 +1519,177 @@ fn identity_request_releases_only_asked_non_secret_fields_and_never_government_i
         assert!(!wire.contains("123-45-6789"));
         assert!(!wire.contains("P-987654"));
         assert!(!wire.contains("DL-55555"));
+    });
+}
+
+#[test]
+fn multi_vault_autofill_unifies_unlocked_slots_hints_locked_and_targets_explicit_slot() {
+    let dir = folder();
+    let app = shell(dir.path(), dir.path(), None);
+    let handle = app.handle().clone();
+    let folder = dir.path().to_owned();
+
+    tauri::async_runtime::block_on(async move {
+        browser::start(&handle);
+        let state = handle.state::<AppState>();
+
+        // Slot 1: Personal (default, unlocked) with a GitHub login.
+        crate::create_vault(PASSWORD.into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        let personal_login_id = {
+            let slot = state.active_slot();
+            let mut guard = slot.vault.lock().await;
+            let mut item = login("Personal GH", "https://github.com");
+            item.username = "personal@example.test".into();
+            item.password = "personal-pw".into();
+            let id = item.id.clone();
+            guard.as_mut().unwrap().put(item).unwrap();
+            id
+        };
+
+        // Slot 2: Work (unlocked) with its own GitHub login.
+        let work = crate::workspaces::create_vault_slot(
+            "Work".into(),
+            Some("emerald".into()),
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        crate::create_vault("work-password-123".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        let work_login_id = {
+            let slot = state.slot(&work.slot_id).unwrap();
+            let mut guard = slot.vault.lock().await;
+            let mut item = login("Work GH", "https://github.com");
+            item.username = "work@corp.test".into();
+            item.password = "work-pw-secret".into();
+            let id = item.id.clone();
+            guard.as_mut().unwrap().put(item).unwrap();
+            id
+        };
+
+        // Slot 3: Finance (configured, then LOCKED) with its own GitHub login that must NOT be searched.
+        let finance = crate::workspaces::create_vault_slot(
+            "Finance".into(),
+            Some("amber".into()),
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        crate::create_vault("finance-password-789".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+        {
+            let slot = state.slot(&finance.slot_id).unwrap();
+            let mut guard = slot.vault.lock().await;
+            guard
+                .as_mut()
+                .unwrap()
+                .put(login("Finance GH", "https://github.com"))
+                .unwrap();
+        }
+        crate::workspaces::lock_vault_slot(finance.slot_id.clone(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+
+        // Switch active slot back to Personal while Work remains unlocked.
+        crate::workspaces::select_vault_slot("default".into(), state.clone(), handle.clone())
+            .await
+            .unwrap();
+
+        // Browser asks to fill https://github.com -> unified candidates from Personal + Work, locked_vault_count == 1.
+        let mut host = Host::bring(&folder, &request("mv-fill-1", "https://github.com")).await;
+        assert_eq!(host.next().await, waiting("mv-fill-1"));
+        let shown = asked(&handle, "mv-fill-1").await;
+        assert_eq!(shown.locked_vault_count, 1);
+        assert_eq!(shown.unlocked_vaults.len(), 2);
+        assert_eq!(shown.default_target_slot_id.as_deref(), Some("default"));
+        assert_eq!(shown.logins.len(), 2);
+        assert_eq!(shown.logins[0].id, personal_login_id);
+        assert_eq!(shown.logins[0].vault_name, "Personal");
+        assert_eq!(shown.logins[1].id, work_login_id);
+        assert_eq!(shown.logins[1].vault_name, "Work");
+        assert_eq!(shown.logins[1].vault_color, "emerald");
+
+        // Approve Work's login directly while Personal is the active workspace.
+        let work_candidate = &shown.logins[1];
+        browser::approve_fill(
+            "mv-fill-1".into(),
+            work_candidate.id.clone(),
+            work_candidate.session.clone(),
+            Some(work_candidate.slot_id.clone()),
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        let Some(Response::FillReply(reply)) = host.answer().await else {
+            panic!("expected FillReply");
+        };
+        assert_eq!(reply.username, "work@corp.test");
+        assert_eq!(reply.password, "work-pw-secret");
+        // Browser wire protocol must leak ZERO vault names or slot IDs.
+        let wire = serde_json::to_string(&reply).unwrap();
+        assert!(!wire.contains("Work"));
+        assert!(!wire.contains("Personal"));
+        assert!(!wire.contains(&work.slot_id));
+
+        // Explicit target vault selection on approve_new_login saves into Work (not active Personal).
+        let mut host =
+            Host::bring(&folder, &request("mv-new-1", "https://jira.corp.example")).await;
+        assert_eq!(host.next().await, waiting("mv-new-1"));
+        let shown = asked(&handle, "mv-new-1").await;
+        let work_choice = shown
+            .unlocked_vaults
+            .iter()
+            .find(|v| v.slot_id == work.slot_id)
+            .unwrap();
+        let created_id = browser::approve_new_login(
+            "mv-new-1".into(),
+            work_choice.session.clone(),
+            "Corp Jira".into(),
+            "dev@corp.example".into(),
+            "Jira!Strong#9922".into(),
+            Some(work.slot_id.clone()),
+            state.clone(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(host.answer().await, Some(Response::FillReply(_))));
+
+        {
+            let personal_guard = state
+                .slot("default")
+                .unwrap()
+                .vault
+                .clone()
+                .lock_owned()
+                .await;
+            assert!(personal_guard.as_ref().unwrap().get(&created_id).is_err());
+            let work_guard = state
+                .slot(&work.slot_id)
+                .unwrap()
+                .vault
+                .clone()
+                .lock_owned()
+                .await;
+            assert_eq!(
+                work_guard
+                    .as_ref()
+                    .unwrap()
+                    .get(&created_id)
+                    .unwrap()
+                    .item
+                    .title,
+                "Corp Jira"
+            );
+        }
+
+        network::close_all(&handle).await;
     });
 }

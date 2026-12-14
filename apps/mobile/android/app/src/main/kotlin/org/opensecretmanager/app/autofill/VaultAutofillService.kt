@@ -18,6 +18,7 @@ import android.service.autofill.SaveRequest
 import android.view.autofill.AutofillId
 import android.widget.RemoteViews
 import java.util.concurrent.atomic.AtomicInteger
+import org.opensecretmanager.app.AttributedItem
 import org.opensecretmanager.app.VaultApp
 import org.opensecretmanager.app.cardLine
 import org.opensecretmanager.vault.ItemSummary
@@ -85,59 +86,61 @@ class VaultAutofillService : AutofillService() {
         }
         val codeOnly = form.codeOnly
         val strip = if (Build.VERSION.SDK_INT >= 30) request.inlineSuggestionsRequest?.let { Strip(this, it) } else null
-        val respond = { logins: List<ItemSummary>? ->
+        val multiVault = session().state.value.slots.size > 1
+        val respond = { result: Pair<List<AttributedItem>, Int>? ->
+            val logins = result?.first
             val response = FillResponse.Builder()
             val offers = mutableListOf<Dataset>()
-            // The same entry in the list and, if the keyboard asks, in its
-            // strip, where the app's icon names the app and a short title
-            // ([inStrip]) is not cut off.
-            val add = { title: String, subtitle: String?, inStrip: String, item: String? ->
+            val add = { title: String, subtitle: String?, inStrip: String, item: String?, slotId: String? ->
                 val inline = if (Build.VERSION.SDK_INT >= 30) strip?.entry(offers.size, inStrip, subtitle) else null
-                offers += offer(form, entry(this, title, subtitle), inline, item)
+                offers += offer(form, entry(this, title, subtitle), inline, item, slotId)
             }
-            // A password made for a new account or a change of password: it
-            // tells nothing of the vault, so it is offered locked too.
             val generating = form.newPasswords.isNotEmpty()
             if (generating) {
                 val inline = if (Build.VERSION.SDK_INT >= 30) strip?.entry(offers.size, "Make a strong password") else null
                 offers += generateOffer(form, entry(this, "Open Secret Manager · make a strong password"), inline)
             }
             if (logins == null) {
-                add("Open Secret Manager · unlock to fill", null, "Unlock to fill", null)
+                add("Open Secret Manager · unlock to fill", null, "Unlock to fill", null, null)
             } else {
-                // Room left in the strip for the last entry, and the one to make a password.
                 val kept = if (generating) 2 else 1
                 val listed = if (Build.VERSION.SDK_INT >= 30 && strip != null) minOf(MAX_LOGINS, strip.room - kept) else MAX_LOGINS
-                logins.take(listed.coerceAtLeast(0)).forEach { add(it.title, it.username, it.title, it.id) }
-                // The fill screen, for the rest, or for choosing a login for an app.
+                logins.take(listed.coerceAtLeast(0)).forEach { entry ->
+                    val sub = when {
+                        multiVault && entry.item.username.isNotBlank() -> "${entry.item.username} · [${entry.vaultName}]"
+                        multiVault -> "[${entry.vaultName}]"
+                        else -> entry.item.username
+                    }
+                    add(entry.item.title, sub, entry.item.title, entry.item.id, entry.slotId)
+                }
                 val (more, inStrip) = when {
                     logins.isNotEmpty() -> "Open Secret Manager…" to "Open Secret Manager…"
                     requester is Requester.App -> "Open Secret Manager · choose a login…" to "Choose a login…"
                     codeOnly -> "Open Secret Manager · no code for this site" to "No code for this site"
                     else -> "Open Secret Manager · no login for this site" to "No login for this site"
                 }
-                add(more, null, inStrip, null)
+                add(more, null, inStrip, null, null)
             }
             offers.forEach(response::addDataset)
             (saveInfo(form, usernameEarlier) ?: delayedSave(form))?.let(response::setSaveInfo)
             callback.onSuccess(response.build())
         }
-        // What a fill would offer, if the vault is unlocked.
-        session().offered(requester.asked(), form.asks, respond)
+        // Unified multi-vault lookup across all unlocked vaults (null if none unlocked).
+        session().offeredWithVault(requester.asked(), form.asks, respond)
     }
 
     private fun session() = (application as VaultApp).session
 
-    /**
-     * An entry with no values, locked: choosing it opens the fill screen,
-     * whose result fills the form at once. With [item], the login chosen in
-     * the list, which the screen fills without showing itself if the vault
-     * is still unlocked. [inline]: the entry for the keyboard's strip, if it
-     * has one.
-     */
-    private fun offer(form: Form, presentation: RemoteViews, inline: InlinePresentation?, item: String?): Dataset {
+    private fun offer(
+        form: Form,
+        presentation: RemoteViews,
+        inline: InlinePresentation?,
+        item: String?,
+        slotId: String? = null,
+    ): Dataset {
         val intent = Intent(this, FillActivity::class.java).putExtras(form.toBundle())
         item?.let { intent.putExtra(FillActivity.ITEM, it) }
+        slotId?.let { intent.putExtra(FillActivity.SLOT_ID, it) }
         // Mutable: the system adds the screen's structure to it.
         val sender = PendingIntent.getActivity(
             this,
@@ -183,30 +186,42 @@ class VaultAutofillService : AutofillService() {
      */
     private fun offerCards(request: FillRequest, card: CardForm, callback: FillCallback) {
         val strip = if (Build.VERSION.SDK_INT >= 30) request.inlineSuggestionsRequest?.let { Strip(this, it) } else null
-        session().offeredCards { cards ->
+        val multiVault = session().state.value.slots.size > 1
+        session().offeredCardsWithVault { result ->
+            val cards = result?.first
             val response = FillResponse.Builder()
             val offers = mutableListOf<Dataset>()
-            val add = { title: String, subtitle: String?, inStrip: String, item: String? ->
+            val add = { title: String, subtitle: String?, inStrip: String, item: String?, slotId: String? ->
                 val inline = if (Build.VERSION.SDK_INT >= 30) strip?.entry(offers.size, inStrip, subtitle) else null
-                offers += cardOffer(card, entry(this, title, subtitle), inline, item)
+                offers += cardOffer(card, entry(this, title, subtitle), inline, item, slotId)
             }
             if (cards == null) {
-                add("Open Secret Manager · unlock to fill a card", null, "Unlock to fill", null)
+                add("Open Secret Manager · unlock to fill a card", null, "Unlock to fill", null, null)
             } else {
                 val listed = if (Build.VERSION.SDK_INT >= 30 && strip != null) minOf(MAX_LOGINS, strip.room - 1) else MAX_LOGINS
-                cards.take(listed.coerceAtLeast(0)).forEach { add(it.title, cardLine(it.brand, it.cardEnding), it.title, it.id) }
-                if (cards.isEmpty()) add("Open Secret Manager · no card saved", null, "No card saved", null)
-                else add("Open Secret Manager…", null, "Open Secret Manager…", null)
+                cards.take(listed.coerceAtLeast(0)).forEach { entry ->
+                    val base = cardLine(entry.item.brand, entry.item.cardEnding)
+                    val sub = if (multiVault) "$base · [${entry.vaultName}]" else base
+                    add(entry.item.title, sub, entry.item.title, entry.item.id, entry.slotId)
+                }
+                if (cards.isEmpty()) add("Open Secret Manager · no card saved", null, "No card saved", null, null)
+                else add("Open Secret Manager…", null, "Open Secret Manager…", null, null)
             }
             offers.forEach(response::addDataset)
             callback.onSuccess(response.build())
         }
     }
 
-    /** As [offer], for a card form: the card chosen in the list is [item]. */
-    private fun cardOffer(card: CardForm, presentation: RemoteViews, inline: InlinePresentation?, item: String?): Dataset {
+    private fun cardOffer(
+        card: CardForm,
+        presentation: RemoteViews,
+        inline: InlinePresentation?,
+        item: String?,
+        slotId: String? = null,
+    ): Dataset {
         val intent = Intent(this, CardFillActivity::class.java).putExtras(card.toBundle())
         item?.let { intent.putExtra(CardFillActivity.ITEM, it) }
+        slotId?.let { intent.putExtra(CardFillActivity.SLOT_ID, it) }
         val sender = PendingIntent.getActivity(
             this,
             requests.incrementAndGet(),
@@ -221,36 +236,43 @@ class VaultAutofillService : AutofillService() {
         }.build()
     }
 
-    /**
-     * Offers identities for a contact/address form: while locked, "unlock to
-     * fill an identity"; while unlocked, non-conflicted identities by title.
-     * Government ID numbers are never autofilled.
-     */
     private fun offerIdentities(request: FillRequest, identity: IdentityForm, callback: FillCallback) {
         val strip = if (Build.VERSION.SDK_INT >= 30) request.inlineSuggestionsRequest?.let { Strip(this, it) } else null
-        session().offeredIdentities { identities ->
+        val multiVault = session().state.value.slots.size > 1
+        session().offeredIdentitiesWithVault { result ->
+            val identities = result?.first
             val response = FillResponse.Builder()
             val offers = mutableListOf<Dataset>()
-            val add = { title: String, subtitle: String?, inStrip: String, item: String? ->
+            val add = { title: String, subtitle: String?, inStrip: String, item: String?, slotId: String? ->
                 val inline = if (Build.VERSION.SDK_INT >= 30) strip?.entry(offers.size, inStrip, subtitle) else null
-                offers += identityOffer(identity, entry(this, title, subtitle), inline, item)
+                offers += identityOffer(identity, entry(this, title, subtitle), inline, item, slotId)
             }
             if (identities == null) {
-                add("Open Secret Manager · unlock to fill an identity", null, "Unlock to fill", null)
+                add("Open Secret Manager · unlock to fill an identity", null, "Unlock to fill", null, null)
             } else {
                 val listed = if (Build.VERSION.SDK_INT >= 30 && strip != null) minOf(MAX_LOGINS, strip.room - 1) else MAX_LOGINS
-                identities.take(listed.coerceAtLeast(0)).forEach { add(it.title, "Identity", it.title, it.id) }
-                if (identities.isEmpty()) add("Open Secret Manager · no identity saved", null, "No identity saved", null)
-                else add("Open Secret Manager…", null, "Open Secret Manager…", null)
+                identities.take(listed.coerceAtLeast(0)).forEach { entry ->
+                    val sub = if (multiVault) "Identity · [${entry.vaultName}]" else "Identity"
+                    add(entry.item.title, sub, entry.item.title, entry.item.id, entry.slotId)
+                }
+                if (identities.isEmpty()) add("Open Secret Manager · no identity saved", null, "No identity saved", null, null)
+                else add("Open Secret Manager…", null, "Open Secret Manager…", null, null)
             }
             offers.forEach(response::addDataset)
             callback.onSuccess(response.build())
         }
     }
 
-    private fun identityOffer(identity: IdentityForm, presentation: RemoteViews, inline: InlinePresentation?, item: String?): Dataset {
+    private fun identityOffer(
+        identity: IdentityForm,
+        presentation: RemoteViews,
+        inline: InlinePresentation?,
+        item: String?,
+        slotId: String? = null,
+    ): Dataset {
         val intent = Intent(this, IdentityFillActivity::class.java).putExtras(identity.toBundle())
         item?.let { intent.putExtra(IdentityFillActivity.ITEM, it) }
+        slotId?.let { intent.putExtra(IdentityFillActivity.SLOT_ID, it) }
         val sender = PendingIntent.getActivity(
             this,
             requests.incrementAndGet(),

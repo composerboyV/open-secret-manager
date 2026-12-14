@@ -97,6 +97,76 @@ enum OSM {
         case .identity: (Color(light: 0xE7DFF5, dark: 0x29233B), Color(light: 0x4B3878, dark: 0xC1B3DE))
         }
     }
+
+    /// Semantic vault badge color allowlist matching `osm_vault_core::VAULT_BADGE_COLORS`.
+    static let vaultBadgeColorKeys: [String] = [
+        "cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate",
+    ]
+
+    /// Adaptive color for a semantic vault badge key across light and dark appearances.
+    static func vaultDotColor(_ key: String) -> Color {
+        switch key {
+        case "amber": Color(light: 0x9C5E14, dark: 0xE6B46E)
+        case "emerald": Color(light: 0x1F7A4D, dark: 0x68C995)
+        case "rose": Color(light: 0xB52B57, dark: 0xF08CA8)
+        case "violet": Color(light: 0x623EB8, dark: 0xB79CF2)
+        case "teal": Color(light: 0x14767A, dark: 0x5DC4C2)
+        case "coral": Color(light: 0xC24A24, dark: 0xF29674)
+        case "slate": Color(light: 0x526072, dark: 0xA7B2C2)
+        default: Color(light: 0x215DB8, dark: 0x7CB4F8) // cobalt
+        }
+    }
+}
+
+/// Small colored dot identifying a vault workspace.
+struct VaultDot: View {
+    let colorKey: String
+    var size: CGFloat = 9
+
+    var body: some View {
+        Circle()
+            .fill(OSM.vaultDotColor(colorKey))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Compact `[Vault name]` pill badge used in unified multi-vault autofill & remote prompts.
+struct VaultBadge: View {
+    let name: String
+    let colorKey: String
+
+    var body: some View {
+        let dot = OSM.vaultDotColor(colorKey)
+        HStack(spacing: 5) {
+            VaultDot(colorKey: colorKey, size: 7)
+            Text(name)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(dot)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(dot.opacity(0.14), in: Capsule())
+        .overlay(Capsule().stroke(dot.opacity(0.35), lineWidth: 1))
+    }
+}
+
+/// Quiet hint shown when one or more configured vaults are locked during unified autofill.
+struct LockedVaultHint: View {
+    let lockedCount: Int
+
+    var body: some View {
+        if lockedCount > 0 {
+            Text(
+                lockedCount == 1
+                    ? L("1 locked vault not searched")
+                    : L("%d locked vaults not searched", lockedCount)
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("locked-vault-hint")
+        }
+    }
 }
 
 /// The shield with a keyhole, as the app's icon draws it.
