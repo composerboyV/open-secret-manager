@@ -401,5 +401,7 @@
   "popupGenWordsShort": { "message": "단어 수" },
   "popupGenAvoidLookAlike": { "message": "혼동 문자 제외 (0O1lI)" },
   "popupGenCapitalize": { "message": "첫 글자 대문자" },
-  "popupGenIncludeNumber": { "message": "숫자 포함" }
+  "popupGenIncludeNumber": { "message": "숫자 포함" },
+  "vaultAttachmentsLabel": { "message": "첨부 파일" },
+  "vaultAttachmentsDesktopOnlyNote": { "message": "파일은 데스크톱 및 모바일 앱에 암호화되어 보관됩니다. 저장하거나 복사하려면 데스크톱 또는 모바일 앱에서 여세요." }
 }

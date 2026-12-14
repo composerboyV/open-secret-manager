@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+mod attachments;
 mod away;
 mod backup;
 #[cfg(test)]
@@ -1048,6 +1049,8 @@ struct EntryDetail {
     identity: Option<IdentityDetail>,
     /// A login's passkeys, by site and account: never a key.
     passkeys: Vec<PasskeySummary>,
+    /// Encrypted file attachment summaries (never keys or plaintext bytes).
+    attachments: Vec<osm_vault_core::AttachmentSummary>,
     revision: String,
 }
 
@@ -1545,6 +1548,7 @@ async fn get_entry(
             .iter()
             .map(|passkey| passkey.summary())
             .collect(),
+        attachments: vault.attachment_summaries(&id)?,
         revision,
     })
 }
@@ -1652,6 +1656,9 @@ struct VersionSummary {
     /// The fields in which this version differs from the others, by name
     /// only: what the title, username, and website shown do not tell.
     differs: Vec<&'static str>,
+    /// Attachment names and sizes on this version so conflict resolution
+    /// never drops a file unknowingly (never keys or file bytes).
+    attachments: Vec<osm_vault_core::AttachmentRef>,
 }
 
 /// The versions of an item in conflict, as the owner reviews them.
@@ -1692,6 +1699,11 @@ fn version_summaries(
             device: history::short_device(&version.author_device_id),
             this_device: Some(version.author_device_id) == this_device,
             differs: version.item.as_ref().map(differs).unwrap_or_default(),
+            attachments: version
+                .item
+                .as_ref()
+                .map(|item| item.attachments.iter().map(|d| d.reference()).collect())
+                .unwrap_or_default(),
             revision: version.revision.clone(),
         })
         .collect()
@@ -2142,6 +2154,11 @@ pub fn run() {
             create_entry,
             update_entry,
             remove_passkey,
+            attachments::attach_file,
+            attachments::save_attachment,
+            attachments::copy_attachment_text,
+            attachments::remove_attachment,
+            attachments::attachment_storage_bytes,
             delete_entry,
             list_versions,
             resolve_entry,

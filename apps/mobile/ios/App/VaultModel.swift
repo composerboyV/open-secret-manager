@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 
 /// What the app shows.
 enum Screen: Equatable { case opening, noVault, joining, locked, unlocked, removed, unreadable }
@@ -67,6 +68,8 @@ final class VaultModel: ObservableObject {
     @Published private(set) var lastExport: CxfExportSummary?
     /// Temporary private file staged for iOS's document exporter sheet; wiped on completion, cancel, or lock.
     @Published private(set) var exportFileURL: URL?
+    /// Temporary decrypted attachment staged for iOS's document exporter sheet; wiped on completion, cancel, or lock.
+    @Published private(set) var attachmentExportURL: URL?
     /// The settings list is open: what is not about one item.
     @Published private(set) var settings = false
     /// Standalone password & passphrase generator screen is open.
@@ -111,6 +114,8 @@ final class VaultModel: ObservableObject {
     private var deferredHealthPending = false
     private var pendingExportDir: URL?
     private var pendingExportSummary: CxfExportSummary?
+    private var pendingAttachmentExportDir: URL?
+    private var pendingAttachmentExportName: String?
     /// Whether the vault, shown locked when the app opens or comes back,
     /// asks for a face or a finger at once: not after the owner's own Lock,
     /// and once only, so that a cancel leaves the button.
@@ -573,6 +578,115 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    /// Streams a security-scoped file URL (bounded to 10 MiB) into a private temporary file,
+    /// encrypts and attaches it in Rust, and wipes the temporary file unconditionally.
+    func attachFile(_ item: ItemDetail, url: URL) {
+        guard let device else { return }
+        let filename = url.lastPathComponent.isEmpty ? "attachment" : url.lastPathComponent
+        let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+        Task {
+            busy = L("Attaching file…")
+            notice = nil
+            defer { busy = nil }
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-att-attach-\(UUID().uuidString).bin")
+            defer { Self.wipeAndRemove(temp) }
+            do {
+                let copied = try Self.copyBoundedSecurityScoped(from: url, to: temp, maxBytes: Self.maxAttachmentBytes)
+                guard copied else {
+                    notice = L("That file is larger than the 10 MiB limit")
+                    return
+                }
+                let result: (AttachmentSummary, ItemDetail) = try await onQueue {
+                    let summary = try device.attachFile(
+                        itemId: item.id,
+                        expectedRevision: item.revision,
+                        sourcePath: temp.path,
+                        filename: filename,
+                        mimeType: mimeType
+                    )
+                    let updated = try device.item(id: item.id)
+                    return (summary, updated)
+                }
+                detail = result.1
+                notice = L("%@ attached", result.0.filename)
+                await refresh()
+            } catch {
+                notice = describe(error)
+                await refresh()
+            }
+        }
+    }
+
+    /// Decrypts and verifies `attachment` directly from Rust into a private temporary directory,
+    /// then opens iOS's document exporter sheet.
+    func prepareAttachmentExport(_ item: ItemDetail, _ attachment: AttachmentSummary) {
+        guard let device else { return }
+        Task {
+            clearPendingExport()
+            busy = L("Preparing file…")
+            notice = nil
+            defer { busy = nil }
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-att-export-\(UUID().uuidString)", isDirectory: true)
+            let safeName = attachment.filename.replacingOccurrences(of: "/", with: "_")
+            let fileURL = dir.appendingPathComponent(safeName.isEmpty ? "attachment" : safeName)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                _ = try await onQueue {
+                    try device.exportAttachmentToFile(
+                        itemId: item.id,
+                        attachmentId: attachment.id,
+                        destPath: fileURL.path
+                    )
+                }
+                pendingAttachmentExportDir = dir
+                pendingAttachmentExportName = attachment.filename
+                attachmentExportURL = fileURL
+            } catch {
+                Self.wipeAndRemove(dir)
+                notice = describe(error)
+                await refresh()
+            }
+        }
+    }
+
+    func finishAttachmentExport(completed: Bool) {
+        let filename = pendingAttachmentExportName
+        clearPendingExport()
+        if completed, let filename {
+            notice = L("Saved unencrypted copy of %@ · delete it when you are done", filename)
+        }
+    }
+
+    /// Copies a small valid UTF-8 text attachment (`<= 64 KiB`) to the local-only 30-second pasteboard.
+    func copyAttachmentText(_ item: ItemDetail, _ attachment: AttachmentSummary) {
+        Task {
+            guard let text = await call(nil, { try $0.readAttachmentText(itemId: item.id, attachmentId: attachment.id) }) else {
+                return
+            }
+            SecretPasteboard.copy(text, secret: true)
+            notice = L("%@ copied · cleared in 30 seconds", attachment.filename)
+        }
+    }
+
+    /// Removes `attachment` from `item` on all devices and runs local GC.
+    func removeAttachment(_ item: ItemDetail, _ attachment: AttachmentSummary) {
+        Task {
+            if let shown = await call(nil, { device -> ItemDetail in
+                _ = try device.removeAttachment(
+                    itemId: item.id,
+                    expectedRevision: item.revision,
+                    attachmentId: attachment.id
+                )
+                return try device.item(id: item.id)
+            }) {
+                detail = shown
+                notice = L("Attachment removed")
+            }
+        }
+    }
+
     func openHistory(_ detail: ItemDetail) {
         Task {
             if let versions = await call(nil, { try $0.history(id: detail.id) }) {
@@ -849,13 +963,20 @@ final class VaultModel: ObservableObject {
     private func clearPendingExport() {
         exportFileURL = nil
         pendingExportSummary = nil
+        attachmentExportURL = nil
+        pendingAttachmentExportName = nil
         if let dir = pendingExportDir {
             pendingExportDir = nil
+            Self.wipeAndRemove(dir)
+        }
+        if let dir = pendingAttachmentExportDir {
+            pendingAttachmentExportDir = nil
             Self.wipeAndRemove(dir)
         }
     }
 
     private static let maxImportBytes: Int64 = 128 * 1024 * 1024
+    private static let maxAttachmentBytes: Int64 = 10 * 1024 * 1024
 
     private static func copyBoundedSecurityScoped(from source: URL, to destination: URL, maxBytes: Int64) throws -> Bool {
         let accessed = source.startAccessingSecurityScopedResource()
@@ -915,7 +1036,10 @@ final class VaultModel: ObservableObject {
         ) else { return }
         for entry in entries {
             let name = entry.lastPathComponent
-            if name.hasPrefix("osm-cxf-export-") || name.hasPrefix("osm-cxf-import-") {
+            if name.hasPrefix("osm-cxf-export-")
+                || name.hasPrefix("osm-cxf-import-")
+                || name.hasPrefix("osm-att-attach-")
+                || name.hasPrefix("osm-att-export-") {
                 wipeAndRemove(entry)
             }
         }

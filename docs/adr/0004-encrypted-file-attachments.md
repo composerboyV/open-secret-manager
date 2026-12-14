@@ -1,6 +1,6 @@
 # Bounded encrypted file attachments without exposing plaintext to UI state
 
-Status: proposed (design agreed, implementation pending M1–M4), 2026-12-14.
+Status: accepted (M1–M4 implemented and verified), 2026-12-14.
 
 ## Context
 

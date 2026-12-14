@@ -39,6 +39,7 @@ import org.opensecretmanager.app.autofill.EarlierAppLogins
 import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.vault.Asks
+import org.opensecretmanager.vault.AttachmentSummary
 import org.opensecretmanager.vault.BrowserPairingPrompt
 import org.opensecretmanager.vault.BrowserPairingStart
 import org.opensecretmanager.vault.CardFill
@@ -177,10 +178,12 @@ class VaultSession(private val context: Context, private val folder: File) {
     internal val healthChecksForTests = AtomicInteger(0)
     /** Locks the vault once the time it stays unlocked for has run out. */
     private var lockLater: Job? = null
-    /** Protects the private staged CXF export file while Android's system file picker is open. */
+    /** Protects the private staged CXF or attachment export file while Android's system file picker is open. */
     private val pendingExportLock = Any()
     private var pendingExportFile: File? = null
     private var pendingExportSummary: CxfExportSummary? = null
+    private var pendingAttachmentExportFile: File? = null
+    private var pendingAttachmentExportName: String? = null
     /** True while this app is waiting for Android's SAF file picker to return. */
     @Volatile private var awaitingFilePicker = false
     /**
@@ -778,6 +781,123 @@ class VaultSession(private val context: Context, private val folder: File) {
         refresh()
     }
 
+    /** Streams a SAF [uri] (bounded to 10 MiB) into a private cache file, encrypts and attaches it in Rust,
+     * and securely wipes the temporary file unconditionally. */
+    fun attachFile(detail: ItemDetail, uri: Uri?) {
+        awaitingFilePicker = false
+        if (uri == null) return
+        run(trText("Attaching file…")) {
+            val dev = device ?: throw MobileException.NoVault()
+            val temp = File(context.cacheDir, "att-attach-${UUID.randomUUID()}.bin")
+            val name = displayNameOf(uri) ?: "attachment"
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            try {
+                if (!copyBoundedFromUri(uri, temp, MAX_ATTACHMENT_BYTES)) {
+                    _state.update { it.copy(notice = trText("That file is larger than the 10 MiB limit")) }
+                    return@run
+                }
+                val summary = dev.attachFile(detail.id, detail.revision, temp.path, name, mime)
+                _state.update {
+                    it.copy(
+                        detail = dev.item(detail.id),
+                        notice = trText("{filename} attached", "filename" to summary.filename),
+                    )
+                }
+                refresh()
+            } finally {
+                wipeAndDelete(temp)
+            }
+        }
+    }
+
+    /** Decrypts and verifies [attachment] directly in Rust to a private temporary file before
+     * launching Android's SAF CreateDocument picker. */
+    fun prepareAttachmentExport(
+        detail: ItemDetail,
+        attachment: AttachmentSummary,
+        onReady: (String) -> Unit,
+    ) = run(trText("Preparing file…")) {
+        val dev = device ?: throw MobileException.NoVault()
+        clearPendingExport()
+        val temp = File(context.cacheDir, "att-export-${UUID.randomUUID()}.bin")
+        try {
+            dev.exportAttachmentToFile(detail.id, attachment.id, temp.path)
+            synchronized(pendingExportLock) {
+                pendingAttachmentExportFile = temp
+                pendingAttachmentExportName = attachment.filename
+            }
+            awaitingFilePicker = true
+            withContext(Dispatchers.Main) { onReady(attachment.filename) }
+        } catch (error: Exception) {
+            wipeAndDelete(temp)
+            throw error
+        }
+    }
+
+    /** Copies the staged decrypted attachment to the SAF [uri] chosen by the owner (or discards if cancelled)
+     * and wipes the private temporary file immediately. */
+    fun finishAttachmentExport(uri: Uri?) {
+        awaitingFilePicker = false
+        val staged: Pair<File, String>? = synchronized(pendingExportLock) {
+            val file = pendingAttachmentExportFile
+            val name = pendingAttachmentExportName
+            pendingAttachmentExportFile = null
+            pendingAttachmentExportName = null
+            if (file != null && name != null) file to name else null
+        }
+        if (staged == null) return
+        val (temp, filename) = staged
+        if (uri == null) {
+            scope.launch { wipeAndDelete(temp) }
+            return
+        }
+        run(trText("Saving file…")) {
+            val buffer = ByteArray(8192)
+            try {
+                val out = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("could not open destination file")
+                out.use { output ->
+                    temp.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        notice = trText(
+                            "Saved unencrypted copy of {filename} · delete it when you are done",
+                            "filename" to filename,
+                        ),
+                    )
+                }
+            } finally {
+                buffer.fill(0)
+                wipeAndDelete(temp)
+            }
+        }
+    }
+
+    /** Copies a small valid UTF-8 text attachment (`<= 64 KiB`) to the concealed 30-second clipboard. */
+    fun copyAttachmentText(detail: ItemDetail, attachment: AttachmentSummary) = run(null) {
+        val text = device!!.readAttachmentText(detail.id, attachment.id)
+        SecretClipboard.copy(context, attachment.filename, text, secret = true)
+        _state.update {
+            it.copy(notice = trText("{filename} copied · cleared in 30 seconds", "filename" to attachment.filename))
+        }
+    }
+
+    /** Removes [attachment] from [detail] on all devices and runs local GC. */
+    fun removeAttachment(detail: ItemDetail, attachment: AttachmentSummary) = run(null) {
+        val dev = device!!
+        dev.removeAttachment(detail.id, detail.revision, attachment.id)
+        _state.update { it.copy(detail = dev.item(detail.id), notice = trText("Attachment removed")) }
+        refresh()
+    }
+
     fun openHistory(detail: ItemDetail) = run(null) {
         val versions = device!!.history(detail.id)
         _state.update { it.copy(history = History(detail, versions)) }
@@ -1058,19 +1178,28 @@ class VaultSession(private val context: Context, private val folder: File) {
     }
 
     private fun clearPendingExport() {
-        val file = synchronized(pendingExportLock) {
-            val old = pendingExportFile
+        val files = synchronized(pendingExportLock) {
+            val cxf = pendingExportFile
+            val att = pendingAttachmentExportFile
             pendingExportFile = null
             pendingExportSummary = null
-            old
+            pendingAttachmentExportFile = null
+            pendingAttachmentExportName = null
+            listOfNotNull(cxf, att)
         }
-        if (file != null) wipeAndDelete(file)
+        files.forEach(::wipeAndDelete)
     }
 
     private fun cleanupStaleCxfTemps() {
         runCatching {
             context.cacheDir.listFiles()?.forEach { file ->
-                if (file.isFile && (file.name.startsWith("cxf-export-") || file.name.startsWith("cxf-import-"))) {
+                if (file.isFile && (
+                    file.name.startsWith("cxf-export-") ||
+                        file.name.startsWith("cxf-import-") ||
+                        file.name.startsWith("att-attach-") ||
+                        file.name.startsWith("att-export-")
+                    )
+                ) {
                     wipeAndDelete(file)
                 }
             }
@@ -1703,6 +1832,9 @@ class VaultSession(private val context: Context, private val folder: File) {
 
         /** Maximum size of an imported FIDO CXF JSON file (128 MiB), matching desktop. */
         const val MAX_IMPORT_BYTES = 128L * 1024L * 1024L
+
+        /** Maximum size of an encrypted file attachment (10 MiB, ADR-0004). */
+        const val MAX_ATTACHMENT_BYTES = 10L * 1024L * 1024L
     }
 
     private fun describe(error: MobileException): String = when (error) {

@@ -113,6 +113,7 @@ import kotlinx.coroutines.delay
 import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.app.autofill.SaveActivity
+import org.opensecretmanager.vault.AttachmentSummary
 import org.opensecretmanager.vault.CardDraft
 import org.opensecretmanager.vault.CustomFieldDraft
 import org.opensecretmanager.vault.CxfExportSummary
@@ -1357,7 +1358,11 @@ private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> U
         ItemAvatar(item.title, item.kind)
         Column(Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val below = if (item.kind == ItemKind.CARD) cardLine(item.brand, item.cardEnding) else loginLine(item.username, item.passkeys)
+            val below = if (item.kind == ItemKind.CARD) {
+                cardLine(item.brand, item.cardEnding, item.attachments)
+            } else {
+                loginLine(item.username, item.passkeys, item.attachments)
+            }
             if (item.conflict) {
                 Text(tr("Needs a decision on your computer"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else if (below.isNotEmpty()) {
@@ -1381,8 +1386,8 @@ private fun CopyField(detail: ItemDetail, name: String, session: VaultSession) {
     TextButton(onClick = { session.copyField(detail.id, name) }, modifier = Modifier.testTag("copy-field:$name")) { Text(tr("Copy")) }
 }
 
-/** A login as a list names it: its username, and its passkeys if it has any. */
-internal fun loginLine(username: String, passkeys: UInt): String =
+/** A login as a list names it: its username, passkeys, and file attachments if it has any. */
+internal fun loginLine(username: String, passkeys: UInt, attachments: UInt = 0u): String =
     listOfNotNull(
         username.takeIf { it.isNotEmpty() },
         when (passkeys) {
@@ -1390,16 +1395,44 @@ internal fun loginLine(username: String, passkeys: UInt): String =
             1u -> trText("passkey")
             else -> trText("{count} passkeys", "count" to passkeys)
         },
+        when (attachments) {
+            0u -> null
+            1u -> trText("{count} file", "count" to 1u)
+            else -> trText("{count} files", "count" to attachments)
+        },
     ).joinToString(" · ")
 
-/** A card as a list names it: its brand and the last four digits of its number, nothing else of it. */
-internal fun cardLine(brand: String?, ending: String?): String =
-    listOfNotNull(brand?.takeIf { it.isNotBlank() } ?: trText("Card"), ending?.let { "•••• $it" }).joinToString(" ")
+/** A card as a list names it: its brand and the last four digits of its number, plus file count if any. */
+internal fun cardLine(brand: String?, ending: String?, attachments: UInt = 0u): String {
+    val base = listOfNotNull(brand?.takeIf { it.isNotBlank() } ?: trText("Card"), ending?.let { "•••• $it" }).joinToString(" ")
+    val files = when (attachments) {
+        0u -> null
+        1u -> trText("{count} file", "count" to 1u)
+        else -> trText("{count} files", "count" to attachments)
+    }
+    return listOfNotNull(base.takeIf { it.isNotEmpty() }, files).joinToString(" · ")
+}
+
+private fun formatAttachmentSize(bytes: ULong): String {
+    val value = bytes.toDouble()
+    return when {
+        bytes < 1024uL -> "$bytes B"
+        bytes < 1024uL * 1024uL -> if (bytes < 10uL * 1024uL) String.format(java.util.Locale.US, "%.1f KiB", value / 1024.0) else "${bytes / 1024uL} KiB"
+        else -> String.format(java.util.Locale.US, "%.1f MiB", value / (1024.0 * 1024.0))
+    }
+}
 
 @Composable
 private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSession) {
     var confirmingDelete by remember(detail.id) { mutableStateOf(false) }
     var removing by remember(detail.id) { mutableStateOf<PasskeyDetail?>(null) }
+    var removingAttachment by remember(detail.id) { mutableStateOf<AttachmentSummary?>(null) }
+    val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.attachFile(detail, uri)
+    }
+    val attachmentSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        session.finishAttachmentExport(uri)
+    }
     val editable = !detail.conflict
     BackHandler(onBack = session::close)
     Column(
@@ -1536,6 +1569,73 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
                 },
             )
         }
+        if (detail.attachments.isNotEmpty() || editable) {
+            SectionLabel(tr("Attachments"))
+            val attachmentRows = buildList<@Composable () -> Unit> {
+                detail.attachments.forEach { attachment ->
+                    add {
+                        val subtitle = buildList {
+                            add(formatAttachmentSize(attachment.plaintextSize))
+                            attachment.mimeType?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            if (!attachment.availableLocally && !attachment.pruned) {
+                                add(tr("Not on this device yet · sync with a device that holds it"))
+                            } else if (attachment.pruned) {
+                                add(tr("Removed from older history"))
+                            }
+                        }.joinToString(" · ")
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag("attachment:${attachment.id}"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(attachment.filename, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (attachment.availableLocally && attachment.copyableText) {
+                                    TextButton(
+                                        onClick = { session.copyAttachmentText(detail, attachment) },
+                                        modifier = Modifier.testTag("copy-attachment:${attachment.id}"),
+                                    ) { Text(tr("Copy text")) }
+                                }
+                                if (attachment.availableLocally) {
+                                    TextButton(
+                                        onClick = {
+                                            session.prepareAttachmentExport(detail, attachment) { suggestedName ->
+                                                attachmentSaver.launch(suggestedName)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("save-attachment:${attachment.id}"),
+                                    ) { Text(tr("Save copy")) }
+                                }
+                                if (editable) {
+                                    TextButton(
+                                        onClick = { removingAttachment = attachment },
+                                        modifier = Modifier.testTag("remove-attachment:${attachment.id}"),
+                                    ) { Text(tr("Remove")) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (editable && detail.attachments.size < 16) {
+                    add {
+                        TextButton(
+                            onClick = {
+                                session.beginFilePicker()
+                                attachPicker.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("attach-file"),
+                        ) { Text(tr("Attach file")) }
+                    }
+                }
+            }
+            if (attachmentRows.isNotEmpty()) {
+                CardRows(attachmentRows)
+            }
+        }
         if (detail.fields.isNotEmpty()) {
             SectionLabel(tr("Custom fields"))
             CardRows(
@@ -1624,6 +1724,32 @@ private fun Detail(detail: ItemDetail, attention: List<String>, session: VaultSe
             },
             dismissButton = {
                 TextButton(onClick = { removing = null }, modifier = Modifier.testTag("keep")) { Text(tr("Keep")) }
+            },
+        )
+    }
+    removingAttachment?.let { attachment ->
+        AlertDialog(
+            onDismissRequest = { removingAttachment = null },
+            title = { Text(tr("Remove attachment?")) },
+            text = {
+                Text(
+                    tr(
+                        "Remove {filename} on all your devices? Local storage is reclaimed after removal.",
+                        "filename" to attachment.filename,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        removingAttachment = null
+                        session.removeAttachment(detail, attachment)
+                    },
+                    modifier = Modifier.testTag("confirm-remove-attachment"),
+                ) { Text(tr("Remove")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { removingAttachment = null }, modifier = Modifier.testTag("keep")) { Text(tr("Keep")) }
             },
         )
     }

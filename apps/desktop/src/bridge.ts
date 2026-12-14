@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, SavedAttachment, Settings, SyncStatus, TotpCode, UpdateCheck, VaultEntry, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -66,7 +66,7 @@ let previewEntries: VaultEntry[] = ([
   { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true, tags: ["personal"] },
   { id: "2", title: "GitHub", kind: "login", username: "northstar-labs", url: "github.com", favorite: true, passkeys: 1, tags: ["work", "dev"] },
   { id: "3", title: "Banking — checking", kind: "login", username: "•••• 4821", url: "secure.bank.example", favorite: false, tags: ["finance"] },
-  { id: "4", title: "Recovery codes", kind: "secure_note", favorite: false, tags: ["personal"] },
+  { id: "4", title: "Recovery codes", kind: "secure_note", favorite: false, attachments: previewAsks("attachments") ? 2 : 0, tags: ["personal"] },
   { id: "5", title: "Studio Wi-Fi", kind: "login", username: "studio", url: "network", favorite: false },
   { id: "6", title: "Everyday card", kind: "card", favorite: false, cardEnding: "4242", brand: "Visa", tags: ["finance"] },
   // With `?many`: a vault of hundreds of items, longer than any window.
@@ -75,8 +75,32 @@ let previewEntries: VaultEntry[] = ([
 
 /** With `?conflict`: the two versions of GitHub that were changed independently. */
 const previewConflict: VersionSummary[] = [
-  { revision: "preview-conflict-here", deleted: false, title: "GitHub", username: "northstar-labs", url: "github.com", device: "preview", thisDevice: true, differs: ["username", "password", "passkeys"] },
-  { revision: "preview-conflict-there", deleted: false, title: "GitHub", username: "northstar-ops", url: "github.com", device: "3f9a1c2e", thisDevice: false, differs: ["username", "password", "passkeys"] },
+  {
+    revision: "preview-conflict-here",
+    deleted: false,
+    title: "GitHub",
+    username: "northstar-labs",
+    url: "github.com",
+    device: "preview",
+    thisDevice: true,
+    differs: previewAsks("attachments") ? ["username", "password", "passkeys", "attachments"] : ["username", "password", "passkeys"],
+    attachments: previewAsks("attachments")
+      ? [{ id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", filename: "recovery-codes.txt", plaintextSize: 512 }]
+      : [],
+  },
+  {
+    revision: "preview-conflict-there",
+    deleted: false,
+    title: "GitHub",
+    username: "northstar-ops",
+    url: "github.com",
+    device: "3f9a1c2e",
+    thisDevice: false,
+    differs: previewAsks("attachments") ? ["username", "password", "passkeys", "attachments"] : ["username", "password", "passkeys"],
+    attachments: previewAsks("attachments")
+      ? [{ id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", filename: "ssh-backup.pem", plaintextSize: 3240 }]
+      : [],
+  },
 ];
 
 /** With `?login-fill`: a sign-in page asking for the login saved for its address.
@@ -345,8 +369,34 @@ function normalizePreviewTags(tags: string[]): string[] {
   return out;
 }
 
+/** Sample attachments for `?attachments` preview mode (metadata only, no bytes or keys). */
+const PREVIEW_ATTACHMENTS: AttachmentSummary[] = [
+  {
+    id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    filename: "recovery-codes.txt",
+    mimeType: "text/plain",
+    plaintextSize: 512,
+    createdAt: 1767225600,
+    availableLocally: true,
+    pruned: false,
+    copyableText: true,
+  },
+  {
+    id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    filename: "passport-scan.pdf",
+    mimeType: "application/pdf",
+    plaintextSize: 1_258_291,
+    createdAt: 1767225700,
+    availableLocally: !previewAsks("attachments-missing"),
+    pruned: false,
+    copyableText: false,
+  },
+];
+
+let previewAttachCounter = 0;
+
 function previewDetail(entry: VaultEntry): EntryDetail {
-  return previewDetails.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
+  return previewDetails.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
 }
 
 /** A card's fields after `input`, as the shell would store them, keeping of the number only its last four digits. */
@@ -399,11 +449,12 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     card: input.kind === "card" && input.card ? previewCard(input.card, previous?.card) : input.kind === "card" ? previous?.card ?? null : null,
     identity: input.kind === "identity" && input.identity ? previewIdentity(input.identity, previous?.identity) : input.kind === "identity" ? previous?.identity ?? null : null,
     passkeys: previous?.passkeys ?? [],
+    attachments: previous?.attachments ?? [],
     tags,
     revision,
   };
   previewDetails.set(id, detail);
-  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, tags };
+  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, attachments: detail.attachments?.length ?? 0, tags };
   recordPreviewVersion(entry, input, previous);
   previewEntries = [entry, ...previewEntries.filter((existing) => existing.id !== id)];
   return entry;
@@ -539,6 +590,73 @@ export const bridge: DesktopBridge = {
     const updated: VaultEntry = { ...entry, revision, passkeys: passkeys.length };
     previewEntries = previewEntries.map((existing) => existing.id === id ? updated : existing);
     return updated;
+  },
+  async attachFile(itemId, expectedRevision) {
+    const invoke = native();
+    if (invoke) return (await invoke("attach_file", { itemId, expectedRevision })) as AttachedResult | null;
+    const entry = previewEntries.find((existing) => existing.id === itemId);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const detail = previewDetail(entry);
+    const existing = detail.attachments ?? [];
+    if (existing.length >= 16) throw { code: "invalid_item", message: "item already has the maximum of 16 attachments" };
+    previewAttachCounter += 1;
+    const id = previewAttachCounter.toString(16).padStart(32, "0");
+    const attachment: AttachmentSummary = {
+      id,
+      filename: `sample-key-${previewAttachCounter}.txt`,
+      mimeType: "text/plain",
+      plaintextSize: 256,
+      createdAt: Math.floor(Date.now() / 1000),
+      availableLocally: true,
+      pruned: false,
+      copyableText: true,
+    };
+    const revision = crypto.randomUUID();
+    const attachments = [...existing, attachment];
+    previewDetails.set(itemId, { ...detail, attachments, revision });
+    previewEntries = previewEntries.map((row) => row.id === itemId ? { ...row, revision, attachments: attachments.length } : row);
+    return { attachment, revision };
+  },
+  async saveAttachment(itemId, attachmentId) {
+    const invoke = native();
+    if (invoke) return (await invoke("save_attachment", { itemId, attachmentId })) as SavedAttachment | null;
+    const entry = previewEntries.find((existing) => existing.id === itemId);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const attachment = (previewDetail(entry).attachments ?? []).find((a) => a.id === attachmentId);
+    if (!attachment) throw { code: "not_found", message: "attachment not found" };
+    if (!attachment.availableLocally) throw { code: "not_available", message: "this attachment is not stored on this device yet" };
+    return { filename: attachment.filename, bytes: attachment.plaintextSize };
+  },
+  async copyAttachmentText(itemId, attachmentId) {
+    const invoke = native();
+    if (invoke) { await invoke("copy_attachment_text", { itemId, attachmentId }); return; }
+    const entry = previewEntries.find((existing) => existing.id === itemId);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const attachment = (previewDetail(entry).attachments ?? []).find((a) => a.id === attachmentId);
+    if (!attachment) throw { code: "not_found", message: "attachment not found" };
+    if (!attachment.availableLocally) throw { code: "not_available", message: "this attachment is not stored on this device yet" };
+    if (!attachment.copyableText) throw { code: "invalid_item", message: "attachment cannot be copied as text" };
+  },
+  async removeAttachment(itemId, expectedRevision, attachmentId) {
+    const invoke = native();
+    if (invoke) return String(await invoke("remove_attachment", { itemId, expectedRevision, attachmentId }));
+    const entry = previewEntries.find((existing) => existing.id === itemId);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const detail = previewDetail(entry);
+    const attachments = (detail.attachments ?? []).filter((a) => a.id !== attachmentId);
+    const revision = crypto.randomUUID();
+    previewDetails.set(itemId, { ...detail, attachments, revision });
+    previewEntries = previewEntries.map((row) => row.id === itemId ? { ...row, revision, attachments: attachments.length } : row);
+    return revision;
+  },
+  async attachmentStorageBytes() {
+    const invoke = native();
+    if (invoke) return (await invoke("attachment_storage_bytes")) as AttachmentStorageInfo;
+    const usedBytes = previewEntries.reduce((total, entry) => {
+      const list = previewDetail(entry).attachments ?? [];
+      return total + list.reduce((sum, a) => sum + (a.availableLocally ? a.plaintextSize : 0), 0);
+    }, 0);
+    return { usedBytes, maxBytes: 512 * 1024 * 1024, maxFileBytes: 10 * 1024 * 1024 };
   },
   async deleteEntry(id, expectedRevision) {
     const invoke = native();

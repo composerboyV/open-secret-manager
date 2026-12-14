@@ -2427,6 +2427,45 @@ button.history-note:hover {
   margin-top: 14px;
 }
 
+.attachment-list {
+  margin-top: 14px;
+}
+
+.attachment-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.attachment-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.attachment-name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.attachment-sub {
+  font-size: 12px;
+  color: var(--muted-fg);
+}
+
+.attachment-pending {
+  color: var(--warning-fg, var(--muted-fg));
+}
+
+.attachment-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .passkey-made {
   color: var(--muted-fg);
 }

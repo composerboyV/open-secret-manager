@@ -27,8 +27,45 @@ export type VaultEntry = {
   brand?: string | null;
   /** How many passkeys a login holds. */
   passkeys?: number;
+  /** How many encrypted file attachments this item holds. */
+  attachments?: number;
   /** Owner-assigned tags for grouping and filtering. */
   tags?: string[];
+};
+
+/** Non-secret metadata for an encrypted file attachment (never keys or file bytes). */
+export type AttachmentSummary = {
+  id: string;
+  filename: string;
+  mimeType: string | null;
+  plaintextSize: number;
+  createdAt: number;
+  availableLocally: boolean;
+  pruned: boolean;
+  copyableText: boolean;
+};
+
+/** Non-secret attachment identity and size for conflict resolution display. */
+export type AttachmentRef = {
+  id: string;
+  filename: string;
+  plaintextSize: number;
+};
+
+export type AttachedResult = {
+  attachment: AttachmentSummary;
+  revision: string;
+};
+
+export type SavedAttachment = {
+  filename: string;
+  bytes: number;
+};
+
+export type AttachmentStorageInfo = {
+  usedBytes: number;
+  maxBytes: number;
+  maxFileBytes: number;
 };
 
 /** A login's passkey, by site and account: its key is never sent here. */
@@ -57,6 +94,7 @@ export type EntryDetail = {
   card?: CardDetail | null;
   identity?: IdentityDetail | null;
   passkeys?: PasskeySummary[];
+  attachments?: AttachmentSummary[];
   tags: string[];
   revision: string;
 };
@@ -304,6 +342,8 @@ export type VersionSummary = {
   thisDevice: boolean;
   /** The fields in which this version differs from the others, by name only. */
   differs: string[];
+  /** Non-secret attachment names and sizes on this version. */
+  attachments?: AttachmentRef[];
 };
 
 /** A change held for review: written by a device that is not, or is no longer, one of the vault's devices. Secrets are never included. */
@@ -437,6 +477,8 @@ export type SavedBackup = {
   revisions: number;
   /** Changes held for review. */
   held: number;
+  /** Encrypted attachment blobs included in a v5 backup. */
+  attachments?: number;
 };
 
 /** Non-secret summary of a FIDO CXF 1.0 portable export written to disk. */
@@ -633,6 +675,16 @@ export type DesktopBridge = {
   deleteEntry: (id: string, expectedRevision: string) => Promise<void>;
   /** Removes a login's passkey for `(rpId, credentialId)` on every device; its key stays in the item's history and in backups. */
   removePasskey: (id: string, expectedRevision: string, rpId: string, credentialId: string) => Promise<VaultEntry>;
+  /** Opens a native file picker and attaches an encrypted file (`<= 10 MiB`) directly in Rust; `null` if cancelled. */
+  attachFile: (itemId: string, expectedRevision: string) => Promise<AttachedResult | null>;
+  /** Opens a native save dialog and writes an unencrypted copy directly from Rust (`0600`, no overwrite); `null` if cancelled. */
+  saveAttachment: (itemId: string, attachmentId: string) => Promise<SavedAttachment | null>;
+  /** Copies a small valid UTF-8 text attachment (`<= 64 KiB`) directly to the concealed 30-second clipboard in Rust. */
+  copyAttachmentText: (itemId: string, attachmentId: string) => Promise<void>;
+  /** Removes an attachment from `itemId`, runs local GC, and returns the new revision ID. */
+  removeAttachment: (itemId: string, expectedRevision: string, attachmentId: string) => Promise<string>;
+  /** Returns encrypted attachment disk usage and configured bounds. */
+  attachmentStorageBytes: () => Promise<AttachmentStorageInfo>;
   listVersions: (id: string) => Promise<VersionSummary[]>;
   resolveEntry: (id: string, keepRevision: string, heads: string[]) => Promise<void>;
   /** Changes held for the owner's review; needs the vault unlocked. */

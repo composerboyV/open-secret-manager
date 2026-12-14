@@ -527,6 +527,19 @@ fn move_vault_files(vault_path: &Path, archive: &Path, vault_first: bool) -> std
             }
         }
     }
+    let attachments = osm_vault_core::attachments_dir_for(vault_path);
+    if std::fs::symlink_metadata(&attachments)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+    {
+        if let Some(dir_name) = attachments.file_name() {
+            rename_when_closed(&attachments, &archive.join(dir_name)).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("{}: {error}", dir_name.to_string_lossy()),
+                )
+            })?;
+        }
+    }
     Ok(())
 }
 
@@ -564,7 +577,15 @@ fn finish_put_away(vault_path: &Path, reason: PutAway, archive: &Path) -> std::i
 fn replace_with_recovered(vault_path: &Path) -> std::io::Result<PathBuf> {
     let directory = vault_path.parent().unwrap_or(Path::new("."));
     let archive = archive_vault_files(vault_path, false)?;
-    std::fs::rename(directory.join(RECOVERED), vault_path)?;
+    let recovered_path = directory.join(RECOVERED);
+    let recovered_attachments = osm_vault_core::attachments_dir_for(&recovered_path);
+    if std::fs::symlink_metadata(&recovered_attachments)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+    {
+        let dest_attachments = osm_vault_core::attachments_dir_for(vault_path);
+        std::fs::rename(&recovered_attachments, &dest_attachments)?;
+    }
+    std::fs::rename(recovered_path, vault_path)?;
     // Nothing was here to put away: no folder is left for nothing.
     let _ = std::fs::remove_dir(&archive);
     Ok(archive)
@@ -708,6 +729,9 @@ async fn start_control_node<R: Runtime>(
             .clone();
         MemberEndpoint::new(vault_id, &mut peers, addresses).map_err(network_error)?
     };
+    endpoint.set_blob_store(Some(osm_vault_core::BlobStore::for_vault(
+        &app.state::<AppState>().path,
+    )));
     let node = start_node(net.control_path(), device, &endpoint, node_options())
         .await
         .map_err(network_error)?;
@@ -880,11 +904,42 @@ async fn receive<R: Runtime>(
 ) {
     while let Some(connection) = incoming.recv().await {
         update_status(&app, |status| status.state = "syncing");
+        let peer = connection.device();
         let state = app.state::<AppState>();
         let result = connection
             .run_shared(&*state.vault, &control.node.state())
             .await;
+        let ok = result.is_ok();
         finish_sync(&app, result.map(|report| vec![report])).await;
+        if ok {
+            pull_missing_blobs_from_peer(&app, &control, peer).await;
+        }
+    }
+}
+
+async fn pull_missing_blobs_from_peer<R: Runtime>(
+    app: &AppHandle<R>,
+    control: &Control,
+    device: DeviceId,
+) {
+    let state = app.state::<AppState>();
+    let needs_pull = {
+        let vault = state.vault.lock().await;
+        vault
+            .as_ref()
+            .filter(|v| v.is_unlocked())
+            .and_then(|v| v.missing_attachments().ok())
+            .is_some_and(|missing| !missing.is_empty())
+    };
+    if !needs_pull {
+        return;
+    }
+    if let Ok(client) = control.endpoint.connect_blobs(device).await {
+        if let Ok(report) = client.pull_missing_shared(&*state.vault).await {
+            if report.downloaded > 0 {
+                let _ = app.emit("vault-changed", ());
+            }
+        }
     }
 }
 
@@ -1465,6 +1520,7 @@ async fn sync_with_members<R: Runtime>(app: &AppHandle<R>) -> Result<(), Command
             Ok(report) => {
                 answered.push(id);
                 reports.push(report);
+                pull_missing_blobs_from_peer(app, &control, device).await;
             }
             Err(osm_vault_peer::Error::Removed)
                 if control.endpoint.told_removed()

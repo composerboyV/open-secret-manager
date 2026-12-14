@@ -254,6 +254,7 @@ pub async fn copy_from_archive<R: Runtime>(
         tags,
         favorite,
         passkeys,
+        attachments,
         unknown_fields,
     } = &source;
     // A new item: the vault's own item of that ID, live or deleted, keeps
@@ -274,7 +275,31 @@ pub async fn copy_from_archive<R: Runtime>(
     copy.favorite = *favorite;
     copy.passkeys = passkeys.clone();
     copy.unknown_fields = unknown_fields.clone();
-    vault.put(copy)?;
+    // Re-encrypt any locally stored attachments from the archived vault into
+    // this vault's blob store under a fresh attachment_id and K_att.
+    let mut copied_blobs: Vec<String> = Vec::new();
+    for desc in attachments {
+        if opened.vault.blob_store().has(&desc.id) {
+            match vault.reencrypt_attachment_from(&opened.vault, desc) {
+                Ok(reencrypted) => {
+                    copied_blobs.push(reencrypted.id.clone());
+                    copy.attachments.push(reencrypted);
+                }
+                Err(error) => {
+                    for id in &copied_blobs {
+                        let _ = vault.blob_store().remove_blob(id);
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    if let Err(error) = vault.put(copy) {
+        for id in &copied_blobs {
+            let _ = vault.blob_store().remove_blob(id);
+        }
+        return Err(error.into());
+    }
     state.rows_seen.keep_up(vault);
     network::schedule_sync(&app);
     items(opened, Some(vault))

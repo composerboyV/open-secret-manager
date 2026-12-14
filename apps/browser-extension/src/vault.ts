@@ -623,6 +623,30 @@ function openItemDetail(itemId: string) {
       appendKvRow(kv, msg("vaultPasskeysLabel", "Passkeys"), pkText);
     }
 
+    if (detail.attachments && detail.attachments.length > 0) {
+      const attWrap = document.createElement("div");
+      const list = document.createElement("div");
+      list.textContent = detail.attachments
+        .map((att) => {
+          const size =
+            att.plaintextSize < 1024
+              ? `${att.plaintextSize} B`
+              : att.plaintextSize < 1024 * 1024
+                ? `${(att.plaintextSize / 1024).toFixed(att.plaintextSize < 10 * 1024 ? 1 : 0)} KiB`
+                : `${(att.plaintextSize / (1024 * 1024)).toFixed(1)} MiB`;
+          return `${att.filename} (${size})`;
+        })
+        .join(", ");
+      const note = document.createElement("div");
+      note.className = "muted";
+      note.textContent = msg(
+        "vaultAttachmentsDesktopOnlyNote",
+        "Files stay encrypted on your desktop and mobile apps. Open Desktop or Mobile to save or copy.",
+      );
+      attWrap.append(list, note);
+      appendKvRow(kv, msg("vaultAttachmentsLabel", "Attachments"), attWrap);
+    }
+
     for (const cfName of detail.customFieldNames) {
       appendKvRow(kv, cfName, createSecretControl(detail.id, cfName, cfName));
     }

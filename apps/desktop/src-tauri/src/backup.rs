@@ -40,6 +40,8 @@ pub struct Saved {
     pub(crate) revisions: usize,
     /// Changes held for review, which a backup keeps too.
     pub(crate) held: usize,
+    /// Verified encrypted file attachments included in the backup (v5).
+    pub(crate) attachments: usize,
 }
 
 fn locked() -> CommandError {
@@ -160,6 +162,7 @@ pub(crate) async fn write(state: &AppState, path: &Path) -> Result<Saved, Comman
         items: check.items,
         revisions: check.revisions,
         held: check.held,
+        attachments: check.attachments,
     })
 }
 

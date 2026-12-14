@@ -62,6 +62,15 @@ export interface PasskeySummaryDto {
   createdAt: number;
 }
 
+/** Track 2 standalone browser vaults display attachment metadata only (never keys or file bytes). */
+export interface AttachmentMetadataDto {
+  id: string;
+  filename: string;
+  mimeType: string | null;
+  plaintextSize: number;
+  createdAt: number;
+}
+
 export interface ItemDetailDto {
   id: string;
   revision: string;
@@ -79,6 +88,7 @@ export interface ItemDetailDto {
   identity: IdentityDetailDto | null;
   customFieldNames: string[];
   passkeys: PasskeySummaryDto[];
+  attachments?: AttachmentMetadataDto[];
 }
 
 export interface WebAuthnPrfDescriptorDto {

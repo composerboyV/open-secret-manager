@@ -609,6 +609,26 @@ object I18n {
         "Open in F-Droid" to "F-Droid에서 열기",
         "Track in Obtainium" to "Obtainium으로 추적",
         "Could not check for updates" to "업데이트를 확인할 수 없습니다",
+
+        // Encrypted file attachments (ADR-0004)
+        "{count} file" to "파일 {count}개",
+        "{count} files" to "파일 {count}개",
+        "Attach file" to "파일 첨부",
+        "Attachments" to "첨부 파일",
+        "Attaching file…" to "파일 첨부 중…",
+        "That file is larger than the 10 MiB limit" to "파일 크기가 10 MiB 제한을 초과합니다",
+        "{filename} attached" to "{filename}이(가) 첨부되었습니다",
+        "Preparing file…" to "파일 준비 중…",
+        "Saving file…" to "파일 저장 중…",
+        "Saved unencrypted copy of {filename} · delete it when you are done" to "{filename}의 암호화되지 않은 사본이 저장되었습니다 · 사용 후 삭제하세요",
+        "{filename} copied · cleared in 30 seconds" to "{filename} 복사됨 · 30초 후 삭제",
+        "Not on this device yet · sync with a device that holds it" to "이 기기에 아직 없습니다 · 파일을 보유한 기기와 동기화하세요",
+        "Removed from older history" to "이전 기록에서 정리됨",
+        "Copy text" to "텍스트 복사",
+        "Save copy" to "사본 저장",
+        "Remove attachment?" to "첨부 파일을 제거할까요?",
+        "Remove {filename} on all your devices? Local storage is reclaimed after removal." to "모든 기기에서 {filename}을(를) 제거할까요? 제거 후 로컬 저장 공간이 회수됩니다.",
+        "Attachment removed" to "첨부 파일이 제거되었습니다",
     )
 }
 

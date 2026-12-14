@@ -540,3 +540,21 @@
 "Too many redirects" = "Too many redirects";
 "GitHub answered HTTP %lld" = "GitHub answered HTTP %lld";
 "Response exceeded size limit" = "Response exceeded size limit";
+
+/* Encrypted file attachments (ADR-0004) */
+"1 file" = "1 file";
+"%u files" = "%u files";
+"Attach file" = "Attach file";
+"Attachments" = "Attachments";
+"Attaching file…" = "Attaching file…";
+"That file is larger than the 10 MiB limit" = "That file is larger than the 10 MiB limit";
+"%@ attached" = "%@ attached";
+"Preparing file…" = "Preparing file…";
+"Saved unencrypted copy of %@ · delete it when you are done" = "Saved unencrypted copy of %@ · delete it when you are done";
+"Not on this device yet · sync with a device that holds it" = "Not on this device yet · sync with a device that holds it";
+"Removed from older history" = "Removed from older history";
+"Copy text" = "Copy text";
+"Save copy" = "Save copy";
+"Remove attachment?" = "Remove attachment?";
+"Remove %@ on all your devices? Local storage is reclaimed after removal." = "Remove %@ on all your devices? Local storage is reclaimed after removal.";
+"Attachment removed" = "Attachment removed";

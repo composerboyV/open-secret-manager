@@ -46,14 +46,28 @@ func describe(_ error: Error) -> String {
     }
 }
 
-/// A login as a list names it: its username, and its passkeys if it has any.
-func loginLine(username: String, passkeys: UInt32) -> String {
-    let passkeys = passkeys == 0 ? nil : passkeys == 1 ? L("passkey") : L("%u passkeys", passkeys)
-    return [username.isEmpty ? nil : username, passkeys].compactMap { $0 }.joined(separator: " · ")
+/// A login as a list names it: its username, passkeys, and file attachments if it has any.
+func loginLine(username: String, passkeys: UInt32, attachments: UInt32 = 0) -> String {
+    let passkeysText = passkeys == 0 ? nil : passkeys == 1 ? L("passkey") : L("%u passkeys", passkeys)
+    let filesText = attachments == 0 ? nil : attachments == 1 ? L("1 file") : L("%u files", attachments)
+    return [username.isEmpty ? nil : username, passkeysText, filesText].compactMap { $0 }.joined(separator: " · ")
 }
 
-/// A card as a list names it: its brand and the last four digits of its number, nothing else of it.
-func cardLine(brand: String?, ending: String?) -> String {
+/// A card as a list names it: its brand and the last four digits of its number, plus file count if any.
+func cardLine(brand: String?, ending: String?, attachments: UInt32 = 0) -> String {
     let brand = (brand?.trimmingCharacters(in: .whitespaces).isEmpty ?? true) ? L("Card") : brand!
-    return [brand, ending.map { "•••• \($0)" }].compactMap { $0 }.joined(separator: " ")
+    let base = [brand, ending.map { "•••• \($0)" }].compactMap { $0 }.joined(separator: " ")
+    let filesText = attachments == 0 ? nil : attachments == 1 ? L("1 file") : L("%u files", attachments)
+    return [base.isEmpty ? nil : base, filesText].compactMap { $0 }.joined(separator: " · ")
+}
+
+/// Human-readable binary byte size for encrypted file attachment metadata.
+func formatAttachmentSize(_ bytes: UInt64) -> String {
+    if bytes < 1024 { return "\(bytes) B" }
+    if bytes < 1024 * 1024 {
+        return bytes < 10 * 1024
+            ? String(format: "%.1f KiB", Double(bytes) / 1024.0)
+            : "\(bytes / 1024) KiB"
+    }
+    return String(format: "%.1f MiB", Double(bytes) / (1024.0 * 1024.0))
 }

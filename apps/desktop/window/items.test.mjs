@@ -1108,3 +1108,54 @@ test("sign-up fill offers inline generator customization for site password rules
   await dialog.getByRole("button", { name: "Deny" }).click();
   assert.deepEqual(errors, []);
 });
+
+test("encrypted file attachments show metadata, support copy/save/attach/remove, and flag missing peer blobs", async () => {
+  const { page, errors } = await window.open("?attachments&attachments-missing");
+  const note = page.locator(".entry-row", { hasText: "Recovery codes" });
+  assert.equal(await note.locator(".entry-copy span").textContent(), "Secure note · 2 files");
+  await note.click();
+
+  const card = page.locator(".attachment-list");
+  await card.waitFor();
+  await card.getByText("recovery-codes.txt").waitFor();
+  await card.getByText("512 B · text/plain").waitFor();
+  await card.getByText("passport-scan.pdf").waitFor();
+  await card.getByText(/Not on this device yet/).waitFor();
+
+  // Copy text works on copyable UTF-8 text attachment; missing PDF hides Save/Copy actions.
+  assert.equal(await card.getByRole("button", { name: "Copy text of passport-scan.pdf" }).count(), 0);
+  assert.equal(await card.getByRole("button", { name: "Save an unencrypted copy of passport-scan.pdf" }).count(), 0);
+  await card.getByRole("button", { name: "Copy text of recovery-codes.txt" }).click();
+  await toast(page).filter({ hasText: "recovery-codes.txt copied · cleared in 30 seconds" }).waitFor();
+
+  // Save copy shows unencrypted copy reminder.
+  await card.getByRole("button", { name: "Save an unencrypted copy of recovery-codes.txt" }).click();
+  await toast(page).filter({ hasText: "Saved unencrypted copy of recovery-codes.txt · delete it when you are done" }).waitFor();
+
+  // Attach file adds a new attachment and updates subtitle.
+  await page.getByRole("button", { name: "Attach file" }).click();
+  await toast(page).filter({ hasText: /sample-key-1\.txt attached/ }).waitFor();
+  await card.getByText("sample-key-1.txt").waitFor();
+  assert.equal(await note.locator(".entry-copy span").textContent(), "Secure note · 3 files");
+
+  // Remove requires confirmation and updates list.
+  await card.getByRole("button", { name: "Remove sample-key-1.txt" }).click();
+  await card.getByText(/Remove sample-key-1\.txt on all your devices\?/).waitFor();
+  await card.getByRole("button", { name: "Remove attachment" }).click();
+  await toast(page).filter({ hasText: "Attachment removed" }).waitFor();
+  assert.equal(await card.getByText("sample-key-1.txt").count(), 0);
+  assert.equal(await note.locator(".entry-copy span").textContent(), "Secure note · 2 files");
+  assert.deepEqual(errors, []);
+});
+
+test("conflict review shows each version's attachments so no file is dropped unknowingly", async () => {
+  const { page, errors } = await window.open("?conflict&attachments");
+  await page.locator(".entry-row", { hasText: "GitHub" }).click();
+  await page.getByRole("button", { name: "Review versions" }).click();
+  const dialog = page.getByRole("dialog", { name: "GitHub" });
+  await dialog.waitFor();
+  await dialog.getByText("recovery-codes.txt (512 B)").waitFor();
+  await dialog.getByText("ssh-backup.pem (3.2 KiB)").waitFor();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  assert.deepEqual(errors, []);
+});

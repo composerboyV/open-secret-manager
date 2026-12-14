@@ -118,6 +118,34 @@ do {
     check(try device.item(id: created).fields == ["PIN", "Support"], "custom fields keep untouched values and add new ones")
     check(try device.field(id: created, name: "PIN") == "2468", "untouched custom field keeps its stored value")
     check(try device.field(id: created, name: "Support") == "1588-0000", "added custom field stores its value")
+
+    // Encrypted file attachments (ADR-0004) cross the Swift UniFFI boundary cleanly.
+    let attDir = FileManager.default.temporaryDirectory.appendingPathComponent("osm-swift-att-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: attDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: attDir) }
+    let attSrc = attDir.appendingPathComponent("recovery.txt")
+    try Data("swift-recovery-code-1234\n".utf8).write(to: attSrc)
+    let createdBeforeAtt = try device.item(id: created)
+    let attached = try device.attachFile(
+        itemId: created,
+        expectedRevision: createdBeforeAtt.revision,
+        sourcePath: attSrc.path,
+        filename: "recovery.txt",
+        mimeType: "text/plain"
+    )
+    check(attached.filename == "recovery.txt" && attached.availableLocally && attached.copyableText, "attachFile stores encrypted blob and returns metadata")
+    check(try device.items().first { $0.id == created }?.attachments == 1, "item summary counts attachments")
+    check(try device.item(id: created).attachments.count == 1, "item detail lists attachment summary")
+    check(try device.readAttachmentText(itemId: created, attachmentId: attached.id) == "swift-recovery-code-1234\n", "readAttachmentText decrypts UTF-8 text")
+    let attOut = attDir.appendingPathComponent("exported.txt")
+    let exportedBytes = try device.exportAttachmentToFile(itemId: created, attachmentId: attached.id, destPath: attOut.path)
+    check(exportedBytes == UInt64("swift-recovery-code-1234\n".utf8.count), "exportAttachmentToFile writes exact bytes")
+    check(try String(contentsOf: attOut, encoding: .utf8) == "swift-recovery-code-1234\n", "exported attachment matches plaintext")
+    check(fails({ try device.exportAttachmentToFile(itemId: created, attachmentId: attached.id, destPath: attOut.path) }) { if case .FileExists = $0 { true } else { false } }, "exportAttachmentToFile refuses overwrite")
+    check(try device.attachmentStorageBytes() > 0 && device.missingAttachmentCount() == 0, "attachment storage and missing counts match")
+    let createdWithAtt = try device.item(id: created)
+    _ = try device.removeAttachment(itemId: created, expectedRevision: createdWithAtt.revision, attachmentId: attached.id)
+    check(try device.item(id: created).attachments.isEmpty && device.attachmentStorageBytes() == 0, "removeAttachment removes metadata and reclaims blob storage")
     check(try device.password(id: created) == "新しい 🔑 \"pass\"", "an edit keeps the password it does not name")
     check(fails({ try device.updateItem(id: created, revision: read.revision, draft: renamed) }) { if case .ChangedElsewhere = $0 { true } else { false } }, "an edit of an older reading is refused")
     var passport = draft

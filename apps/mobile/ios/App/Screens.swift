@@ -462,8 +462,8 @@ private struct Items: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.body.weight(.semibold))
                             let below = item.conflict ? L("Needs a decision on your computer")
-                                : item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding)
-                                : loginLine(username: item.username, passkeys: item.passkeys)
+                                : item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding, attachments: item.attachments)
+                                : loginLine(username: item.username, passkeys: item.passkeys, attachments: item.attachments)
                             if !below.isEmpty {
                                 Text(below).font(.subheadline).foregroundStyle(item.conflict ? Color.red : Color.secondary)
                             }
@@ -753,6 +753,8 @@ private struct Detail: View {
     let detail: ItemDetail
     @State private var confirmingDelete = false
     @State private var removing: PasskeyDetail?
+    @State private var pickingAttachment = false
+    @State private var removingAttachment: AttachmentSummary?
 
     private var editable: Bool {
         !detail.conflict
@@ -932,6 +934,63 @@ private struct Detail: View {
                 }
                 .listRowBackground(OSM.card)
             }
+            if !detail.attachments.isEmpty || editable {
+                Section(L("Attachments")) {
+                    ForEach(detail.attachments, id: \.id) { attachment in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(attachment.filename)
+                                .font(.body)
+                            let statusText: String? = (!attachment.availableLocally && !attachment.pruned)
+                                ? L("Not on this device yet · sync with a device that holds it")
+                                : attachment.pruned ? L("Removed from older history") : nil
+                            let metaParts = [
+                                formatAttachmentSize(attachment.plaintextSize),
+                                attachment.mimeType.flatMap { $0.isEmpty ? nil : $0 },
+                                statusText,
+                            ].compactMap { $0 }
+                            Text(metaParts.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 16) {
+                                if attachment.availableLocally && attachment.copyableText {
+                                    Button(L("Copy text")) {
+                                        model.copyAttachmentText(detail, attachment)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("copy-attachment:\(attachment.id)")
+                                }
+                                if attachment.availableLocally {
+                                    Button(L("Save copy")) {
+                                        model.prepareAttachmentExport(detail, attachment)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("save-attachment:\(attachment.id)")
+                                }
+                                if editable {
+                                    Button(L("Remove"), role: .destructive) {
+                                        removingAttachment = attachment
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("remove-attachment:\(attachment.id)")
+                                }
+                            }
+                            .font(.subheadline)
+                        }
+                        .padding(.vertical, 2)
+                        .accessibilityIdentifier("attachment:\(attachment.id)")
+                    }
+                    if editable && detail.attachments.count < 16 {
+                        Button {
+                            pickingAttachment = true
+                        } label: {
+                            Label(L("Attach file"), systemImage: "paperclip")
+                        }
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("attach-file")
+                    }
+                }
+                .listRowBackground(OSM.card)
+            }
             if !detail.fields.isEmpty {
                 Section(L("Custom fields")) {
                     ForEach(detail.fields, id: \.self) { name in
@@ -979,6 +1038,32 @@ private struct Detail: View {
             Button("Keep", role: .cancel) {}.accessibilityIdentifier("keep")
         } message: { passkey in
             Text(L("It is removed on all your devices, and you will no longer sign in to %@ with it. Its key stays in this item's history and in backups.", passkey.rpId))
+        }
+        .alert(L("Remove attachment?"), isPresented: Binding(get: { removingAttachment != nil }, set: { if !$0 { removingAttachment = nil } }), presenting: removingAttachment) { attachment in
+            Button(L("Remove"), role: .destructive) { model.removeAttachment(detail, attachment) }.accessibilityIdentifier("confirm-remove-attachment")
+            Button(L("Keep"), role: .cancel) {}.accessibilityIdentifier("keep")
+        } message: { attachment in
+            Text(L("Remove %@ on all your devices? Local storage is reclaimed after removal.", attachment.filename))
+        }
+        .fileImporter(isPresented: $pickingAttachment, allowedContentTypes: [.item]) { result in
+            switch result {
+            case let .success(url):
+                model.attachFile(detail, url: url)
+            case let .failure(error):
+                model.notice = error.localizedDescription
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.attachmentExportURL != nil },
+                set: { if !$0 { model.finishAttachmentExport(completed: false) } }
+            )
+        ) {
+            if let url = model.attachmentExportURL {
+                DocumentExportSheet(url: url) { completed in
+                    model.finishAttachmentExport(completed: completed)
+                }
+            }
         }
     }
 }
