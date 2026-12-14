@@ -107,7 +107,7 @@ fn print_usage() {
          osm-release-sign keygen --out <key-file> [--pub-out <pub-json>]\n  \
          osm-release-sign sign-desktop --version <X.Y.Z> --commit <40-hex> --released-at <RFC3339-UTC> --dir <release-dir> --key <key-file> [--out-dir <dir>]\n  \
          osm-release-sign sign-android --version <X.Y.Z> --commit <40-hex> --released-at <RFC3339-UTC> --dir <android-dir> --key <key-file> [--sigstore <bundle>] [--out-dir <dir>]\n  \
-         osm-release-sign verify-desktop --current <X.Y.Z> --target <macos-arm64|linux-amd64|windows-x64> --dir <release-dir> [--pub-file <pub-json>]\n  \
+         osm-release-sign verify-desktop --current <X.Y.Z> --target <macos-arm64|linux-amd64|linux-amd64-appimage|windows-x64> --dir <release-dir> [--pub-file <pub-json>]\n  \
          osm-release-sign verify-android --current <X.Y.Z> --dir <android-dir> --sigstore <bundle> [--pub-file <pub-json>]\n\n\
          Passphrase is read exclusively from environment variable {PASS_ENV}."
     );
@@ -321,6 +321,34 @@ fn load_public_key_file(path: &Path) -> Result<PinnedManifestKey, String> {
     Ok(key)
 }
 
+fn select_desktop_targets(dir: &Path, version: Version) -> Result<Vec<DesktopTarget>, String> {
+    let mut targets = vec![DesktopTarget::MacosArm64, DesktopTarget::LinuxAmd64];
+
+    let appimage_name = DesktopTarget::LinuxAmd64AppImage.expected_artifact_name(version);
+    let appimage_bundle = DesktopTarget::LinuxAmd64AppImage.expected_sigstore_bundle_name(version);
+    let has_appimage = dir.join(&appimage_name).exists();
+    let has_appimage_bundle = dir.join(&appimage_bundle).exists();
+    match (has_appimage, has_appimage_bundle) {
+        (true, true) => targets.push(DesktopTarget::LinuxAmd64AppImage),
+        (false, false) => {}
+        (true, false) => {
+            return Err(format!(
+                "found {appimage_name} in {} without matching Sigstore bundle {appimage_bundle}",
+                dir.display()
+            ));
+        }
+        (false, true) => {
+            return Err(format!(
+                "found {appimage_bundle} in {} without matching installer {appimage_name}",
+                dir.display()
+            ));
+        }
+    }
+
+    targets.push(DesktopTarget::WindowsX64);
+    Ok(targets)
+}
+
 fn cmd_sign_desktop(args: &[String]) -> Result<(), String> {
     let version_str = require_flag(args, "--version")?;
     let version = Version::parse(version_str).ok_or("invalid --version (expected X.Y.Z)")?;
@@ -332,11 +360,7 @@ fn cmd_sign_desktop(args: &[String]) -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.clone());
 
-    let targets = [
-        DesktopTarget::MacosArm64,
-        DesktopTarget::LinuxAmd64,
-        DesktopTarget::WindowsX64,
-    ];
+    let targets = select_desktop_targets(&dir, version)?;
     let mut artifacts = Vec::with_capacity(targets.len());
     let mut hashes = Vec::with_capacity(targets.len());
     for target in targets {
@@ -370,7 +394,7 @@ fn cmd_sign_desktop(args: &[String]) -> Result<(), String> {
         sign_manifest_bytes(&manifest_bytes, &signing_key, *sign_rng).map_err(|e| e.to_string())?;
     let sig_bytes = serde_json::to_vec_pretty(&sig).map_err(|e| e.to_string())?;
 
-    // Self-verify all three platform Sigstore bundles before writing outputs.
+    // Self-verify all included platform Sigstore bundles before writing outputs.
     let policy = TrustPolicy::with_manifest_pubkeys(vec![signing_key.public_key()]);
     for (target, digest) in hashes {
         let bundle_path = dir.join(target.expected_sigstore_bundle_name(version));
@@ -476,12 +500,9 @@ fn cmd_sign_android(args: &[String]) -> Result<(), String> {
 
 fn cmd_verify_desktop(args: &[String]) -> Result<(), String> {
     let current = require_flag(args, "--current")?;
-    let target = match require_flag(args, "--target")? {
-        "macos-arm64" => DesktopTarget::MacosArm64,
-        "linux-amd64" => DesktopTarget::LinuxAmd64,
-        "windows-x64" => DesktopTarget::WindowsX64,
-        other => return Err(format!("unknown desktop target: {other}")),
-    };
+    let target_str = require_flag(args, "--target")?;
+    let target = DesktopTarget::from_id(target_str)
+        .ok_or_else(|| format!("unknown desktop target: {target_str}"))?;
     let dir = PathBuf::from(require_flag(args, "--dir")?);
     let policy = policy_from_args(args)?;
 
@@ -627,4 +648,113 @@ fn hex_encode(bytes: &[u8]) -> String {
         out.push(LUT[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "osm-release-sign-test-{label}-{}-{n}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create test temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn select_desktop_targets_keeps_three_targets_when_appimage_absent() {
+        let dir = TempDirGuard::new("three");
+        let v = Version(0, 4, 1);
+        let targets = select_desktop_targets(dir.path(), v).expect("3-artifact selection");
+        assert_eq!(
+            targets,
+            vec![
+                DesktopTarget::MacosArm64,
+                DesktopTarget::LinuxAmd64,
+                DesktopTarget::WindowsX64,
+            ]
+        );
+    }
+
+    #[test]
+    fn select_desktop_targets_includes_appimage_when_artifact_and_bundle_present() {
+        let dir = TempDirGuard::new("four");
+        let v = Version(0, 4, 2);
+        fs::write(
+            dir.path()
+                .join(DesktopTarget::LinuxAmd64AppImage.expected_artifact_name(v)),
+            b"appimage",
+        )
+        .unwrap();
+        fs::write(
+            dir.path()
+                .join(DesktopTarget::LinuxAmd64AppImage.expected_sigstore_bundle_name(v)),
+            b"{}",
+        )
+        .unwrap();
+
+        let targets = select_desktop_targets(dir.path(), v).expect("4-artifact selection");
+        assert_eq!(
+            targets,
+            vec![
+                DesktopTarget::MacosArm64,
+                DesktopTarget::LinuxAmd64,
+                DesktopTarget::LinuxAmd64AppImage,
+                DesktopTarget::WindowsX64,
+            ]
+        );
+    }
+
+    #[test]
+    fn select_desktop_targets_rejects_half_present_appimage_or_bundle() {
+        let v = Version(0, 4, 2);
+
+        let only_appimage = TempDirGuard::new("only-appimage");
+        fs::write(
+            only_appimage
+                .path()
+                .join(DesktopTarget::LinuxAmd64AppImage.expected_artifact_name(v)),
+            b"appimage",
+        )
+        .unwrap();
+        let err = select_desktop_targets(only_appimage.path(), v).unwrap_err();
+        assert!(
+            err.contains(".sigstore.json"),
+            "unexpected error for missing bundle: {err}"
+        );
+
+        let only_bundle = TempDirGuard::new("only-bundle");
+        fs::write(
+            only_bundle
+                .path()
+                .join(DesktopTarget::LinuxAmd64AppImage.expected_sigstore_bundle_name(v)),
+            b"{}",
+        )
+        .unwrap();
+        let err = select_desktop_targets(only_bundle.path(), v).unwrap_err();
+        assert!(
+            err.contains(".AppImage"),
+            "unexpected error for missing AppImage: {err}"
+        );
+    }
 }

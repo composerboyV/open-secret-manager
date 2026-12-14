@@ -163,27 +163,31 @@ fn update_error(message: impl Into<String>) -> CommandError {
     }
 }
 
+fn desktop_target_for_platform(
+    os: &str,
+    arch: &str,
+    appimage_env: Option<&std::ffi::OsStr>,
+) -> Option<DesktopTarget> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some(DesktopTarget::MacosArm64),
+        ("linux", "x86_64") => {
+            if appimage_env.is_some_and(|v| !v.is_empty()) {
+                Some(DesktopTarget::LinuxAmd64AppImage)
+            } else {
+                Some(DesktopTarget::LinuxAmd64)
+            }
+        }
+        ("windows", "x86_64") => Some(DesktopTarget::WindowsX64),
+        _ => None,
+    }
+}
+
 fn current_desktop_target() -> Option<DesktopTarget> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Some(DesktopTarget::MacosArm64)
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        Some(DesktopTarget::LinuxAmd64)
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Some(DesktopTarget::WindowsX64)
-    }
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-    )))]
-    {
-        None
-    }
+    desktop_target_for_platform(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::var_os("APPIMAGE").as_deref(),
+    )
 }
 
 fn is_allowed_asset_redirect_host(host: &str) -> bool {
@@ -339,25 +343,65 @@ struct VerifiedMetadataBundle {
     target: DesktopTarget,
 }
 
+fn required_sigstore_asset(
+    eval: &EvaluatedRelease,
+    target: DesktopTarget,
+) -> Result<String, String> {
+    let has_manifest = eval.asset_names.iter().any(|n| n == MANIFEST_ASSET_NAME)
+        && eval
+            .asset_names
+            .iter()
+            .any(|n| n == MANIFEST_SIG_ASSET_NAME);
+    if !has_manifest {
+        return Err(
+            "This release does not include a 2-of-2 signed manifest yet; verify and download from the GitHub release page."
+                .to_owned(),
+        );
+    }
+
+    let artifact_name = target.expected_artifact_name(eval.latest);
+    let sigstore_name = target.expected_sigstore_bundle_name(eval.latest);
+    let has_target_assets = eval.asset_names.iter().any(|n| n == &artifact_name)
+        && eval.asset_names.iter().any(|n| n == &sigstore_name);
+    if !has_target_assets {
+        if target == DesktopTarget::LinuxAmd64AppImage {
+            return Err(
+                "This release does not include a 2-of-2 verified Linux AppImage; download from the GitHub release page instead of mixing package formats."
+                    .to_owned(),
+            );
+        }
+        return Err(
+            "This release does not include a 2-of-2 verified installer for this platform; verify and download from the GitHub release page."
+                .to_owned(),
+        );
+    }
+
+    Ok(sigstore_name)
+}
+
+fn format_verify_error(target: DesktopTarget, err: VerifyError) -> String {
+    match err {
+        VerifyError::NoPinnedManifestKeys => {
+            "Offline release-manifest signing keys are not pinned in this build yet; verify and download manually from GitHub."
+                .to_owned()
+        }
+        VerifyError::ArtifactMissing if target == DesktopTarget::LinuxAmd64AppImage => {
+            "This release's signed manifest does not include a Linux AppImage (linux-amd64-appimage); verify and download from the GitHub release page."
+                .to_owned()
+        }
+        other => format!(
+            "2-of-2 update verification failed ({other}); download manually and verify checksums."
+        ),
+    }
+}
+
 async fn fetch_and_verify_metadata(
     eval: &EvaluatedRelease,
     policy: &TrustPolicy,
 ) -> Result<VerifiedMetadataBundle, String> {
     let target = current_desktop_target()
         .ok_or_else(|| "Verified in-app download is not built for this CPU architecture; download from the release page.".to_owned())?;
-    let sigstore_name = target.expected_sigstore_bundle_name(eval.latest);
-    let has_all = eval.asset_names.iter().any(|n| n == MANIFEST_ASSET_NAME)
-        && eval
-            .asset_names
-            .iter()
-            .any(|n| n == MANIFEST_SIG_ASSET_NAME)
-        && eval.asset_names.iter().any(|n| n == &sigstore_name);
-    if !has_all {
-        return Err(
-            "This release does not include a 2-of-2 signed manifest yet; verify and download from the GitHub release page."
-                .to_owned(),
-        );
-    }
+    let sigstore_name = required_sigstore_asset(eval, target)?;
 
     let client = build_asset_client(CHECK_TIMEOUT).map_err(|e| e.message)?;
     let manifest_bytes = fetch_bounded(
@@ -394,15 +438,7 @@ async fn fetch_and_verify_metadata(
         None,
         policy,
     )
-    .map_err(|err| match err {
-        VerifyError::NoPinnedManifestKeys => {
-            "Offline release-manifest signing keys are not pinned in this build yet; verify and download manually from GitHub."
-                .to_owned()
-        }
-        other => format!(
-            "2-of-2 update verification failed ({other}); download manually and verify checksums."
-        ),
-    })?;
+    .map_err(|err| format_verify_error(target, err))?;
 
     Ok(VerifiedMetadataBundle {
         verified,
@@ -493,7 +529,27 @@ fn handoff_details(target: DesktopTarget, file_path: &Path) -> (&'static str, Op
             "reveal_deb",
             Some(format!("sudo apt install '{}'", file_path.display())),
         ),
+        DesktopTarget::LinuxAmd64AppImage => (
+            "reveal_appimage",
+            Some(format!(
+                "chmod +x '{}' && '{}'",
+                file_path.display(),
+                file_path.display()
+            )),
+        ),
     }
+}
+
+fn mark_appimage_executable(path: &Path) -> Result<(), CommandError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|_| update_error("could not mark verified AppImage executable"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// This build's own desktop version (`X.Y.Z`), without touching the network.
@@ -689,6 +745,12 @@ pub async fn lock_and_open_verified_update<R: tauri::Runtime>(
             app.exit(0);
         }
         DesktopTarget::LinuxAmd64 => {
+            if let Some(parent) = staged.path.parent() {
+                let _ = Command::new("xdg-open").arg(parent).spawn();
+            }
+        }
+        DesktopTarget::LinuxAmd64AppImage => {
+            mark_appimage_executable(&staged.path)?;
             if let Some(parent) = staged.path.parent() {
                 let _ = Command::new("xdg-open").arg(parent).spawn();
             }
@@ -889,6 +951,142 @@ mod tests {
             !part.exists(),
             "failed verification must delete the partial download immediately"
         );
+    }
+
+    #[test]
+    fn desktop_target_detection_selects_appimage_only_on_linux_with_non_empty_env() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            desktop_target_for_platform("linux", "x86_64", None),
+            Some(DesktopTarget::LinuxAmd64)
+        );
+        assert_eq!(
+            desktop_target_for_platform("linux", "x86_64", Some(OsStr::new(""))),
+            Some(DesktopTarget::LinuxAmd64)
+        );
+        assert_eq!(
+            desktop_target_for_platform(
+                "linux",
+                "x86_64",
+                Some(OsStr::new(
+                    "/home/owner/Open-Secret-Manager-0.4.1-linux-amd64.AppImage"
+                )),
+            ),
+            Some(DesktopTarget::LinuxAmd64AppImage)
+        );
+        assert_eq!(
+            desktop_target_for_platform("macos", "aarch64", Some(OsStr::new("/tmp/x.AppImage"))),
+            Some(DesktopTarget::MacosArm64)
+        );
+        assert_eq!(
+            desktop_target_for_platform("windows", "x86_64", Some(OsStr::new("/tmp/x.AppImage"))),
+            Some(DesktopTarget::WindowsX64)
+        );
+        assert_eq!(desktop_target_for_platform("linux", "aarch64", None), None);
+    }
+
+    #[test]
+    fn appimage_asset_and_manifest_checks_do_not_fall_back_to_deb() {
+        let legacy_eval = EvaluatedRelease {
+            current: Version(0, 4, 0),
+            latest: Version(0, 4, 1),
+            published_at: Some("2026-12-13".into()),
+            asset_names: vec![
+                MANIFEST_ASSET_NAME.into(),
+                MANIFEST_SIG_ASSET_NAME.into(),
+                "Open-Secret-Manager-0.4.1-linux-amd64.deb".into(),
+                "Open-Secret-Manager-0.4.1-linux-amd64.deb.sigstore.json".into(),
+            ],
+        };
+        assert_eq!(
+            required_sigstore_asset(&legacy_eval, DesktopTarget::LinuxAmd64).unwrap(),
+            "Open-Secret-Manager-0.4.1-linux-amd64.deb.sigstore.json"
+        );
+        let note =
+            required_sigstore_asset(&legacy_eval, DesktopTarget::LinuxAmd64AppImage).unwrap_err();
+        assert!(
+            note.contains("AppImage"),
+            "expected AppImage-specific note when release lacks AppImage, got: {note}"
+        );
+
+        let appimage_eval = EvaluatedRelease {
+            current: Version(0, 4, 1),
+            latest: Version(0, 4, 2),
+            published_at: Some("2026-12-14".into()),
+            asset_names: vec![
+                MANIFEST_ASSET_NAME.into(),
+                MANIFEST_SIG_ASSET_NAME.into(),
+                "Open-Secret-Manager-0.4.2-linux-amd64.deb".into(),
+                "Open-Secret-Manager-0.4.2-linux-amd64.deb.sigstore.json".into(),
+                "Open-Secret-Manager-0.4.2-linux-amd64.AppImage".into(),
+                "Open-Secret-Manager-0.4.2-linux-amd64.AppImage.sigstore.json".into(),
+            ],
+        };
+        assert_eq!(
+            required_sigstore_asset(&appimage_eval, DesktopTarget::LinuxAmd64AppImage).unwrap(),
+            "Open-Secret-Manager-0.4.2-linux-amd64.AppImage.sigstore.json"
+        );
+
+        let unsigned_eval = EvaluatedRelease {
+            current: Version(0, 4, 0),
+            latest: Version(0, 4, 1),
+            published_at: None,
+            asset_names: vec!["Open-Secret-Manager-0.4.1-linux-amd64.AppImage".into()],
+        };
+        assert!(
+            required_sigstore_asset(&unsigned_eval, DesktopTarget::LinuxAmd64AppImage)
+                .unwrap_err()
+                .contains("signed manifest")
+        );
+
+        let manifest_note = format_verify_error(
+            DesktopTarget::LinuxAmd64AppImage,
+            VerifyError::ArtifactMissing,
+        );
+        assert!(
+            manifest_note.contains("linux-amd64-appimage"),
+            "unexpected missing-manifest-entry note: {manifest_note}"
+        );
+    }
+
+    #[test]
+    fn handoff_details_and_appimage_permissions_follow_non_auto_executing_pattern() {
+        let deb_path = Path::new("/tmp/verified-updates/Open-Secret-Manager-0.4.2-linux-amd64.deb");
+        assert_eq!(
+            handoff_details(DesktopTarget::LinuxAmd64, deb_path),
+            (
+                "reveal_deb",
+                Some(
+                    "sudo apt install '/tmp/verified-updates/Open-Secret-Manager-0.4.2-linux-amd64.deb'"
+                        .into()
+                )
+            )
+        );
+
+        let appimage_path =
+            Path::new("/tmp/verified-updates/Open-Secret-Manager-0.4.2-linux-amd64.AppImage");
+        let (kind, cmd) = handoff_details(DesktopTarget::LinuxAmd64AppImage, appimage_path);
+        assert_eq!(kind, "reveal_appimage");
+        let cmd = cmd.expect("AppImage handoff should include terminal command");
+        assert!(cmd.contains("chmod +x"));
+        assert!(cmd.contains("Open-Secret-Manager-0.4.2-linux-amd64.AppImage"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = tempfile::tempdir().unwrap();
+            let staged = dir
+                .path()
+                .join("Open-Secret-Manager-0.4.2-linux-amd64.AppImage");
+            fs::write(&staged, b"fake-appimage").unwrap();
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
+
+            mark_appimage_executable(&staged).unwrap();
+            let mode = fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
     }
 
     #[test]

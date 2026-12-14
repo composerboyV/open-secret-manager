@@ -33,7 +33,7 @@ default-OFF periodic check toggle), verifies any newer release carrying a
 2-of-2 signed manifest (`release-manifest.json`, `.sig`, and `.sigstore.json`),
 and never downloads or installs silently. On Desktop, a 2-of-2 verified update
 can be downloaded and verified on demand before locking the vault and handing
-off to the OS installer (`.dmg`, `-setup.exe`, or `.deb`); on Android, the app
+off to the OS installer (`.dmg`, `-setup.exe`, `.deb`, or `.AppImage`); on Android, the app
 requests no `REQUEST_INSTALL_PACKAGES` permission, keeps single-APK
 reproducible parity with F-Droid, and hands installation off to F-Droid,
 Obtainium, or the canonical GitHub release page. Package-manager definitions for
@@ -51,7 +51,7 @@ before the release are upgraded when opened.
 | macOS 26 on Apple Silicon | **Supported.** Built, tested, and run on macOS 26.6.2 (arm64). |
 | macOS 14 and 15 on Apple Silicon | The app installs (its minimum is macOS 14), but it was not run on them. |
 | macOS on Intel | Not built. |
-| Linux, x86_64 (`.deb`) | **Built, not verified.** Made in a container from Ubuntu 22.04, so it needs no newer system libraries than 22.04 has. No Linux desktop has run it. Locking when the computer sleeps or the screen locks, and keeping copied codes out of clipboard history, exist on macOS and, since Phase 10, on Linux (through logind and the clipboard's password-manager hint), where they were tried in a container against a stand-in for logind, not on a Linux desktop. Under Wayland, copies are made through the compositor's data-control protocol where it offers one, as wlroots compositors do (Sway was tried in a container); elsewhere, as on GNOME, they go through Xwayland, untried. |
+| Linux, x86_64 (`.deb`, `.AppImage`) | **Built, not verified.** Made in a container from Ubuntu 22.04 (both `.deb` and portable `.AppImage` via Tauri's `deb,appimage` bundlers), so it needs no newer system libraries than 22.04 has. No Linux desktop has run either package. For `.AppImage`, verify the download first, then make it executable (`chmod +x Open-Secret-Manager-<version>-linux-amd64.AppImage`) before running (or set `APPIMAGE_EXTRACT_AND_RUN=1` if FUSE is unavailable). Locking when the computer sleeps or the screen locks, and keeping copied codes out of clipboard history, exist on macOS and, since Phase 10, on Linux (through logind and the clipboard's password-manager hint), where they were tried in a container against a stand-in for logind, not on a Linux desktop. Under Wayland, copies are made through the compositor's data-control protocol where it offers one, as wlroots compositors do (Sway was tried in a container); elsewhere, as on GNOME, they go through Xwayland, untried. |
 | Linux, arm64 | The packaging script builds it on request; not built for the release. A build of the Phase 9 code ran in an Ubuntu 22.04 container under a virtual display with a window manager: a vault made, a login added, Firefox 157 connected and filled through its extension. Not a desktop session (no GNOME or KDE), and the same limits as x86_64. |
 | Windows | **Released since 0.1.4 (latest `0.4.1`)**, as an installer for the signed-in user (NSIS, `…-windows-x64-setup.exe`), **not signed**: Windows SmartScreen warns the first time (More info, Run anyway). Built on GitHub's `windows-latest` machine from the release's tag via `.github/workflows/release-desktop.yml` (formerly `windows-installer.yml`), not on the maintainer's machines, and not reproduced: its SHA-256 is in `SHA256SUMS` and its toolchain in `build-info-windows.txt`. Since `0.1.7` the release binary uses the Windows GUI subsystem (`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`) so no console window opens beside it. **Tried** by the project's owner on one Windows computer: installing and running it, joining a vault with a Mac, syncing, joining from outside the Mac's network through a relay, and the browser extension filling a login in a browser. `.github/workflows/windows.yml` builds the shared crates and the desktop app with MSVC and runs their tests on GitHub's `windows-latest` machine, on every push to `main` and every pull request (alongside `.github/workflows/ci.yml` for Linux and macOS since 2026-12-03, and `.github/workflows/release-desktop.yml` for multi-platform release installers). That run covers the browser link: the named pipe's tests, and a test that starts `osm-native-host.exe` as a browser does and fills a login through the real desktop session over the pipe; and the registry entries that tell Chrome, Edge, Brave, Chromium and Firefox where the host is (Brave's own key is taken from third-party reports, not from its source or a Brave install). **Not checked:** another account being refused (the CI machine has one account, an administrator), live interactive Windows Hello prompts or real sleep/lock events on a physical Windows desktop, any Windows version but the runner's and the owner's one computer, a browser other than the one the owner used, and the installer built twice to the same file. The browser link follows [docs/adr/0001-windows-browser-link.md](adr/0001-windows-browser-link.md): its pipe is trusted only once both ends prove they hold a secret kept in the account's data folder, which is weaker than the Unix socket's check of the account (another account can keep the pipe's connections busy). The keystore is Windows Credential Manager (DPAPI-protected), used for peer keys, rollback checkpoints, and optional Windows Hello biometric unlock wrapping keys; built and unit-tested in CI, not yet manually verified on a physical Windows desktop. |
 | Android (9 and later, 64-bit ARM) | **Released since 0.1.0 (latest `0.5.1`)**, on GitHub (and offered to F-Droid via `fdroiddata!57672`, reopening after `2026-12-30` under F-Droid's 3-month rule). The release build, shrunk and signed as it ships, joined a desktop-side device and synced on an Android 16 emulator; the owner's Galaxy S23 Ultra runs it since 2026-10-14, after a debug build there since 2026-10-12, and no other phone has ([phone-trial.md](phone-trial.md) is what is left). It is signed with the owner's key, certificate SHA-256 `17:26:C7:48:A0:13:35:9D:39:E8:81:18:23:05:19:F0:86:8A:E8:05:EC:1F:9D:86:E2:8C:B5:D5:47:0F:B9:E2`. Other kinds of phone refuse to install it. Passkeys and Credential Manager passwords (`TYPE_PASSWORD_CREDENTIAL`, since `0.1.7`) need Android 14 or later; before 14 everything else works, and the phone offers none. |
@@ -171,10 +171,16 @@ Each release folder has `SHA256SUMS`, `app-contents.sha256`, and
    paid Authenticode certificate and not compared with a second build.
 5. For desktop releases starting with `0.2.1` via `.github/workflows/release-desktop.yml`,
    verify the Sigstore SLSA build provenance attestation of any installer
-   (macOS `.dmg`, Linux `.deb`, or Windows `.exe`):
+   (macOS `.dmg`, Linux `.deb`, Linux `.AppImage`, or Windows `.exe`):
    `gh attestation verify <installer-file> --repo tksuns12/open-secret-manager`
    (or offline with the matching `.sigstore.json` bundle attached to the
    release: `gh attestation verify <installer-file> --bundle <installer-file>.sigstore.json --repo tksuns12/open-secret-manager`).
+   For full 2-of-2 verification (offline hybrid `Ed25519 + ML-DSA-65` manifest
+   signature plus Sigstore SLSA v1/Rekor provenance), run
+   `scripts/sign-release-manifest.sh verify-desktop --current <installed-version> --target <macos-arm64|linux-amd64|linux-amd64-appimage|windows-x64> --dir <release-dir>`
+   against the downloaded release assets. On Linux `.AppImage`, run
+   `chmod +x Open-Secret-Manager-<version>-linux-amd64.AppImage` after
+   verifying before launching it.
    GitHub Immutable Releases is also enabled on the repository so published
    release tags and assets cannot be altered after publication.
 
@@ -278,9 +284,9 @@ From a commit with nothing uncommitted:
    fresh export with nothing kept from the build before, and fails unless
    the two apps are the same, file for file (re-verified on 2026-12-03 on
    commit `d2f841ca`: two fresh builds matched across all 4 `.app` entries).
-4. `scripts/package-linux.sh` builds the Linux package in a container
-   (`OSM_DOCKER_CONTEXT` picks the Docker context); the result is in
-   `dist/linux/<commit>/`.
+4. `scripts/package-linux.sh` builds the Linux packages (`.deb` and `.AppImage`)
+   in a container (`OSM_DOCKER_CONTEXT` picks the Docker context); the result
+   is in `dist/linux/<commit>/`.
 5. The Windows installer: run the workflow `windows-installer.yml` on the
    release's tag (`gh workflow run windows-installer.yml --ref desktop-v<version>`)
    and download its artifact (`gh run download <run>`): the installer, its
@@ -289,8 +295,9 @@ From a commit with nothing uncommitted:
    maintainer's, and the two builds are not compared.
 6. Multi-platform CI release builds (since 2026-12-02): `.github/workflows/release-desktop.yml`
    builds macOS (arm64 DMG via `scripts/release-macos.sh`, including
-   `app-contents.sha256`), Linux (amd64 `.deb` on `ubuntu-22.04`), and Windows
-   (x64 NSIS on `windows-latest`) in parallel on request (`gh workflow run
+   `app-contents.sha256`), Linux (amd64 `.deb` and `.AppImage` on
+   `ubuntu-22.04`, each with its own `.sigstore.json` provenance bundle), and
+   Windows (x64 NSIS on `windows-latest`) in parallel on request (`gh workflow run
    release-desktop.yml --ref desktop-v<version>`), each with pinned Node
    `24.21.0`, Rust `1.95.0`, `--locked`, SHA-256 sums, `build-info-*.txt`, and
    GitHub OIDC SLSA build provenance attestations via
@@ -306,7 +313,10 @@ From a commit with nothing uncommitted:
    maintainer's offline hybrid **Ed25519 + FIPS 204 ML-DSA-65** key (passphrase
    via `OSM_RELEASE_KEY_PASSWORD` only; self-verifies all `.sigstore.json`
    bundles before emitting `release-manifest.json` and
-   `release-manifest.json.sig`). For Android, also run
+   `release-manifest.json.sig`). For Desktop releases, `sign-desktop` requires
+   `macos-arm64`, `linux-amd64` (`.deb`), and `windows-x64`, and automatically
+   includes `linux-amd64-appimage` when `Open-Secret-Manager-<version>-linux-amd64.AppImage`
+   and its `.sigstore.json` bundle are present in `--dir`. For Android, also run
    `.github/workflows/attest-android.yml` on the release tag to produce
    `apk-contents.sha256.sigstore.json` and confirm byte-for-byte parity with the
    locally signed APK. Pinned public release-manifest keys in

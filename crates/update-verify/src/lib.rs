@@ -723,6 +723,166 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn desktop_target_ids_and_canonical_filenames_include_linux_appimage() {
+        let v = Version(0, 4, 2);
+        let cases = [
+            (
+                DesktopTarget::MacosArm64,
+                "macos-arm64",
+                "Open-Secret-Manager-0.4.2-macos-arm64.dmg",
+                "Open-Secret-Manager-0.4.2-macos-arm64.dmg.sigstore.json",
+            ),
+            (
+                DesktopTarget::LinuxAmd64,
+                "linux-amd64",
+                "Open-Secret-Manager-0.4.2-linux-amd64.deb",
+                "Open-Secret-Manager-0.4.2-linux-amd64.deb.sigstore.json",
+            ),
+            (
+                DesktopTarget::LinuxAmd64AppImage,
+                "linux-amd64-appimage",
+                "Open-Secret-Manager-0.4.2-linux-amd64.AppImage",
+                "Open-Secret-Manager-0.4.2-linux-amd64.AppImage.sigstore.json",
+            ),
+            (
+                DesktopTarget::WindowsX64,
+                "windows-x64",
+                "Open-Secret-Manager-0.4.2-windows-x64-setup.exe",
+                "Open-Secret-Manager-0.4.2-windows-x64-setup.exe.sigstore.json",
+            ),
+        ];
+
+        for (target, id, artifact, bundle) in cases {
+            assert_eq!(target.id(), id);
+            assert_eq!(DesktopTarget::from_id(id), Some(target));
+            assert_eq!(target.expected_artifact_name(v), artifact);
+            assert_eq!(target.expected_sigstore_bundle_name(v), bundle);
+        }
+        assert_eq!(DesktopTarget::from_id("linux-arm64"), None);
+        assert_eq!(DesktopTarget::from_id("linux-amd64-AppImage"), None);
+    }
+
+    #[test]
+    fn four_artifact_manifest_round_trips_and_enforces_appimage_provenance_isolation() {
+        let policy = test_policy();
+        let appimage_sha = "3333333333333333333333333333333333333333333333333333333333333333";
+
+        let mut manifest_4 = desktop_v040_manifest();
+        manifest_4.artifacts.insert(
+            2,
+            ManifestArtifact {
+                name: "Open-Secret-Manager-0.4.0-linux-amd64.AppImage".into(),
+                target: "linux-amd64-appimage".into(),
+                sha256: appimage_sha.into(),
+                size: 28_500_000,
+            },
+        );
+        let (manifest_4_bytes, sig_4_bytes) = sign_json(&manifest_4, &primary_key());
+
+        // Factor 1: 4-artifact manifest verifies cleanly and exposes all 4 targets.
+        let verified_manifest =
+            verify_manifest_signature(&manifest_4_bytes, &sig_4_bytes, &policy.manifest_pubkeys)
+                .expect("4-artifact manifest should pass hybrid signature verification");
+        assert_eq!(verified_manifest.manifest.artifacts.len(), 4);
+        let appimage_entry = verified_manifest
+            .manifest
+            .artifact_by_target(DesktopTarget::LinuxAmd64AppImage.id())
+            .expect("linux-amd64-appimage artifact should be present");
+        assert_eq!(
+            appimage_entry.name,
+            "Open-Secret-Manager-0.4.0-linux-amd64.AppImage"
+        );
+        assert_eq!(appimage_entry.sha256, appimage_sha);
+
+        // Existing real Sigstore bundles still pass 2-of-2 verification against the 4-artifact manifest.
+        for (target, bundle, expected_sha) in [
+            (DesktopTarget::MacosArm64, MACOS_SIGSTORE, V040_MACOS_SHA256),
+            (DesktopTarget::LinuxAmd64, LINUX_SIGSTORE, V040_LINUX_SHA256),
+            (
+                DesktopTarget::WindowsX64,
+                WINDOWS_SIGSTORE,
+                V040_WINDOWS_SHA256,
+            ),
+        ] {
+            let digest = hex_decode_exact::<32>(expected_sha).unwrap();
+            let verified = verify_desktop_update(
+                "0.3.1",
+                target,
+                &manifest_4_bytes,
+                &sig_4_bytes,
+                bundle,
+                Some(&digest),
+                &policy,
+            )
+            .expect("existing desktop targets must verify against 4-artifact manifest");
+            assert_eq!(verified.artifact_sha256, expected_sha);
+        }
+
+        // Presenting the .deb Sigstore bundle for the .AppImage target must fail closed.
+        let appimage_digest = hex_decode_exact::<32>(appimage_sha).unwrap();
+        assert!(matches!(
+            verify_desktop_update(
+                "0.3.1",
+                DesktopTarget::LinuxAmd64AppImage,
+                &manifest_4_bytes,
+                &sig_4_bytes,
+                LINUX_SIGSTORE,
+                Some(&appimage_digest),
+                &policy,
+            ),
+            Err(VerifyError::ProvenanceMismatch(_))
+        ));
+
+        // Wrong downloaded digest for .AppImage fails with ArtifactDigestMismatch.
+        let wrong_digest = [0xBB; 32];
+        assert_eq!(
+            verify_desktop_update(
+                "0.3.1",
+                DesktopTarget::LinuxAmd64AppImage,
+                &manifest_4_bytes,
+                &sig_4_bytes,
+                LINUX_SIGSTORE,
+                Some(&wrong_digest),
+                &policy,
+            ),
+            Err(VerifyError::ArtifactDigestMismatch)
+        );
+
+        // Requesting LinuxAmd64AppImage against a legacy 3-artifact manifest fails closed with ArtifactMissing.
+        let (manifest_3_bytes, sig_3_bytes) = sign_json(&desktop_v040_manifest(), &primary_key());
+        assert_eq!(
+            verify_desktop_update(
+                "0.3.1",
+                DesktopTarget::LinuxAmd64AppImage,
+                &manifest_3_bytes,
+                &sig_3_bytes,
+                LINUX_SIGSTORE,
+                None,
+                &policy,
+            ),
+            Err(VerifyError::ArtifactMissing)
+        );
+
+        // Non-canonical filename under linux-amd64-appimage target is rejected as ArtifactMissing.
+        let mut bad_name_manifest = manifest_4;
+        bad_name_manifest.artifacts[2].name =
+            "Open-Secret-Manager-0.4.0-linux-amd64.appimage".into();
+        let (bad_bytes, bad_sig) = sign_json(&bad_name_manifest, &primary_key());
+        assert_eq!(
+            verify_desktop_update(
+                "0.3.1",
+                DesktopTarget::LinuxAmd64AppImage,
+                &bad_bytes,
+                &bad_sig,
+                LINUX_SIGSTORE,
+                None,
+                &policy,
+            ),
+            Err(VerifyError::ArtifactMissing)
+        );
+    }
+
     proptest! {
         #[test]
         fn arbitrary_bytes_never_panic_and_never_pass_2of2(

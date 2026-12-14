@@ -1,6 +1,6 @@
-# The tools that build the Linux package of the desktop app. Linux is built
-# but not verified: no Linux desktop has run what this makes. See
-# docs/release.md.
+# The tools that build the Linux packages (.deb and .AppImage) of the desktop
+# app. Linux is built but not verified: no Linux desktop has run what this
+# makes. See docs/release.md.
 #
 # Ubuntu 22.04, so that the package needs no newer system libraries than
 # 22.04 has (glibc 2.35, WebKitGTK 4.1).
@@ -13,8 +13,9 @@ ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      build-essential ca-certificates curl file git pkg-config xz-utils \
+      build-essential ca-certificates curl file git pkg-config wget xz-utils \
       libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev \
+      desktop-file-utils libfuse2 patchelf squashfs-tools xdg-utils \
  && rm -rf /var/lib/apt/lists/*
 
 # Node from its official release, verified against pinned per-arch SHA-256 sums.
@@ -43,9 +44,10 @@ RUN case "$TARGETARCH" in \
  && ./rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
  && rm rustup-init
 ENV PATH=/root/.cargo/bin:$PATH \
-    CARGO_INCREMENTAL=0
+    CARGO_INCREMENTAL=0 \
+    APPIMAGE_EXTRACT_AND_RUN=1
 
 WORKDIR /src
-# The source arrives as an archive of one commit; the package is built from
+# The source arrives as an archive of one commit; the packages are built from
 # it with the lockfiles as they are.
-CMD ["sh", "-c", "cd apps/desktop && npm ci --no-audit --no-fund && npm run tauri:build -- --bundles deb -- --locked"]
+CMD ["sh", "-c", "cd apps/desktop && npm ci --no-audit --no-fund && npm run tauri:build -- --bundles deb,appimage -- --locked"]

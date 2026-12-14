@@ -78,6 +78,7 @@ impl Platform {
 pub enum DesktopTarget {
     MacosArm64,
     LinuxAmd64,
+    LinuxAmd64AppImage,
     WindowsX64,
 }
 
@@ -86,7 +87,18 @@ impl DesktopTarget {
         match self {
             Self::MacosArm64 => "macos-arm64",
             Self::LinuxAmd64 => "linux-amd64",
+            Self::LinuxAmd64AppImage => "linux-amd64-appimage",
             Self::WindowsX64 => "windows-x64",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "macos-arm64" => Some(Self::MacosArm64),
+            "linux-amd64" => Some(Self::LinuxAmd64),
+            "linux-amd64-appimage" => Some(Self::LinuxAmd64AppImage),
+            "windows-x64" => Some(Self::WindowsX64),
+            _ => None,
         }
     }
 
@@ -94,6 +106,9 @@ impl DesktopTarget {
         match self {
             Self::MacosArm64 => format!("Open-Secret-Manager-{version}-macos-arm64.dmg"),
             Self::LinuxAmd64 => format!("Open-Secret-Manager-{version}-linux-amd64.deb"),
+            Self::LinuxAmd64AppImage => {
+                format!("Open-Secret-Manager-{version}-linux-amd64.AppImage")
+            }
             Self::WindowsX64 => format!("Open-Secret-Manager-{version}-windows-x64-setup.exe"),
         }
     }

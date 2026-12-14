@@ -1,10 +1,12 @@
-# Builds the desktop app's installers for macOS (arm64 DMG), Linux (amd64 .deb),
-# and Windows (x64 NSIS) in parallel on request: run it on a release tag,
+# Builds the desktop app's installers for macOS (arm64 DMG), Linux (amd64 .deb
+# + .AppImage), and Windows (x64 NSIS) in parallel on request: run it on a
+# release tag,
 #
 #   gh workflow run release-desktop.yml --ref desktop-v<version>
 #
 # Unsigned by paid OS vendor identities: no static signing keys live in CI
-# (macOS is ad-hoc signed, Windows SmartScreen warns, Linux .deb is unsigned).
+# (macOS is ad-hoc signed, Windows SmartScreen warns, Linux .deb and .AppImage
+# are unsigned).
 # Each platform's installer gets a Sigstore SLSA build provenance attestation
 # via GitHub OIDC (`actions/attest-build-provenance`, plus its `.sigstore.json`
 # bundle for offline verification), alongside SHA-256 sums and build-info.
@@ -70,7 +72,7 @@ jobs:
           retention-days: 7
 
   linux:
-    name: Linux (amd64 .deb)
+    name: Linux (amd64 .deb + .AppImage)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -88,25 +90,34 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+            file wget \
+            libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev \
+            desktop-file-utils libfuse2 patchelf squashfs-tools xdg-utils
       - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0 && rustc --version && cargo --version
       - run: npm ci --no-audit --no-fund
         working-directory: apps/desktop
-      - name: Build Linux .deb package
+      - name: Build Linux .deb and .AppImage packages
         env:
           CARGO_INCREMENTAL: '0'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
-          (cd apps/desktop && npm run tauri:build -- --bundles deb -- --locked)
+          (cd apps/desktop && npm run tauri:build -- --bundles deb,appimage -- --locked)
           version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
           mkdir -p out
-          deb=$(find apps/desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -print)
-          count=$(printf '%s\n' "$deb" | grep -c .)
-          if [ "$count" -ne 1 ]; then echo "expected one .deb, found $count" >&2; exit 1; fi
-          name="Open-Secret-Manager-$version-linux-amd64.deb"
-          cp "$deb" "out/$name"
-          (cd out && shasum -a 256 -- "$name" > SHA256SUMS-linux)
+          deb=$(find apps/desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' -print)
+          deb_count=$(printf '%s\n' "$deb" | grep -c . || true)
+          if [ "$deb_count" -ne 1 ]; then echo "expected one .deb, found $deb_count" >&2; exit 1; fi
+          appimage=$(find apps/desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' -print)
+          appimage_count=$(printf '%s\n' "$appimage" | grep -c . || true)
+          if [ "$appimage_count" -ne 1 ]; then echo "expected one .AppImage, found $appimage_count" >&2; exit 1; fi
+          deb_name="Open-Secret-Manager-$version-linux-amd64.deb"
+          appimage_name="Open-Secret-Manager-$version-linux-amd64.AppImage"
+          cp "$deb" "out/$deb_name"
+          cp "$appimage" "out/$appimage_name"
+          chmod 0755 "out/$appimage_name"
+          (cd out && shasum -a 256 -- "$deb_name" "$appimage_name" > SHA256SUMS-linux)
           {
             echo "commit: $GITHUB_SHA"
             echo "ref: $GITHUB_REF"
@@ -115,22 +126,37 @@ jobs:
             echo "rustc: $(rustc --version)"
             echo "cargo: $(cargo --version)"
             echo "node: $(node --version)"
-            echo "sha256: $(cat out/SHA256SUMS-linux)"
+            while IFS= read -r line; do
+              echo "sha256: $line"
+            done < out/SHA256SUMS-linux
           } > out/build-info-linux.txt
           cat out/build-info-linux.txt
-      - name: Attest Linux build provenance
-        id: attest
+      - name: Attest Linux .deb build provenance
+        id: attest_deb
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: out/Open-Secret-Manager-*.deb
-      - name: Save Sigstore provenance bundle
+      - name: Save Linux .deb Sigstore provenance bundle
         env:
-          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          BUNDLE_PATH: ${{ steps.attest_deb.outputs.bundle-path }}
         run: |
-          deb=$(find out -maxdepth 1 -name 'Open-Secret-Manager-*.deb' -print)
-          count=$(printf '%s\n' "$deb" | grep -c .)
+          deb=$(find out -maxdepth 1 -type f -name 'Open-Secret-Manager-*.deb' -print)
+          count=$(printf '%s\n' "$deb" | grep -c . || true)
           if [ "$count" -ne 1 ]; then echo "expected one .deb, found $count" >&2; exit 1; fi
           cp "$BUNDLE_PATH" "${deb}.sigstore.json"
+      - name: Attest Linux .AppImage build provenance
+        id: attest_appimage
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/Open-Secret-Manager-*.AppImage
+      - name: Save Linux .AppImage Sigstore provenance bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest_appimage.outputs.bundle-path }}
+        run: |
+          appimage=$(find out -maxdepth 1 -type f -name 'Open-Secret-Manager-*.AppImage' -print)
+          count=$(printf '%s\n' "$appimage" | grep -c . || true)
+          if [ "$count" -ne 1 ]; then echo "expected one .AppImage, found $count" >&2; exit 1; fi
+          cp "$BUNDLE_PATH" "${appimage}.sigstore.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: open-secret-manager-linux-amd64
