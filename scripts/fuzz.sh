@@ -8,19 +8,35 @@
 #   rustup toolchain install nightly --profile minimal
 #   cargo install cargo-fuzz --locked
 #
-#   scripts/fuzz.sh [seconds per target] [target ...]
+#   scripts/fuzz.sh [seconds per target | replay] [target ...]
 #
-# Each target runs for the time given (60 seconds if none), one after the
-# other, starting from inputs made from the frozen fixtures (written to
-# fuzz/seeds, not committed) and from what earlier runs found, which is
-# kept in the repository in fuzz/corpus/<target>. What a run finds is
-# added there, and the corpus is then cut down to the fewest inputs that
-# reach everything it reached, so that a run can be committed as it ends.
+# In timed mode (60 seconds if omitted), each target runs one after the other
+# starting from inputs made from the frozen fixtures (written to fuzz/seeds,
+# not committed) and from what earlier runs found in fuzz/corpus/<target>.
+# New inputs are merged down to a minimal corpus in fuzz/corpus/<target>.
+# In `replay` mode, every input in fuzz/corpus/<target> and fuzz/seeds/<target>
+# is executed once under libFuzzer + ASan (`-runs=0`) without mutating tracked
+# corpora, providing a fast regression check for CI and local verification.
 # An input that breaks a target is left in fuzz/artifacts/<target>, and the
-# script stops there. scripts/check.sh --fuzz runs it.
+# script stops there. scripts/check.sh --fuzz runs timed fuzzing.
 set -eu
 cd "$(dirname "$0")/.."
+mode=timed
 seconds=${1:-60}
+if [ "$seconds" = "replay" ]; then
+    mode=replay
+else
+    case "$seconds" in
+        ''|*[!0-9]*)
+            echo "Invalid fuzz duration (expected positive integer or 'replay'): $seconds" >&2
+            exit 1
+            ;;
+    esac
+    if [ "$seconds" -lt 1 ]; then
+        echo "Fuzz duration must be at least 1 second (use 'replay' for -runs=0)" >&2
+        exit 1
+    fi
+fi
 [ $# -gt 0 ] && shift
 targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments vault_registry ssh_agent}
 
@@ -213,16 +229,36 @@ sysroot=$(rustc +nightly --print sysroot)
 export DYLD_FALLBACK_LIBRARY_PATH="$sysroot/lib/rustlib/$host/lib"
 export LD_LIBRARY_PATH="$sysroot/lib/rustlib/$host/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+mkdir -p fuzz/target
 for target in $targets; do
-    echo "== $target, $seconds seconds"
     mkdir -p "fuzz/corpus/$target"
-    before=$(ls "fuzz/corpus/$target" | wc -l)
-    cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
-        -max_total_time="$seconds" -print_final_stats=1 2>&1 \
-        | grep -E "^#[0-9]+[[:space:]]+(INITED|DONE)|^stat::number_of_executed_units|^stat::peak_rss|^==[0-9]+== ERROR|panicked|SUMMARY|Test unit written|^Done" || true
-    if ls "fuzz/artifacts/$target"/* >/dev/null 2>&1; then
-        echo "$target broke on what is in fuzz/artifacts/$target" >&2
+    before=$(ls "fuzz/corpus/$target" | wc -l | tr -d ' ')
+    log="fuzz/target/run-$target.log"
+    fuzz_rc=0
+    if [ "$mode" = "replay" ]; then
+        echo "== $target, ASan corpus replay ($before corpus inputs)"
+        replay_dir="fuzz/target/replay-$target"
+        rm -rf "$replay_dir"
+        mkdir -p "$replay_dir"
+        cargo +nightly fuzz run "$target" "$replay_dir" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
+            -runs=0 -print_final_stats=1 >"$log" 2>&1 || fuzz_rc=$?
+        rm -rf "$replay_dir"
+    else
+        echo "== $target, $seconds seconds"
+        cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" --fuzz-dir fuzz -- \
+            -max_total_time="$seconds" -print_final_stats=1 >"$log" 2>&1 || fuzz_rc=$?
+    fi
+    grep -E "^#[0-9]+[[:space:]]+(INITED|DONE)|^stat::number_of_executed_units|^stat::peak_rss|^==[0-9]+== ERROR|panicked|SUMMARY|Test unit written|^Done" "$log" || true
+    if [ "$fuzz_rc" -ne 0 ] || ls "fuzz/artifacts/$target"/* >/dev/null 2>&1; then
+        echo "$target failed (exit $fuzz_rc); tail of $log:" >&2
+        tail -n 60 "$log" >&2
+        if ls "fuzz/artifacts/$target"/* >/dev/null 2>&1; then
+            echo "$target broke on what is in fuzz/artifacts/$target" >&2
+        fi
         exit 1
+    fi
+    if [ "$mode" = "replay" ]; then
+        continue
     fi
     rm -rf "fuzz/corpus/.$target"
     mkdir "fuzz/corpus/.$target"
@@ -233,5 +269,5 @@ for target in $targets; do
     }
     rm -rf "fuzz/corpus/$target"
     mv "fuzz/corpus/.$target" "fuzz/corpus/$target"
-    echo "corpus: $before inputs before, $(ls "fuzz/corpus/$target" | wc -l) after"
+    echo "corpus: $before inputs before, $(ls "fuzz/corpus/$target" | wc -l | tr -d ' ') after"
 done

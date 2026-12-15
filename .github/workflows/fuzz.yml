@@ -1,20 +1,42 @@
-# Scheduled weekly security audits (Rust + npm advisories, dependency policy)
-# and coverage-guided fuzzing across all 15 libFuzzer targets. Also runnable
-# on demand via workflow_dispatch with custom duration or target subset.
+# Continuous security audits & coverage-guided fuzzing across all 15 libFuzzer targets:
+#   - On push to main and pull_request touching core crates or fuzz targets:
+#     replays all committed corpora + frozen seeds under AddressSanitizer (`replay`)
+#     across 3 parallel shards.
+#   - Twice weekly (Sunday & Wednesday 03:00 UTC) and via workflow_dispatch:
+#     runs dependency policy + Rust/npm advisory audits and sharded coverage-guided
+#     fuzzing (default 120s/target = 30 CPU-minutes across all 15 targets), uploading
+#     any crash artifacts or newly discovered minimized corpus updates.
 name: Security audits & fuzzing
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'fuzz/**'
+      - 'scripts/fuzz.sh'
+      - '.github/workflows/fuzz.yml'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'fuzz/**'
+      - 'scripts/fuzz.sh'
+      - '.github/workflows/fuzz.yml'
   schedule:
-    - cron: '0 3 * * 0'
+    - cron: '0 3 * * 0,3'
   workflow_dispatch:
     inputs:
       seconds:
-        description: 'Seconds per fuzz target (1-600)'
+        description: "Seconds per fuzz target (1-600) or 'replay' for ASan corpus replay"
         required: false
-        default: '60'
+        default: '120'
         type: string
       targets:
-        description: 'Space-separated fuzz targets (blank for all 15)'
+        description: 'Space-separated fuzz targets (blank for all 15 across 3 shards)'
         required: false
         default: ''
         type: string
@@ -22,9 +44,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: fuzz-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   audit:
     name: Dependency policy & advisory audits
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -51,8 +78,120 @@ jobs:
           (cd apps/desktop && npm audit)
           (cd apps/browser-extension && npm audit)
 
+  corpus-replay:
+    name: ASan corpus regression (${{ matrix.shard }})
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: parsers-wire
+            targets: origin recovery_key invitation peer_messages browser_messages
+          - shard: storage-crypto
+            targets: import passkey_options member_messages control_rpc backup
+          - shard: vault-extensions
+            targets: vault_file update_verify attachments vault_registry ssh_agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Replay committed corpora under AddressSanitizer
+        env:
+          SHARD_TARGETS: ${{ matrix.targets }}
+        run: |
+          # shellcheck disable=SC2086
+          scripts/fuzz.sh replay $SHARD_TARGETS
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-replay-crash-${{ matrix.shard }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
   fuzz:
-    name: Coverage-guided fuzzing (15 targets)
+    name: Coverage-guided fuzzing (${{ matrix.shard }})
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.targets == '')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: parsers-wire
+            targets: origin recovery_key invitation peer_messages browser_messages
+          - shard: storage-crypto
+            targets: import passkey_options member_messages control_rpc backup
+          - shard: vault-extensions
+            targets: vault_file update_verify attachments vault_registry ssh_agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Run libFuzzer shard
+        env:
+          INPUT_SECONDS: ${{ inputs.seconds || '120' }}
+          SHARD_TARGETS: ${{ matrix.targets }}
+        run: |
+          if [ "$INPUT_SECONDS" != "replay" ]; then
+            case "$INPUT_SECONDS" in
+              ''|*[!0-9]*)
+                echo "Invalid seconds value: $INPUT_SECONDS" >&2
+                exit 1
+                ;;
+            esac
+            if [ "$INPUT_SECONDS" -lt 1 ] || [ "$INPUT_SECONDS" -gt 600 ]; then
+              echo "seconds must be between 1 and 600 (or 'replay')" >&2
+              exit 1
+            fi
+          fi
+          # shellcheck disable=SC2086
+          scripts/fuzz.sh "$INPUT_SECONDS" $SHARD_TARGETS
+      - name: Package newly discovered minimized corpus inputs
+        if: success() && (github.event_name == 'schedule' || inputs.seconds != 'replay')
+        id: corpus
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          changed=$(git status --porcelain fuzz/corpus/ | wc -l | tr -d ' ')
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          if [ "$changed" -gt 0 ]; then
+            echo "Discovered $changed corpus file change(s) in shard $SHARD"
+            mkdir -p fuzz/target/corpus-export
+            git status --porcelain fuzz/corpus/ > fuzz/target/corpus-export/status.txt
+            tar -czf "fuzz/target/corpus-export/corpus-$SHARD.tar.gz" fuzz/corpus/
+          fi
+      - name: Upload updated corpus candidates
+        if: success() && steps.corpus.outputs.changed != '0' && steps.corpus.outputs.changed != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-updates-${{ matrix.shard }}
+          path: fuzz/target/corpus-export/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-artifacts-${{ matrix.shard }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  fuzz-subset:
+    name: Coverage-guided fuzzing (custom targets)
+    if: github.event_name == 'workflow_dispatch' && inputs.targets != ''
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -63,20 +202,22 @@ jobs:
         run: |
           rustup toolchain install nightly --profile minimal
           cargo install cargo-fuzz --locked
-      - name: Run libFuzzer targets
+      - name: Run selected libFuzzer targets
         env:
-          INPUT_SECONDS: ${{ inputs.seconds || '60' }}
-          INPUT_TARGETS: ${{ inputs.targets || '' }}
+          INPUT_SECONDS: ${{ inputs.seconds || '120' }}
+          INPUT_TARGETS: ${{ inputs.targets }}
         run: |
-          case "$INPUT_SECONDS" in
-            ''|*[!0-9]*)
-              echo "Invalid seconds value: $INPUT_SECONDS" >&2
+          if [ "$INPUT_SECONDS" != "replay" ]; then
+            case "$INPUT_SECONDS" in
+              ''|*[!0-9]*)
+                echo "Invalid seconds value: $INPUT_SECONDS" >&2
+                exit 1
+                ;;
+            esac
+            if [ "$INPUT_SECONDS" -lt 1 ] || [ "$INPUT_SECONDS" -gt 600 ]; then
+              echo "seconds must be between 1 and 600 (or 'replay')" >&2
               exit 1
-              ;;
-          esac
-          if [ "$INPUT_SECONDS" -lt 1 ] || [ "$INPUT_SECONDS" -gt 600 ]; then
-            echo "seconds must be between 1 and 600" >&2
-            exit 1
+            fi
           fi
           allowed="origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments vault_registry ssh_agent"
           validated=""
@@ -93,11 +234,31 @@ jobs:
           done
           # shellcheck disable=SC2086
           scripts/fuzz.sh "$INPUT_SECONDS" $validated
+      - name: Package newly discovered minimized corpus inputs
+        if: success() && inputs.seconds != 'replay'
+        id: corpus
+        run: |
+          changed=$(git status --porcelain fuzz/corpus/ | wc -l | tr -d ' ')
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          if [ "$changed" -gt 0 ]; then
+            echo "Discovered $changed corpus file change(s)"
+            mkdir -p fuzz/target/corpus-export
+            git status --porcelain fuzz/corpus/ > fuzz/target/corpus-export/status.txt
+            tar -czf fuzz/target/corpus-export/corpus-custom.tar.gz fuzz/corpus/
+          fi
+      - name: Upload updated corpus candidates
+        if: success() && steps.corpus.outputs.changed != '0' && steps.corpus.outputs.changed != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-updates-custom
+          path: fuzz/target/corpus-export/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload crash artifacts on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crash-artifacts
+          name: fuzz-crash-artifacts-custom
           path: fuzz/artifacts/
           if-no-files-found: ignore
           retention-days: 14

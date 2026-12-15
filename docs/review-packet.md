@@ -205,12 +205,15 @@ verification.
   Firefox skips one test of its own passkeys); and the dependency policy
   and advisory audits. Automated CI runs across all three desktop OSes on
   every push and pull request: `.github/workflows/ci.yml` (`ubuntu-22.04`
-  and `macos-15`, including 78 Playwright WebKit desktop window tests) and
+  and `macos-15`, including 90 Playwright WebKit desktop window tests) and
   `.github/workflows/windows.yml` (`windows-latest` MSVC build and tests,
-  including the Windows named-pipe browser link), plus weekly scheduled
-  advisory audits and coverage-guided fuzzing across all twelve targets in
-  `.github/workflows/fuzz.yml` (`ubuntu-22.04`, also runnable via
-  `workflow_dispatch`), multi-platform release builds with Sigstore SLSA v1
+  including the Windows named-pipe browser link), plus continuous fuzzing and
+  advisory audits across all fifteen targets in
+  `.github/workflows/fuzz.yml` (`ubuntu-22.04`: 3-shard AddressSanitizer corpus
+  regression replay on every push/PR touching core crates or fuzz targets,
+  twice-weekly scheduled 120s/target sharded coverage-guided fuzzing + Rust/npm
+  advisory audits, and on-demand `workflow_dispatch`), multi-platform release
+  builds with Sigstore SLSA v1
   provenance (`.github/workflows/release-desktop.yml`), and reproducible
   Android `apk-contents.sha256` CI attestation
   (`.github/workflows/attest-android.yml`). Headless Chromium and Firefox E2E
@@ -226,13 +229,14 @@ verification.
 - Frozen formats: files every build reads, in each crate's `fixtures/`.
 - Property tests on every parser that takes outside input, and crash tests
   that kill a process writing to a vault (Phase 6a stop 2); coverage-guided
-  fuzzing of twelve targets over those parsers, `scripts/fuzz.sh` (including
+  fuzzing of fifteen targets over those parsers, `scripts/fuzz.sh` (including
   `import` across 9 formats including Proton Pass JSON/CSV and FIDO CXF +
   SHA-256/512 TOTP, `passkey_options` across browser JSON and iOS `from_parts`,
   `browser_messages` covering `signup_request` / `identity_request` v2 and
-  `save_request` v3, and `update_verify` covering hybrid PQ manifest +
-  Sigstore/DER/SLSA verification), with minimized corpora kept in
-  `fuzz/corpus/`.
+  `save_request` v3, `update_verify` covering hybrid PQ manifest +
+  Sigstore/DER/SLSA verification, `attachments`, `vault_registry`, and
+  `ssh_agent`), with minimized corpora kept in `fuzz/corpus/` and replayed
+  under AddressSanitizer on every core/fuzz push and PR.
 - The release scripts and the reproducibility check: see
   [release.md](release.md).
 
@@ -305,11 +309,11 @@ The full list is the right-hand column of the delivery matrix in
 [implementation-status.md](implementation-status.md). In short: no outside
 review until this one; macOS and Windows packages are not signed with a
 paid vendor identity (no Apple notarization, no Windows Authenticode);
-coverage-guided fuzzing runs on a weekly CI schedule
-(`.github/workflows/fuzz.yml`, minutes per parser across all twelve targets,
-including minimized corpora for `update_verify`, Proton Pass `import`,
-`save_request` v3 `browser_messages`, Pairing Wire v3 `peer_messages`, and PQ
-`control_rpc`) and on request, rather than continuously 24/7; the native lifecycle locks were tried
+coverage-guided fuzzing runs via 3-shard ASan corpus regression replay on every
+core/fuzz push and PR plus a twice-weekly CI schedule
+(`.github/workflows/fuzz.yml`, 120s/target across all fifteen targets with
+minimized corpora in `fuzz/corpus/` and corpus-update artifacts) and on request,
+rather than continuously 24/7 (OSS-Fuzz); the native lifecycle locks were tried
 for real on macOS for a screen lock and a sleep (Phase 14), and after a screen
 saver and a user switch the app was found locked without saying by what
 (Phase 15), on Linux only in a container, and on Windows session locking,
