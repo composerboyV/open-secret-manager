@@ -1,0 +1,1 @@
+Adds isolated multi-vault workspaces (ADR-0005) with simultaneous unlock, slot-scoped biometrics, unified Autofill vault badges, and zero-plaintext Move/Copy; opt-in manual HIBP k-Anonymity breached password check (off by default); SSH key public metadata and public key copy (ADR-0006); and an encrypted attachment storage meter in Settings.
