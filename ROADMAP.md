@@ -43,15 +43,15 @@ surface. The project explicitly does **not** intend to:
    relaying (`--features relay-ws`) so users can stand up a personal relay for
    phones and remote browsers in minutes, and run real-network WAN testing for
    version 2 relay invitations scanned by physical phone cameras.
-3. **OpenSSF Best Practices Silver (100%) & supply-chain hardening:** Close
-   the final Silver criterion (`access_continuity` in `#17545`, currently 98%
-   Silver / 100% Passing; PR DCO enforcement, 2-of-2 hybrid PQ + Sigstore SLSA
-   v1 release signing, byte-for-byte reproducible Android CI attestation, and
-   12-target `libFuzzer` are already live), adopt cryptographically signed git
-   release tags (`version_tags_signed`), keep dependencies current (`cargo
-   audit --deny warnings`, Dependabot), and track upstream fixes for transitive
-   advisories (`curve25519-dalek` via `ed25519-dalek`, Gradle verification
-   metadata).
+3. **OpenSSF Best Practices Silver & Gold supply-chain hardening:** Keep
+   OpenSSF Best Practices `#17545` current (100% Passing / Silver live; PR DCO
+   enforcement, CI-enforced per-file SPDX headers, SSH-signed git release tags
+   `version_tags_signed` since `desktop-v0.6.0` / `android-v0.7.0`, 2-of-2
+   hybrid PQ + Sigstore SLSA v1 release signing, byte-for-byte reproducible
+   Android CI attestation, and 15-target `libFuzzer` are all live), keep
+   dependencies current (`cargo audit --deny warnings`, Dependabot), and track
+   upstream fixes for transitive advisories (`curve25519-dalek` via
+   `ed25519-dalek`, Gradle verification metadata).
 4. **Physical-device verification & iOS parity:** Verify live interactive
    Windows Hello and session sleep/lock on a physical Windows desktop, live
    Touch ID on a packaged macOS `.app`, physical Linux desktop session
