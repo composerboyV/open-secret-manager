@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Builds the extension for each browser into dist/<browser>: its scripts,
 // bundled from the one source, the options/popup/vault pages, that browser's

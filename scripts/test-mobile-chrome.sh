@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # The Android app filling and saving in real Chrome, not a stand-in, on an
 # emulator.

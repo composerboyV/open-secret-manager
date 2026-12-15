@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The frozen control-plane formats: a node's database as a real cluster
 //! left it (`fixtures/control.sqlite3`, with the state it held in

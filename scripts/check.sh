@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Every check the project has, in one place; the Windows ones run in CI
 # too (.github/workflows/windows.yml). Run this before a commit and before

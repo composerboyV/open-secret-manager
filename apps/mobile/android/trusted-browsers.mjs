@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Writes app/src/main/res/raw/trusted_browsers.json from the list Google
 // publishes of the apps a password manager may trust to report the origin

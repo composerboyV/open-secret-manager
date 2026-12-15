@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Opt-in Desktop SSH Agent settings, SSH key generation/removal, and
 // signing approval modal verification in the real WebKit window.

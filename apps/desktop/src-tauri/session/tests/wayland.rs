@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the session crate puts on the clipboard under a Wayland compositor
 //! that offers the data-control protocol (wlroots, KDE), as a Wayland

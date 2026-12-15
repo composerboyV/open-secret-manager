@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! A disk that is full, and a folder the vault cannot write in: every write
 //! fails as a whole, what was there stays readable, nothing received is

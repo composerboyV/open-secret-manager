@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Puts in place what the iOS project is built from and tested with: the
 # shared code's static library for the simulator and for iPhones, as

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Prints the xcodebuild settings that leave the app icon out of a build, or
 # nothing: Xcode's asset compiler needs a simulator runtime of the iOS SDK's

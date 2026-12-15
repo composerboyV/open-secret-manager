@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Emits a valid `OSM-BACKUP` v5 streaming binary backup (with one encrypted
 //! ADR-0004 attachment) from the frozen format-8 fixture vault so the `backup`

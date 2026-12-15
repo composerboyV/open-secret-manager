@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Stands in for the native messaging host in tests of the extension alone,
 // and answers a fill request wrongly on purpose. How it answers is read

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Which logins hold a password worth changing: one that is weak for a
 //! reason that can be shown, or one that several logins share.

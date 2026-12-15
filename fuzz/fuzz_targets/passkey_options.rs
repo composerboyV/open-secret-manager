@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What a site or an app asks of a passkey, as a browser or Android hands
 //! it on: a request to make one or to sign in, read for a page of

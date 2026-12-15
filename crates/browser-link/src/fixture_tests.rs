@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The frozen messages of a browser fill. `fixtures/messages.json` holds
 //! each message as this code wrote it when the format was frozen; the

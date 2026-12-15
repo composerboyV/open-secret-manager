@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The native messaging host: what a browser starts when the extension asks

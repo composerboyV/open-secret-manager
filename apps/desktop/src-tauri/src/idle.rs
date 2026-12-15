@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The lock for want of activity while the window is hidden or covered.
 //! The window keeps the time without input while it is in view; hidden,

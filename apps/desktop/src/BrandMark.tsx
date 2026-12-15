@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // The app's mark, drawn by scripts/icons.mjs: change it there.
 export function BrandMark({ size }: { size: number }) {

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What a page's script, the native messaging host, or a tab's address
 // could hand the extension, made by a seeded generator: the valid messages

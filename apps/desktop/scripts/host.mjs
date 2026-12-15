@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Builds the native messaging host and puts it where the packaging step
 // takes it from, so that a packaged app has the host beside its own

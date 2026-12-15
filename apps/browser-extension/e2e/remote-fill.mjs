@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Track 1 end-to-end test in a real browser with ZERO native messaging host:
 // loads the REAL built extension (`dist/chromium` or `dist/firefox`) without

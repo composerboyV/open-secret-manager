@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! An invitation drawn as a QR code, for a phone to scan instead of the
 //! owner pasting it. The code holds the invitation's text itself, so a phone

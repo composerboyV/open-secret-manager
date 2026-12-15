@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Writes a vault, a backup of it, and what a reader should find in them,
 //! with the vault code of the commit this file is built in. It was run once

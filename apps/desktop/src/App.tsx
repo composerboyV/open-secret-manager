@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, Keyboard, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Terminal, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";

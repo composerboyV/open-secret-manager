@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // The phone interface through its generated Swift bindings, on a copy of
 // the frozen format 7 vault: the same checks as

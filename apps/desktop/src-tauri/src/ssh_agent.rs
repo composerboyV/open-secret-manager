@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Opt-in local SSH Agent server and SSH key management commands (ADR-0006).
 //!

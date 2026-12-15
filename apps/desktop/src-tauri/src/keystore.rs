@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The system's keystore on the desktop, which seals this device's TLS key
 //! (see `osm_vault_peer::Keystore`): the login Keychain on macOS, the

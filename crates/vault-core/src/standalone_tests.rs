@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 use base64ct::{Base64UrlUnpadded, Encoding};
 use sha2::{Digest, Sha256};

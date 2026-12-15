@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Envelopes and invitation tokens from outside are refused unless they are
 //! exactly right. The cases are new on every run; a failing one is kept in

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Singleton lazy loader for the pure-Rust `osm-wasm-vault` WebAssembly module.
 // Imported ONLY by `popup.ts` (when Tier 2 standalone mode is active) and

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // The whole path in a real browser: the built extension in headless
 // Chromium, the real native messaging host started by the browser, and the

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Track 1 end-to-end integration and security tests:
 //! verifies pure-Rust `osm-peer-tls` browser pairing (`OSM-BROWSER1-` + 6-digit

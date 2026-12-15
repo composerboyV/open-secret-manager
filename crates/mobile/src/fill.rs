@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Filling another app's form, or a page, from a phone, and saving what it
 //! submitted: the one place that decides what a requester is offered, what

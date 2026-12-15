@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Locking when the owner's session goes away from the app: the computer
 //! going to sleep, the displays sleeping, the screen locking, the screen

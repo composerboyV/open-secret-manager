@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // The Devices panel, on the preview's sample vault of two devices
 // (`?devices`): this computer, which votes, and a phone, which does not;

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The state machine under any sequence of entries: membership entries,
 //! which carry no signature and may say anything, and requests and

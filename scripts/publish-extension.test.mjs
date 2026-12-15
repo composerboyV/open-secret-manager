@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Tests scripts/publish-extension.mjs against stand-in servers of the two
 // stores, which hold what the stores' documentation says the requests are.

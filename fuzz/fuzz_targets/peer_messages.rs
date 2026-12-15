@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What another device sends: a message body is refused, or is the one
 //! form of a message, sent as exactly those bytes; and a stream of frames

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! A stand-in for logind, for trying the desktop app's locking where no
 //! logind runs, as in a container. Start a bus, run this on it, and start

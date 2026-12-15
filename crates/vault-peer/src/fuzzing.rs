@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What a device reads from another device, from a relay, or from a
 //! relay's code, in the forms only this crate names: for the fuzz targets

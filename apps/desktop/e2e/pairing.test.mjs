@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Two devices of one vault, in two instances of the real app: an
 // invitation, the codes both show, the join, and a removal, after which the

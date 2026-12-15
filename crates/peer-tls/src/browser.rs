@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Track 1 remote browser pairing and framing protocol (`b'B'` channel).
 //!
@@ -288,6 +289,10 @@ pub fn browser_pair_sas_code(
     let num = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
     format!("{num:06}")
 }
+
+#[cfg(test)]
+#[path = "browser_tests.rs"]
+mod extra_tests;
 
 #[cfg(test)]
 mod tests {

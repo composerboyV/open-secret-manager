@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Coverage-guided fuzzing of the parsers that take outside input
 # (`fuzz/fuzz_targets/`), with cargo-fuzz and libFuzzer on a nightly

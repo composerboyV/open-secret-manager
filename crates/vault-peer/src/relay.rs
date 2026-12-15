@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! A relay the owner runs, through which a vault's devices reach each other
 //! when neither can open a connection to the other: a phone on mobile data

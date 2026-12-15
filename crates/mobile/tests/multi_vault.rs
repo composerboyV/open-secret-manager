@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Multi-vault registry, simultaneous unlock, unified autofill lookup, and
 //! zero-plaintext cross-vault Copy/Move with ADR-0004 attachments in `osm-mobile`

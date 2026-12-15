@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 /** Why a password is called weak (`osm_vault_core::health::Weakness`). */
 export type WeakReason = "too_short" | "one_kind" | "common" | "holds_own_name";

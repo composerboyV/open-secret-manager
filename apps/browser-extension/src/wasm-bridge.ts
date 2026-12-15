@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Singleton lazy loader for the pure-Rust `osm-wasm-bridge` WebAssembly module.
 // Initialized on demand only when Track 1 remote mode or pairing is used, so

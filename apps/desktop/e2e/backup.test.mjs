@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // A backup saved through the system's file dialog, and restored from it on
 // another device that has no vault, as the owner would after losing every

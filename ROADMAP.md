@@ -44,31 +44,33 @@ surface. The project explicitly does **not** intend to:
    phones and remote browsers in minutes, and run real-network WAN testing for
    version 2 relay invitations scanned by physical phone cameras.
 3. **OpenSSF Best Practices Silver & Gold supply-chain hardening:** Keep
-   OpenSSF Best Practices `#17545` current (100% Passing / Silver live; PR DCO
-   enforcement, CI-enforced per-file SPDX headers, SSH-signed git release tags
-   `version_tags_signed` since `desktop-v0.6.0` / `android-v0.7.0`, 2-of-2
-   hybrid PQ + Sigstore SLSA v1 release signing, byte-for-byte reproducible
-   Android CI attestation, and 15-target `libFuzzer` are all live), keep
-   dependencies current (`cargo audit --deny warnings`, Dependabot), and track
-   upstream fixes for transitive advisories (`curve25519-dalek` via
-   `ed25519-dalek`, Gradle verification metadata).
+   OpenSSF Best Practices `#17545` current (100% Passing, 98% Silver — with
+   `access_continuity` the sole remaining solo-maintainer Silver `MUST` — and
+   57% Gold; PR DCO enforcement, CI-enforced per-file SPDX license headers,
+   SSH-signed git release tags `version_tags_signed` since `desktop-v0.6.0` /
+   `android-v0.7.0`, 2-of-2 hybrid PQ + Sigstore SLSA v1 release signing,
+   byte-for-byte reproducible Android CI attestation, and 15-target
+   `libFuzzer` are all live), keep dependencies current (`cargo audit --deny
+   warnings`, Dependabot), and track upstream fixes for transitive advisories
+   (`curve25519-dalek` via `ed25519-dalek`, Gradle verification metadata).
 4. **Physical-device verification & iOS parity:** Verify live interactive
    Windows Hello and session sleep/lock on a physical Windows desktop, live
    Touch ID on a packaged macOS `.app`, physical Linux desktop session
    locking/clipboard hints (Wayland + X11), external RFC 10024
    `X25519MLKEM768` TLS interop, and live Safari/app WebAuthn passkeys on a
-   physical iPhone alongside bringing iOS to full parity with Android `0.5.1`
-   (including opt-in 2-of-2 verified update checks and mobile Pairing Wire v3
-   E2E).
+   physical iPhone (iOS codebase is at `0.7.0` feature parity with Android
+   `0.7.0`, including multi-vault workspaces, encrypted attachments, opt-in
+   HIBP k-Anonymity check, SSH public key display, and opt-in 2-of-2 verified
+   update checks).
 5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
-   initial publication (`#493509`, validation passed, awaiting moderator merge)
-   and submit the `0.4.1` update manifests
-   (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.4.1/`); reopen
+   initial publication (`#493509`, all 10 validation checks + CLA passed,
+   awaiting moderator merge) and submit the `0.6.0` update manifests
+   (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.6.0/`); reopen
    F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
    paused for F-Droid's 3-month active development rule) after `2026-12-30`
-   with `0.5.1+`; and expand Linux packaging (`.AppImage` / Flatpak alongside
-   the `.deb`). Homebrew Cask (`0.4.1`) and Browser Extension (`0.3.0` on
-   Chrome Web Store and Firefox Add-ons) are already live.
+   with `0.7.0+`; and expand Linux packaging (Flatpak alongside the shipped
+   `.deb` and `.AppImage`). Homebrew Cask (`0.6.0`) and Browser Extension
+   (`0.3.1` on Chrome Web Store and Firefox Add-ons) are already live.
 
 ## Medium to long term (6–12+ months)
 

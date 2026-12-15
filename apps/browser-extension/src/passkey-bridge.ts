@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Runs beside the page's script for passkeys (passkey-page.ts), in the
 // extension's own world of the page itself, and only once the owner gave

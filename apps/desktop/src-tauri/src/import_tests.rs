@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Importing another app's export through the commands' own code on the
 //! mock runtime: what the window is told before the owner confirms,

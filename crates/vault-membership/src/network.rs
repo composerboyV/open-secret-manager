@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Raft RPC delivery.
 //!
@@ -954,3 +955,7 @@ impl Link for RouterLink {
         Ok(serve(&raft, &directory, self.from, rpc, ttl).await)
     }
 }
+
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod tests;

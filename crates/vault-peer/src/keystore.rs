@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The system's keystore, which seals this device's TLS key so that the
 //! peer store's file alone does not give it away.

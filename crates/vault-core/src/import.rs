@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 use std::collections::{BTreeMap, HashMap};
 
@@ -3929,4 +3930,719 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
     }
 
     Ok((items, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_p256_pkcs8_b64url() -> String {
+        let mut der = vec![
+            0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+            0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27,
+            0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20,
+        ];
+        der.extend_from_slice(&[0x33u8; 32]);
+        Base64UrlUnpadded::encode_string(&der)
+    }
+
+    #[test]
+    fn bitwarden_edge_cases_passkey_dedup_flatten_values_and_errors() {
+        // decoded() handles standard base64 '+' and '/', and seconds_of() handles month >= 3.
+        assert_eq!(decoded("+/8="), Some(vec![0xfb, 0xff]));
+        assert!(seconds_of("2024-06-15T12:30:45.123Z").unwrap() > 1_700_000_000);
+        assert!(seconds_of("2024-13-01T00:00:00Z").is_none());
+
+        // Malformed items field (triggers ItemsVisitor::expecting) & duplicate items key.
+        assert!(preview_import(ImportFormat::BitwardenJson, br#"{"items": 123}"#).is_err());
+        assert!(preview_import(
+            ImportFormat::BitwardenJson,
+            br#"{"items": [], "items": []}"#
+        )
+        .is_err());
+
+        let pk_key = sample_p256_pkcs8_b64url();
+        let bw_json = format!(
+            r#"{{
+                "items": [
+                    {{
+                        "type": 1,
+                        "name": "Login With Dup Passkey And Relative URL",
+                        "login": {{
+                            "username": "u",
+                            "password": "p",
+                            "uris": [{{"uri": "not-an-absolute-url"}}],
+                            "fido2Credentials": [
+                                {{
+                                    "credentialId": "b64.AQIDBA",
+                                    "keyType": "public-key",
+                                    "keyAlgorithm": "ECDSA",
+                                    "keyCurve": "P-256",
+                                    "keyValue": "{pk_key}",
+                                    "rpId": "example.test",
+                                    "userHandle": "AQID",
+                                    "userName": "alice",
+                                    "userDisplayName": "Alice",
+                                    "counter": "2",
+                                    "creationDate": "2024-07-01T00:00:00Z"
+                                }},
+                                {{
+                                    "credentialId": "b64.AQIDBA",
+                                    "keyType": "public-key",
+                                    "keyAlgorithm": "ECDSA",
+                                    "keyCurve": "P-256",
+                                    "keyValue": "{pk_key}",
+                                    "rpId": "example.test",
+                                    "userHandle": "AQID",
+                                    "userName": "alice"
+                                }}
+                            ]
+                        }}
+                    }},
+                    {{
+                        "type": 3,
+                        "name": "Mixed Card Fields",
+                        "fields": [{{"name": "Cardholder name", "value": "Existing Holder"}}],
+                        "card": {{
+                            "cardholderName": "Should Not Overwrite",
+                            "expYear": 2029,
+                            "active": true,
+                            "ignoredNull": null,
+                            "ignoredArr": [1, 2],
+                            "brand": ""
+                        }}
+                    }}
+                ]
+            }}"#
+        );
+        let preview = preview_import(ImportFormat::BitwardenJson, bw_json.as_bytes()).unwrap();
+        assert_eq!(preview.items.len(), 2);
+        assert_eq!(preview.items[0].passkeys.len(), 1);
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("URL is not absolute")));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("1 passkey was not imported")));
+        assert_eq!(
+            preview.items[1]
+                .custom_fields
+                .get(card::CARDHOLDER)
+                .map(String::as_str),
+            Some("Existing Holder")
+        );
+        assert_eq!(
+            preview.items[1]
+                .custom_fields
+                .get(card::EXPIRY_YEAR)
+                .map(String::as_str),
+            Some("2029")
+        );
+        assert_eq!(
+            preview.items[1]
+                .custom_fields
+                .get("active")
+                .map(String::as_str),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn fido_cxf_visitors_totp_expiry_bounds_and_edge_cases() {
+        // parse_cxf_expiry edge cases.
+        assert_eq!(
+            parse_cxf_expiry("2028-05"),
+            Some(("05".into(), "2028".into()))
+        );
+        assert_eq!(
+            parse_cxf_expiry("05/2028"),
+            Some(("05".into(), "2028".into()))
+        );
+        assert_eq!(parse_cxf_expiry("5/28"), Some(("05".into(), "2028".into())));
+        assert_eq!(parse_cxf_expiry("13/2028"), None);
+        assert_eq!(parse_cxf_expiry("bad"), None);
+
+        // Visitor expecting() & duplicate fields & structural error checks.
+        for bad in [
+            br#"{"version": 1, "version": 1, "accounts": []}"#.as_slice(),
+            br#"{"version": 1, "accounts": [], "accounts": []}"#.as_slice(),
+            br#"{"version": 1, "accounts": 123}"#.as_slice(),
+            br#"{"version": 1, "accounts": [123]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"collections": 123}]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"collections": [{"title": "x", "items": [123]}]}]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"items": 123}]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"items": [123]}]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"items": [{"title": "x", "credentials": 123}]}]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"items": [{"title": "x", "credentials": [{"type": "basic-auth", "username": []}]}]}]}"#.as_slice(),
+            br#"{"version": 1, "accounts": [{"items": [{"title": "x", "credentials": [{"type": "basic-auth", "username": {"value": []}}]}]}]}"#.as_slice(),
+        ] {
+            assert!(preview_import(ImportFormat::FidoCxfJson, bad).is_err());
+        }
+
+        // Bounded limit checks in CXF: > MAX_CXF_CREDENTIALS_PER_ITEM, > MAX_CXF_ACCOUNTS, > MAX_CXF_COLLECTIONS.
+        let many_creds = format!(
+            r#"{{"version":1,"accounts":[{{"items":[{{"title":"x","credentials":[{}]}}]}}]}}"#,
+            vec!["{}"; MAX_CXF_CREDENTIALS_PER_ITEM + 1].join(",")
+        );
+        assert!(matches!(
+            preview_import(ImportFormat::FidoCxfJson, many_creds.as_bytes()),
+            Err(Error::InvalidImport(msg)) if msg.contains("more than")
+        ));
+        let many_accounts = format!(
+            r#"{{"version":1,"accounts":[{}]}}"#,
+            vec!["{}"; MAX_CXF_ACCOUNTS + 1].join(",")
+        );
+        assert!(matches!(
+            preview_import(ImportFormat::FidoCxfJson, many_accounts.as_bytes()),
+            Err(Error::InvalidImport(msg)) if msg.contains("more than")
+        ));
+        let many_colls = format!(
+            r#"{{"version":1,"accounts":[{{"collections":[{}]}}]}}"#,
+            vec!["{}"; MAX_CXF_COLLECTIONS + 1].join(",")
+        );
+        assert!(matches!(
+            preview_import(ImportFormat::FidoCxfJson, many_colls.as_bytes()),
+            Err(Error::InvalidImport(msg)) if msg.contains("more than")
+        ));
+
+        // Comprehensive valid CXF exercising: integer version, all CxfFieldValue/CxfScalar/CxfUint/CxfLinkedItem visitors,
+        // empty title skip, blank collection title, basic-auth urls fallback, duplicate passkeys, TOTP variants & warnings,
+        // multi-note joining, custom-fields dedup/empty, unsafe unknown cred type, relative URL warning.
+        let pk_key = sample_p256_pkcs8_b64url();
+        let cxf = format!(
+            r#"{{
+                "version": 1,
+                "accounts": [{{
+                    "collections": [
+                        {{"title": "   ", "items": ["id-1"]}},
+                        {{"title": "Team", "items": ["id\"1", {{"item": "id-2", "extra": true}}]}}
+                    ],
+                    "items": [
+                        {{"title": "   ", "credentials": []}},
+                        {{
+                            "id": "id\"1",
+                            "title": "Scalar Login",
+                            "tags": ["tag-a"],
+                            "creationAt": -5,
+                            "ignoredKey": 1,
+                            "credentials": [
+                                {{
+                                    "type": "basic-auth",
+                                    "username": "esc\"user",
+                                    "password": {{"value": "esc\"pw"}},
+                                    "urls": ["not-absolute"]
+                                }},
+                                {{
+                                    "type": "passkey",
+                                    "credentialId": "AQIDBA",
+                                    "rpId": "example.test",
+                                    "userHandle": "AQID",
+                                    "key": "{pk_key}",
+                                    "counter": null
+                                }},
+                                {{
+                                    "type": "passkey",
+                                    "credentialId": "AQIDBA",
+                                    "rpId": "example.test",
+                                    "userHandle": "AQID",
+                                    "key": "{pk_key}"
+                                }},
+                                {{"type": "totp"}},
+                                {{"type": "totp", "secret": "   "}},
+                                {{"type": "totp", "secret": "JBSWY3DPEHPK3PXP", "period": 0}},
+                                {{"type": "totp", "secret": "JBSWY3DPEHPK3PXP", "digits": 7}},
+                                {{"type": "totp", "secret": "JBSWY3DPEHPK3PXP", "algorithm": "MD5"}},
+                                {{"type": "totp", "secret": "BAD!SECRET", "digits": 8}},
+                                {{"type": "totp", "secret": "JBSWY3DPEHPK3PXP", "algorithm": "SHA-512", "digits": 8}},
+                                {{"type": "note", "content": "First note"}},
+                                {{"type": "note", "content": "Second note"}},
+                                {{
+                                    "type": "custom-fields",
+                                    "fields": [
+                                        {{"label": "Dup", "value": -42}},
+                                        {{"label": "Dup", "value": 3.5}},
+                                        {{"label": "Flag", "value": true}},
+                                        {{"label": "NullVal", "value": null}},
+                                        {{"label": "", "value": "dropped"}}
+                                    ]
+                                }},
+                                {{"type": "UNSAFE TYPE!"}}
+                            ]
+                        }},
+                        {{
+                            "id": "id-2",
+                            "title": "OTP URI & Card Scalars",
+                            "credentials": [
+                                {{"type": "basic-auth", "username": -7, "password": 99}},
+                                {{"type": "totp", "secret": "otpauth://totp/Ex?secret=JBSWY3DPEHPK3PXP"}},
+                                {{"type": "credit-card", "number": true, "fullName": null, "pin": ""}},
+                                {{"type": "credit-card", "number": "duplicate-ignored"}}
+                            ]
+                        }},
+                        {{
+                            "title": "Default Alg 8-digit TOTP",
+                            "credentials": [
+                                {{"type": "totp", "secret": "JBSWY3DPEHPK3PXP", "digits": 8}}
+                            ]
+                        }}
+                    ]
+                }}]
+            }}"#
+        );
+        let preview = preview_import(ImportFormat::FidoCxfJson, cxf.as_bytes()).unwrap();
+        assert_eq!(preview.items.len(), 3);
+        let first = &preview.items[0];
+        assert_eq!(first.username, "esc\"user");
+        assert_eq!(first.password, "esc\"pw");
+        assert_eq!(first.url, "not-absolute");
+        assert_eq!(first.notes, "First note\n\nSecond note");
+        assert!(first
+            .totp_secret
+            .as_deref()
+            .unwrap()
+            .contains("algorithm=SHA512"));
+        assert_eq!(
+            first.custom_fields.get("Dup").map(String::as_str),
+            Some("-42")
+        );
+        assert_eq!(
+            first.custom_fields.get("Flag").map(String::as_str),
+            Some("true")
+        );
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("empty title")));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("TOTP period")));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("TOTP digits")));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("unsupported TOTP algorithm")));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("invalid TOTP secret")));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message == "unsupported CXF credential type; skipped"));
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("URL is not absolute")));
+        assert_eq!(
+            preview.items[1].totp_secret.as_deref(),
+            Some("otpauth://totp/Ex?secret=JBSWY3DPEHPK3PXP")
+        );
+        assert!(preview.items[2]
+            .totp_secret
+            .as_deref()
+            .unwrap()
+            .contains("algorithm=SHA1"));
+    }
+
+    #[test]
+    fn proton_pass_json_and_csv_edge_cases_visitors_and_bounds() {
+        // parse_proton_expiry YYYY-MM-DD and invalid.
+        assert_eq!(
+            parse_proton_expiry("2028-09-30"),
+            Some(("09".into(), "2028".into()))
+        );
+        assert_eq!(parse_proton_expiry("not-a-date"), None);
+
+        // insert_proton_field dedup, numbered collisions, and collision cap.
+        let mut fields = BTreeMap::new();
+        insert_proton_field(&mut fields, "Note", "val-1".into());
+        insert_proton_field(&mut fields, "Note", "val-1".into()); // exact dup ignored
+        insert_proton_field(&mut fields, "Note", "val-2".into()); // becomes "Note 2"
+        insert_proton_field(&mut fields, "Note", "val-2".into()); // exact dup of "Note 2" ignored
+        assert_eq!(fields.get("Note 2").map(String::as_str), Some("val-2"));
+        for idx in 3..=(MAX_PROTON_FIELD_COLLISIONS + 4) {
+            insert_proton_field(&mut fields, "Note", format!("val-{idx}"));
+        }
+        assert_eq!(fields.len(), MAX_PROTON_FIELD_COLLISIONS + 1);
+
+        // Proton Pass JSON structural/expecting/duplicate/bounds errors.
+        for bad in [
+            br#"{"vaults": {}, "vaults": {}}"#.as_slice(),
+            br#"{"vaults": 123}"#.as_slice(),
+            br#"{"vaults": [123]}"#.as_slice(),
+            br#"{"vaults": [{"items": 123}]}"#.as_slice(),
+            br#"{"vaults": [{"items": [123]}]}"#.as_slice(),
+            br#"{"vaults": [{"items": [{"data": 123}]}]}"#.as_slice(),
+            br#"{"vaults": [{"items": [{"data": {"metadata": 123}}]}]}"#.as_slice(),
+            br#"{"vaults": [{"items": [{"data": {"extraFields": [{"data": 123}]}}]}]}"#.as_slice(),
+        ] {
+            assert!(preview_import(ImportFormat::ProtonPassJson, bad).is_err());
+        }
+
+        // Bounded limits: > MAX_PROTON_EXTRA_FIELDS, > MAX_PROTON_VAULTS (array and map).
+        let many_ef = format!(
+            r#"{{"vaults":[{{"items":[{{"data":{{"type":"note","metadata":{{"name":"x"}},"extraFields":[{}]}}}}]}}]}}"#,
+            vec!["{}"; MAX_PROTON_EXTRA_FIELDS + 1].join(",")
+        );
+        assert!(matches!(
+            preview_import(ImportFormat::ProtonPassJson, many_ef.as_bytes()),
+            Err(Error::InvalidImport(msg)) if msg.contains("more than")
+        ));
+        let many_vaults_arr = format!(
+            r#"{{"vaults":[{}]}}"#,
+            vec!["{}"; MAX_PROTON_VAULTS + 1].join(",")
+        );
+        assert!(matches!(
+            preview_import(ImportFormat::ProtonPassJson, many_vaults_arr.as_bytes()),
+            Err(Error::InvalidImport(msg)) if msg.contains("more than")
+        ));
+        let many_vaults_map = format!(
+            r#"{{"vaults":{{{}}}}}"#,
+            (0..=MAX_PROTON_VAULTS)
+                .map(|i| format!(r#""v{i}":{{}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(matches!(
+            preview_import(ImportFormat::ProtonPassJson, many_vaults_map.as_bytes()),
+            Err(Error::InvalidImport(msg)) if msg.contains("more than")
+        ));
+
+        // Comprehensive Proton Pass JSON exercising visitors, null/ignored keys, card types,
+        // identity name splits & sections, wifi security variants, login/alias fallbacks, extra fields.
+        let proton_json = r#"{
+            "encrypted": null,
+            "vaults": [
+                {"name": "Empty", "items": null, "extraVaultKey": 1},
+                {
+                    "name": "Personal",
+                    "items": [
+                        {
+                            "state": 1,
+                            "pinned": -1,
+                            "extraItemKey": true,
+                            "data": {
+                                "type": "login",
+                                "extraDataKey": 42,
+                                "metadata": {"name": "Email Only Login", "extraMeta": 1},
+                                "content": {
+                                    "itemEmail": "only@example.test",
+                                    "autofillUrls": ["https://auto.test", 123]
+                                },
+                                "extraFields": [
+                                    {"fieldName": "", "type": "totp", "data": {"totpUri": "JBSWY3DPEHPK3PXP"}, "extraFieldKey": 1},
+                                    {"fieldName": "", "type": "totp", "data": {"totpUri": "SECONDSECRET"}},
+                                    {"fieldName": "NullData", "type": "text", "data": null},
+                                    {"fieldName": "IgnoredDataKey", "type": "text", "data": {"content": "ok", "other": 9}}
+                                ]
+                            }
+                        },
+                        {
+                            "pinned": null,
+                            "aliasEmail": "alias-login@passmail.test",
+                            "data": {
+                                "type": "login",
+                                "metadata": {"name": "Alias Fallback Login"},
+                                "content": {}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "alias",
+                                "metadata": {"name": "Content Alias"},
+                                "content": {"aliasEmail": "inner-alias@passmail.test"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card MC"},
+                                "content": {"cardType": 3, "pin": 1234, "expirationDate": "2028-11-30"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card Other Num"},
+                                "content": {"cardType": 1, "pin": true}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card Str Variants 1"},
+                                "content": {"cardType": "American Express"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card Str Variants 2"},
+                                "content": {"cardType": "other"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card Str Variants 3"},
+                                "content": {"cardType": "Discover"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card Unspecified"},
+                                "content": {"cardType": "unspecified"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "creditCard",
+                                "metadata": {"name": "Card Null Type"},
+                                "content": {"cardType": null}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "identity",
+                                "metadata": {"name": "Split Plus Full"},
+                                "content": {
+                                    "firstName": "Jane",
+                                    "lastName": "Doe",
+                                    "fullName": "Dr. Jane Q. Doe",
+                                    "company": "Acme",
+                                    "organization": "Acme",
+                                    "extraPersonalDetails": "not-an-array",
+                                    "extraAddressDetails": [
+                                        "not-an-object",
+                                        {"fieldName": "T1", "type": "totp", "data": {"totpUri": "OTP1"}},
+                                        {"fieldName": "T2", "type": "totp", "data": {"content": "OTP2"}},
+                                        {"fieldName": "D1", "type": "timestamp", "data": {"timestamp": 1700000000}},
+                                        {"fieldName": "D2", "type": "timestamp", "data": {"content": true}},
+                                        {"fieldName": "X1", "type": "other", "data": {"totpUri": "FALLBACK_URI"}},
+                                        {"fieldName": "X2", "type": "other", "data": {"timestamp": 999}},
+                                        {"fieldName": "X3", "type": "other", "data": {"content": null}},
+                                        {"fieldName": "X4", "type": "other", "data": "not-obj"},
+                                        {"fieldName": "", "type": "text", "data": {"content": "dropped"}}
+                                    ],
+                                    "extraSections": [
+                                        "not-a-section",
+                                        {
+                                            "sectionName": "NotesSec",
+                                            "sectionFields": [
+                                                {"fieldName": "", "type": "text", "data": {"content": "unnamed-in-sec"}}
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "identity",
+                                "metadata": {"name": "Single Word Name"},
+                                "content": {"fullName": "Cher"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "identity",
+                                "metadata": {"name": "Two Word Name"},
+                                "content": {"fullName": "Ada Lovelace"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "wifi",
+                                "metadata": {"name": "Wifi WPA"},
+                                "content": {"ssid": "Net1", "security": 1}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "wifi",
+                                "metadata": {"name": "Wifi WEP"},
+                                "content": {"ssid": "Net2", "security": 4}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "wifi",
+                                "metadata": {"name": "Wifi Unknown Num"},
+                                "content": {"ssid": "Net3", "security": 99}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "wifi",
+                                "metadata": {"name": "Wifi String"},
+                                "content": {"ssid": "Net4", "security": "WPA3-Enterprise"}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "wifi",
+                                "metadata": {"name": "Wifi Null"},
+                                "content": {"ssid": "Net5", "security": null}
+                            }
+                        },
+                        {
+                            "data": {
+                                "type": "note",
+                                "metadata": null,
+                                "content": {}
+                            }
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let preview = preview_import(ImportFormat::ProtonPassJson, proton_json.as_bytes()).unwrap();
+        assert_eq!(preview.items.len(), 18);
+        assert_eq!(preview.items[0].username, "only@example.test");
+        assert_eq!(preview.items[0].url, "https://auto.test");
+        assert_eq!(
+            preview.items[0].totp_secret.as_deref(),
+            Some("JBSWY3DPEHPK3PXP")
+        );
+        assert_eq!(
+            preview.items[0]
+                .custom_fields
+                .get("TOTP")
+                .map(String::as_str),
+            Some("SECONDSECRET")
+        );
+        assert_eq!(preview.items[1].username, "alias-login@passmail.test");
+        assert_eq!(preview.items[2].username, "inner-alias@passmail.test");
+        assert_eq!(
+            preview.items[3]
+                .custom_fields
+                .get(card::BRAND)
+                .map(String::as_str),
+            Some("Mastercard")
+        );
+        assert_eq!(
+            preview.items[3]
+                .custom_fields
+                .get("PIN")
+                .map(String::as_str),
+            Some("1234")
+        );
+        assert_eq!(
+            preview.items[4]
+                .custom_fields
+                .get(card::BRAND)
+                .map(String::as_str),
+            Some("Other")
+        );
+        assert_eq!(
+            preview.items[5]
+                .custom_fields
+                .get(card::BRAND)
+                .map(String::as_str),
+            Some("Amex")
+        );
+        assert_eq!(
+            preview.items[6]
+                .custom_fields
+                .get(card::BRAND)
+                .map(String::as_str),
+            Some("Other")
+        );
+        assert_eq!(
+            preview.items[7]
+                .custom_fields
+                .get(card::BRAND)
+                .map(String::as_str),
+            Some("Discover")
+        );
+        assert_eq!(
+            preview.items[10]
+                .custom_fields
+                .get("Full name")
+                .map(String::as_str),
+            Some("Dr. Jane Q. Doe")
+        );
+        assert_eq!(
+            preview.items[10]
+                .custom_fields
+                .get("NotesSec")
+                .map(String::as_str),
+            Some("unnamed-in-sec")
+        );
+        assert_eq!(
+            preview.items[11]
+                .custom_fields
+                .get(crate::identity::FIRST_NAME)
+                .map(String::as_str),
+            Some("Cher")
+        );
+        assert_eq!(
+            preview.items[12]
+                .custom_fields
+                .get(crate::identity::LAST_NAME)
+                .map(String::as_str),
+            Some("Lovelace")
+        );
+        assert_eq!(
+            preview.items[13]
+                .custom_fields
+                .get("Security")
+                .map(String::as_str),
+            Some("WPA")
+        );
+        assert_eq!(
+            preview.items[14]
+                .custom_fields
+                .get("Security")
+                .map(String::as_str),
+            Some("WEP")
+        );
+        assert_eq!(
+            preview.items[16]
+                .custom_fields
+                .get("Security")
+                .map(String::as_str),
+            Some("WPA3-Enterprise")
+        );
+
+        // Proton Pass CSV edge cases: JSON string autofillUrls, alias with username, sshKey & custom embedded JSON.
+        let proton_csv = concat!(
+            "name,url,autofillUrls,username,email,password,note,totp,type,vault\n",
+            "Login Auto,https://a.test,\"[\"\"https://b.test\"\", 123]\",u,,pw,,,login,Work\n",
+            "Alias User,,,alias-user,alias-email@test.tld,,,,alias,Work\n",
+            "SSH Row,,,,,,\"{\"\"publicKey\"\":\"\"ssh-ed25519 AAAA\"\",\"\"note\"\":\"\"k\"\"}\",,sshKey,Work\n",
+            "Custom Row,,,,,,\"{\"\"sections\"\":[{\"\"sectionName\"\":\"\"S\"\",\"\"sectionFields\"\":[{\"\"fieldName\"\":\"\"F\"\",\"\"type\"\":\"\"text\"\",\"\"data\"\":{\"\"content\"\":\"\"V\"\"}}]}]}\",,custom,Work\n"
+        );
+        let csv_prev = preview_import(ImportFormat::ProtonPassCsv, proton_csv.as_bytes()).unwrap();
+        assert_eq!(csv_prev.items.len(), 4);
+        assert_eq!(
+            csv_prev.items[0]
+                .custom_fields
+                .get("URL 2")
+                .map(String::as_str),
+            Some("https://b.test")
+        );
+        assert_eq!(csv_prev.items[1].username, "alias-user");
+        assert_eq!(
+            csv_prev.items[2]
+                .custom_fields
+                .get("Public key")
+                .map(String::as_str),
+            Some("ssh-ed25519 AAAA")
+        );
+        assert_eq!(
+            csv_prev.items[3]
+                .custom_fields
+                .get("S: F")
+                .map(String::as_str),
+            Some("V")
+        );
+    }
 }

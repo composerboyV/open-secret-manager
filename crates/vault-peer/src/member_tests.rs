@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The control plane between devices over real TLS connections on
 //! localhost. Each device has its own transport identity, listener, and

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What the owner is told of the logins whose password is worth changing.
 // Made from what the shared code says, which names no password.

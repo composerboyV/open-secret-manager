@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The frozen formats of this crate: an epoch-key envelope as it is stored
 //! in the control plane's log and state, and how an invitation's token is

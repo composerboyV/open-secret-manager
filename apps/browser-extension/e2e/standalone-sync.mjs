@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Track 2 Phase T2-3 end-to-end test in a real browser against UNMODIFIED
 // native `osm-peer` + `osm-relay --ws-listen`:

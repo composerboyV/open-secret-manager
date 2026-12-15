@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Canonical release manifest (`release-manifest.json`) and offline Ed25519
 //! signature (`release-manifest.json.sig`) verification and signing.

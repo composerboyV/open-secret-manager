@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust sans-IO 2-of-2 cryptographic update verifier for Open Secret
 //! Manager (ADR-0003).
@@ -260,6 +261,9 @@ fn find_canonical_artifact<'a>(
     }
     Ok(artifact)
 }
+
+#[cfg(test)]
+mod update_tests;
 
 #[cfg(test)]
 mod tests {

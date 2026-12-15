@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What the owner decides in the window: changes held because a device
 // outside the vault wrote them, and versions of an item changed on two

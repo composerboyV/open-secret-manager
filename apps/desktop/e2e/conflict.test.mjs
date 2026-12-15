@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Two devices of one vault change the same login while apart, in two
 // instances of the real app, each started alone to make its change.

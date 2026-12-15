@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The desk served over a real socket (on Windows, a real named pipe) in one
 //! process, with real vaults.

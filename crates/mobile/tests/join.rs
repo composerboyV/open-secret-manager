@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! A phone, through the interface the apps use, joins a vault from a
 //! desktop without a vote, reads and copies what it holds, stays in sync,

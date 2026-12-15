@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the owner sets on this device, kept beside the vault in
 //! `settings.json`: how many minutes the window waits without activity

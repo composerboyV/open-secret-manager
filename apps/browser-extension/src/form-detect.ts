@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Pure form-context heuristics shared by `content.ts` and `passkey-bridge.ts`
 // (isolated from browser APIs so they can be unit-tested exhaustively).

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What the end-to-end tests share: the real desktop app, built by
 // `tauri build --debug --no-bundle`, driven through its own window by

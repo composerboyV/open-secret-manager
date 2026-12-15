@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What the window tests share: the window as `npm run build` made it, served
 // from `dist` by a small server of the test's own, and opened in headless

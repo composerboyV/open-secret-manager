@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Desktop command palette, global keyboard shortcuts, and Settings encrypted
 // attachment storage status verification in the real WebKit window.

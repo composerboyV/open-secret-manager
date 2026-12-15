@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Builds the macOS app of the current commit twice, each time from a fresh
 # export with nothing kept from the build before, and compares the lists of

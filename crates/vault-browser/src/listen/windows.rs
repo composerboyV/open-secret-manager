@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The session's named pipe. Its name and a secret are made fresh each time
 //! the session starts and written to a file in the account's data folder.

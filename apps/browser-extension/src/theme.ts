@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Extension-wide theme preference (`system` | `light` | `dark`) stored strictly
 // in `chrome.storage.local` (never `chrome.storage.sync`) and synced live across

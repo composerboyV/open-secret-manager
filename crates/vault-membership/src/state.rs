@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The control-plane state machine. Applying a log entry depends only on the
 //! entry and the state before it, so every node reaches the same state.

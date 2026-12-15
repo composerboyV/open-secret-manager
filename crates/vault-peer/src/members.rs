@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Connections between a vault's devices, over TLS 1.3 with both
 //! certificates pinned.

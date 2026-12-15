@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Strict JSON deserialization that rejects duplicate object keys at every
 //! nesting depth and enforces a bounded recursion depth.

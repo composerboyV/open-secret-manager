@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Makes the Android emulator the phone tests run on, `osm-test`, in the
 # folder ANDROID_AVD_HOME names, which keeps it out of the owner's own

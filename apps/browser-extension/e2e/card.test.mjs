@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // A card's fill, the whole path in a real browser as for a login's
 // (fill.test.mjs): the built extension, the real host, and the stand-in for

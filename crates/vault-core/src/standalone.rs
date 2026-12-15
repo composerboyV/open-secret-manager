@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Zero-SQLite pure-Rust standalone vault engine for Track 2 (`ADR 0002`).
 //!
@@ -3006,4 +3007,1310 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(s, 16).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::{verify_pairing_signature, BACKUPS_ID};
+
+    fn make_enrollment(
+        source: &StandaloneVault,
+        include_pending: Option<&PendingDevice>,
+    ) -> EnrollmentMaterial {
+        let mut devices = source.authorized_devices().unwrap();
+        if let Some(p) = include_pending {
+            devices.push((p.device_id(), p.public_key()));
+        }
+        EnrollmentMaterial {
+            vault_id: source.vault_id(),
+            current_epoch: source.current_epoch(),
+            epoch_keys: source.epoch_keys().unwrap(),
+            recovery_check: source.recovery_check(),
+            devices,
+            revoked: source.revoked_devices().unwrap(),
+        }
+    }
+
+    #[test]
+    fn accessors_debug_unlock_recovery_prf_network_state_and_hex_helpers() {
+        let (mut vault, recovery) = StandaloneVault::create("pw-alpha-1").unwrap();
+        let dbg = format!("{vault:?}");
+        assert!(dbg.contains("StandaloneVault"));
+        assert!(dbg.contains("unlocked: true"));
+
+        assert_ne!(vault.vault_id(), [0u8; 32]);
+        assert_ne!(vault.device_public_key(), [0u8; PUBLIC_KEY_LEN]);
+        assert_eq!(vault.current_epoch(), FIRST_EPOCH);
+        assert_eq!(vault.write_fence(), FIRST_EPOCH);
+        assert!(vault.recovery_enabled());
+        assert!(vault.recovery_check().is_some());
+        assert!(vault.unlock_session().is_some());
+
+        // Already-unlocked refusals & password verification.
+        assert!(matches!(
+            vault.unlock("pw-alpha-1"),
+            Err(Error::AlreadyUnlocked)
+        ));
+        assert!(matches!(
+            vault.unlock_with_recovery(&recovery),
+            Err(Error::AlreadyUnlocked)
+        ));
+        assert!(matches!(
+            vault.unlock_with_prf(&[0x11; 32]),
+            Err(Error::AlreadyUnlocked)
+        ));
+        vault.verify_password("pw-alpha-1").unwrap();
+        assert!(matches!(
+            vault.verify_password("wrong"),
+            Err(Error::InvalidCredentials)
+        ));
+
+        // PRF input validation errors.
+        assert!(matches!(
+            vault.enable_prf("", [1u8; 32], &[2u8; 32]),
+            Err(Error::InvalidItem(_))
+        ));
+        let too_long_cred = encode(&vec![0xABu8; 1025]);
+        assert!(matches!(
+            vault.enable_prf(&too_long_cred, [1u8; 32], &[2u8; 32]),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            vault.enable_prf(&encode(b"cred"), [1u8; 32], &[2u8; 16]),
+            Err(Error::Crypto)
+        ));
+
+        // Network state empty, clear, and oversize refusal.
+        assert!(vault.get_network_state().unwrap().is_none());
+        vault.set_network_state(Some(b"blob")).unwrap();
+        assert_eq!(
+            vault.get_network_state().unwrap().unwrap().as_slice(),
+            b"blob"
+        );
+        vault.set_network_state(None).unwrap();
+        assert!(vault.get_network_state().unwrap().is_none());
+        let oversize = vec![0u8; MAX_NETWORK_STATE_BYTES + 1];
+        assert!(matches!(
+            vault.set_network_state(Some(&oversize)),
+            Err(Error::InvalidItem(_))
+        ));
+
+        // Lock -> unlock_with_recovery (wrong key then right key) & reset_password while locked.
+        vault.lock();
+        assert!(vault.unlock_session().is_none());
+        assert!(matches!(
+            vault.verify_password("pw-alpha-1"),
+            Err(Error::Locked)
+        ));
+        assert!(matches!(vault.recipient_secret(), Err(Error::Locked)));
+        let wrong_recovery = RecoveryKey::generate();
+        assert!(matches!(
+            vault.unlock_with_recovery(&wrong_recovery),
+            Err(Error::InvalidCredentials)
+        ));
+        vault.unlock_with_recovery(&recovery).unwrap();
+        assert!(vault.is_unlocked());
+
+        // Reset password while locked leaves vault unlocked.
+        vault.lock();
+        assert!(matches!(
+            vault.reset_password(&wrong_recovery, "pw-new"),
+            Err(Error::InvalidCredentials)
+        ));
+        vault.reset_password(&recovery, "pw-reset-2").unwrap();
+        assert!(vault.is_unlocked());
+        vault.verify_password("pw-reset-2").unwrap();
+
+        // Check `check_password` detects root_key mismatch when unlocked with tampered root_key.
+        let saved_root = vault.root_key.clone();
+        vault.root_key = Some(Zeroizing::new([0xEE; KEY_LEN]));
+        assert!(matches!(
+            vault.check_password("pw-reset-2"),
+            Err(Error::InvalidCredentials)
+        ));
+        vault.root_key = saved_root;
+
+        // Hex helper round-trip & error checks.
+        let raw = [0xABu8; 32];
+        let hex = encode_hex_32(&raw);
+        assert_eq!(decode_hex_32(&hex), Some(raw));
+        assert_eq!(decode_hex_32("short"), None);
+        assert_eq!(decode_hex_32(&"é".repeat(32)), None);
+        assert_eq!(decode_hex_32(&"z".repeat(64)), None);
+    }
+
+    #[test]
+    fn join_validation_enable_recovery_and_revoked_device_handling() {
+        let (mut primary, recovery) = StandaloneVault::create("primary-pw").unwrap();
+        let peer_to_revoke = PendingDevice::generate();
+        primary
+            .authorize_device(peer_to_revoke.device_id(), peer_to_revoke.public_key())
+            .unwrap();
+        assert!(primary.revoke_device(peer_to_revoke.device_id()).unwrap());
+
+        // Invalid enrollment epoch keys rejected.
+        let mut bad_mat = make_enrollment(&primary, None);
+        bad_mat.current_epoch = 0;
+        assert!(matches!(
+            StandaloneVault::join(PendingDevice::generate(), bad_mat, "pw"),
+            Err(Error::InvalidDevice(_))
+        ));
+
+        let mut bad_epoch_entry = make_enrollment(&primary, None);
+        bad_epoch_entry
+            .epoch_keys
+            .push((0, Zeroizing::new([1u8; KEY_LEN])));
+        assert!(matches!(
+            StandaloneVault::join(PendingDevice::generate(), bad_epoch_entry, "pw"),
+            Err(Error::InvalidDevice(_))
+        ));
+
+        // Revoked device not in authorized list rejected.
+        let mut bad_rev = make_enrollment(&primary, None);
+        bad_rev.revoked.push([0xFE; DEVICE_ID_LEN]);
+        assert!(matches!(
+            StandaloneVault::join(PendingDevice::generate(), bad_rev, "pw"),
+            Err(Error::InvalidDevice(_))
+        ));
+
+        // Valid join WITHOUT pending device pre-listed -> self-authorizes & preserves revoked list.
+        let pending = PendingDevice::generate();
+        let material = make_enrollment(&primary, None);
+        let mut joined = StandaloneVault::join(pending, material, "join-pw").unwrap();
+        assert!(!joined.recovery_enabled());
+        assert_eq!(
+            joined.revoked_devices().unwrap(),
+            vec![peer_to_revoke.device_id()]
+        );
+        assert!(matches!(
+            joined.export_backup_bytes(),
+            Err(Error::RecoveryNotEnabled)
+        ));
+
+        // Unlock with recovery refused before enable_recovery.
+        joined.lock();
+        assert!(matches!(
+            joined.unlock_with_recovery(&recovery),
+            Err(Error::RecoveryNotEnabled)
+        ));
+        assert!(matches!(
+            joined.reset_password(&recovery, "new"),
+            Err(Error::RecoveryNotEnabled)
+        ));
+        joined.unlock("join-pw").unwrap();
+
+        // Wrong recovery key refused, valid recovery key enables recovery.
+        let wrong_rk = RecoveryKey::generate();
+        assert!(joined.enable_recovery(&wrong_rk).is_err());
+        joined.enable_recovery(&recovery).unwrap();
+        assert!(joined.recovery_enabled());
+
+        // Also check enable_recovery when recovery_check is None.
+        let saved_check = joined.recovery_check;
+        joined.recovery_check = None;
+        assert!(matches!(
+            joined.enable_recovery(&recovery),
+            Err(Error::InvalidRecoveryKey)
+        ));
+        joined.recovery_check = saved_check;
+    }
+
+    #[test]
+    fn snapshot_round_trip_bounds_validation_and_finish_unlock_tamper_checks() {
+        let (mut primary, _recovery) = StandaloneVault::create("snap-pw-1").unwrap();
+        // Keep unconfirmed_recovery intact to exercise its serialize/deserialize path!
+        let peer = PendingDevice::generate();
+        primary
+            .authorize_device(peer.device_id(), peer.public_key())
+            .unwrap();
+        primary.revoke_device(peer.device_id()).unwrap();
+
+        let mut item = Item::new("Chain Item");
+        item.password = "v1".into();
+        let r1 = primary.put(item.clone(), 100).unwrap();
+        item.password = "v2".into();
+        let _r2 = primary.update(item, &r1.revision, 101).unwrap();
+
+        // Add one quarantined revision and one staged revision so snapshot preserves all queues.
+        let rogue = PendingDevice::generate();
+        let mut rogue_mat = make_enrollment(&primary, Some(&rogue));
+        rogue_mat.revoked.clear();
+        let mut rogue_vault = StandaloneVault::join(rogue, rogue_mat, "r-pw").unwrap();
+        let q_info = rogue_vault.put(Item::new("Quarantined Item"), 102).unwrap();
+        let q_rev = rogue_vault.revisions_by_id(&[q_info.revision])[0].clone();
+        assert!(matches!(
+            primary.apply_encrypted_revision(q_rev),
+            Err(Error::Quarantined)
+        ));
+        let s_info = rogue_vault.put(Item::new("Staged Item"), 103).unwrap();
+        let s_rev = rogue_vault.revisions_by_id(&[s_info.revision])[0].clone();
+        assert_eq!(primary.stage_revision(s_rev).unwrap(), StageOutcome::Staged);
+
+        // Also enable PRF and network state so all optional snapshot fields are populated.
+        primary
+            .enable_prf(&encode(b"prf-cred"), [0x22; 32], &[0x33; 32])
+            .unwrap();
+        primary.set_network_state(Some(b"net-bytes")).unwrap();
+
+        let snap_bytes = primary.to_snapshot_bytes().unwrap();
+        let mut reopened = StandaloneVault::from_snapshot_bytes(&snap_bytes).unwrap();
+        reopened.unlock("snap-pw-1").unwrap();
+        assert_eq!(reopened.revoked_devices().unwrap(), vec![peer.device_id()]);
+        assert_eq!(reopened.staged_count(), 1);
+        assert_eq!(reopened.quarantined().unwrap().len(), 1);
+        assert!(reopened.unconfirmed_recovery_key().unwrap().is_some());
+
+        // Round-trip minimal joined vault (None recovery, None recovery_check, None PRF, None net state).
+        let minimal_mat = EnrollmentMaterial {
+            vault_id: primary.vault_id(),
+            current_epoch: 1,
+            epoch_keys: primary.epoch_keys().unwrap(),
+            recovery_check: None,
+            devices: primary.authorized_devices().unwrap(),
+            revoked: Vec::new(),
+        };
+        let min_vault =
+            StandaloneVault::join(PendingDevice::generate(), minimal_mat, "min-pw").unwrap();
+        let min_snap = min_vault.to_snapshot_bytes().unwrap();
+        let mut min_reopened = StandaloneVault::from_snapshot_bytes(&min_snap).unwrap();
+        min_reopened.unlock("min-pw").unwrap();
+
+        // Snapshot deserialization error paths via mutated StandaloneSnapshot.
+        assert!(StandaloneVault::from_snapshot_bytes(b"not-json").is_err());
+        let base_snap: StandaloneSnapshot = serde_json::from_slice(&snap_bytes).unwrap();
+        let check_bad_snap = |mutate: &dyn Fn(&mut StandaloneSnapshot)| {
+            let mut s = base_snap.clone();
+            mutate(&mut s);
+            let bytes = serde_json::to_vec(&s).unwrap();
+            StandaloneVault::from_snapshot_bytes(&bytes).expect_err("expected error")
+        };
+
+        assert!(matches!(
+            check_bad_snap(&|s| s.magic = "WRONG".into()),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.format_version = 99),
+            Error::UnsupportedVersion(99)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.current_epoch = 0),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.password_wrapped_key = encode(&[0u8; 10])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.recovery.as_mut().unwrap().wrapped_key = encode(&[0u8; 10])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(
+                &|s| s.unconfirmed_recovery.as_mut().unwrap().wrapped_key = encode(&[0u8; 10])
+            ),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.webauthn_prf.as_mut().unwrap().credential_id = String::new()),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.webauthn_prf.as_mut().unwrap().wrapped_key = encode(&[0u8; 10])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.device_wrapped_signing_key = encode(&[0u8; 10])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.recipient_wrapped_secret = encode(&[0u8; 10])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| {
+                let dup = s.authorized_devices[0].clone();
+                s.authorized_devices.push(dup);
+            }),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| {
+                let dup = s.revoked_devices[0].clone();
+                s.revoked_devices.push(dup);
+            }),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.epoch_keys[0].epoch = 0),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| s.epoch_keys[0].wrapped_key = encode(&[0u8; 10])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| {
+                let dup = s.epoch_keys[0].clone();
+                s.epoch_keys.push(dup);
+            }),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| {
+                let dup = s.revisions[0].clone();
+                s.revisions.push(dup);
+            }),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| {
+                let dup = s.quarantine[0].clone();
+                s.quarantine.push(dup);
+            }),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(&|s| {
+                let dup = s.staged[0].clone();
+                s.staged.push(dup);
+            }),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            check_bad_snap(
+                &|s| s.encrypted_network_state.as_mut().unwrap().ciphertext = encode(&[0u8; 5])
+            ),
+            Error::InvalidBackup(_)
+        ));
+
+        // `finish_unlock` tamper refusal checks on a locked vault.
+        let try_tampered_unlock = |mutate: &dyn Fn(&mut StandaloneVault)| {
+            let mut v = StandaloneVault::from_snapshot_bytes(&snap_bytes).unwrap();
+            mutate(&mut v);
+            v.unlock("snap-pw-1").unwrap_err()
+        };
+        assert!(matches!(
+            try_tampered_unlock(&|v| v.device.wrapped_signing_key[0] ^= 1),
+            Error::InvalidCredentials
+        ));
+        // Validly seal wrong signing seed under root_key so public_key mismatch fires.
+        {
+            let mut v = StandaloneVault::from_snapshot_bytes(&snap_bytes).unwrap();
+            let root = primary.root_key.as_ref().unwrap();
+            let wrong_seed = [0x99u8; 32];
+            v.device.wrapped_signing_key = encrypt(
+                root,
+                &v.device.key_nonce,
+                &sealed_device_key_aad(&v.vault_id, &v.device.device_id, &v.device.public_key),
+                &wrong_seed,
+            )
+            .unwrap();
+            assert!(matches!(v.unlock("snap-pw-1"), Err(Error::Crypto)));
+        }
+        assert!(matches!(
+            try_tampered_unlock(&|v| v.recipient_wrapper.wrapped_key[0] ^= 1),
+            Error::InvalidCredentials
+        ));
+        assert!(matches!(
+            try_tampered_unlock(&|v| {
+                v.authorized_rows.values_mut().next().unwrap().auth_mac[0] ^= 1;
+            }),
+            Error::Crypto
+        ));
+        assert!(matches!(
+            try_tampered_unlock(&|v| {
+                v.revoked_rows.values_mut().next().unwrap().rev_mac[0] ^= 1;
+            }),
+            Error::Crypto
+        ));
+        assert!(matches!(
+            try_tampered_unlock(&|v| {
+                v.wrapped_epoch_keys
+                    .values_mut()
+                    .next()
+                    .unwrap()
+                    .wrapped_key[0] ^= 1;
+            }),
+            Error::InvalidCredentials
+        ));
+        assert!(matches!(
+            try_tampered_unlock(&|v| {
+                v.current_epoch = 42;
+            }),
+            Error::MissingEpochKey
+        ));
+    }
+
+    #[test]
+    fn item_crud_conflicts_history_search_trash_health_and_confirm_import() {
+        let (mut dev_a, _) = StandaloneVault::create("crud-pw").unwrap();
+        let pending_b = PendingDevice::generate();
+        dev_a
+            .authorize_device(pending_b.device_id(), pending_b.public_key())
+            .unwrap();
+        let mut dev_b =
+            StandaloneVault::join(pending_b, make_enrollment(&dev_a, None), "crud-b").unwrap();
+
+        // put duplicate, reserved ID, and sign_and_seal_revision boundary checks.
+        let mut login = Item::new("Acme Corp");
+        login.username = "user@acme.test".into();
+        login.password = "weak".into();
+        login.url = "https://acme.test/login".into();
+        login.tags = vec!["work".into(), "urgent".into()];
+        let r1 = dev_a.put(login.clone(), 1_765_000_000).unwrap();
+        assert!(matches!(
+            dev_a.put(login.clone(), 1_765_000_001),
+            Err(Error::AlreadyExists)
+        ));
+        assert!(matches!(
+            dev_a.sign_and_seal_revision("", Vec::new(), b"{}", false),
+            Err(Error::InvalidItem(_))
+        ));
+        let too_many_parents: Vec<String> =
+            (0..=MAX_PARENTS).map(|i| format!("{i:064x}")).collect();
+        assert!(matches!(
+            dev_a.sign_and_seal_revision("id", too_many_parents, b"{}", false),
+            Err(Error::InvalidParent)
+        ));
+
+        // get / delete / update / resolve / dismiss_deleted error paths.
+        assert!(matches!(dev_a.get(BACKUPS_ID), Err(Error::NotFound)));
+        assert!(matches!(dev_a.get("missing-id"), Err(Error::NotFound)));
+        assert!(matches!(dev_a.versions("missing-id"), Err(Error::NotFound)));
+        assert!(matches!(
+            dev_a.delete(BACKUPS_ID, &r1.revision, 10),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            dev_a.delete(&login.id, "wrong-rev", 10),
+            Err(Error::Conflict { .. })
+        ));
+        assert!(matches!(
+            dev_a.update(login.clone(), "wrong-rev", 10),
+            Err(Error::Conflict { .. })
+        ));
+        let mut ghost = Item::new("Ghost");
+        ghost.id = "does-not-exist".into();
+        assert!(matches!(
+            dev_a.update(ghost, "rev", 10),
+            Err(Error::NotFound)
+        ));
+
+        // Replicate r1 to dev_b, create concurrent edits on dev_a and dev_b (with same saved_at to hit carried saved_at!).
+        let r1_enc = dev_a.revisions_by_id(std::slice::from_ref(&r1.revision))[0].clone();
+        dev_b.apply_encrypted_revision(r1_enc).unwrap();
+
+        let mut edit_a = login.clone();
+        edit_a.password = "alpha-pass-123".into();
+        let ra = dev_a.update(edit_a, &r1.revision, 1_765_000_050).unwrap();
+
+        let mut edit_b = login.clone();
+        edit_b.password = "beta-pass-456".into();
+        // Same timestamp as r1 from a different device -> exercises carried `saved_at = None` in history().
+        let rb = dev_b.update(edit_b, &r1.revision, 1_765_000_000).unwrap();
+
+        let rb_enc = dev_b.revisions_by_id(std::slice::from_ref(&rb.revision))[0].clone();
+        dev_a.apply_encrypted_revision(rb_enc).unwrap();
+
+        // Now login has 2 concurrent heads!
+        let conflicted = dev_a.get(&login.id).unwrap();
+        assert!(conflicted.conflict);
+        let versions = dev_a.versions(&login.id).unwrap();
+        assert_eq!(versions.len(), 2);
+        let history = dev_a.history(&login.id).unwrap();
+        assert_eq!(history.len(), 3);
+        assert!(history
+            .iter()
+            .any(|h| h.revision == rb.revision && h.saved_at.is_none()));
+        assert!(history.iter().any(|h| !h.changed.is_empty()));
+
+        // update / delete / dismiss_deleted refused while conflicted or live.
+        assert!(matches!(
+            dev_a.update(login.clone(), &ra.revision, 1_765_000_060),
+            Err(Error::Unresolved)
+        ));
+        assert!(matches!(
+            dev_a.delete(&login.id, &ra.revision, 1_765_000_060),
+            Err(Error::Unresolved)
+        ));
+        assert!(matches!(
+            dev_a.dismiss_deleted(&login.id, std::slice::from_ref(&ra.revision), 1_765_000_060),
+            Err(Error::InvalidItem(_))
+        ));
+
+        // resolve error branches: empty heads, reserved ID, item ID mismatch, conflict heads.
+        assert!(matches!(
+            dev_a.resolve(BACKUPS_ID, std::slice::from_ref(&ra.revision), None, 10),
+            Err(Error::InvalidParent)
+        ));
+        assert!(matches!(
+            dev_a.resolve(&login.id, &[], None, 10),
+            Err(Error::InvalidParent)
+        ));
+        assert!(matches!(
+            dev_a.resolve(
+                &login.id,
+                std::slice::from_ref(&ra.revision),
+                Some(Item::new("Wrong ID")),
+                10
+            ),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            dev_a.resolve(
+                &login.id,
+                &[ra.revision.clone(), "bad-head".into()],
+                None,
+                10
+            ),
+            Err(Error::Conflict { .. })
+        ));
+
+        // Resolve conflict by writing a tombstone (replacement = None), then chain another tombstone!
+        let t1 = dev_a
+            .resolve(
+                &login.id,
+                &[ra.revision.clone(), rb.revision.clone()],
+                None,
+                1_765_000_070,
+            )
+            .unwrap();
+        assert!(matches!(dev_a.get(&login.id), Err(Error::NotFound)));
+        assert!(matches!(
+            dev_a.update(login.clone(), &t1.revision, 1_765_000_075),
+            Err(Error::NotFound)
+        ));
+        // Second tombstone on top of t1 exercises walking tombstone parents in deleted_items().
+        let t2 = dev_a
+            .resolve(
+                &login.id,
+                std::slice::from_ref(&t1.revision),
+                None,
+                1_765_000_080,
+            )
+            .unwrap();
+        assert_eq!(dev_a.deleted_items().unwrap().len(), 1);
+
+        // restore error on tombstone revision or wrong item_id.
+        assert!(matches!(
+            dev_a.restore(
+                &login.id,
+                &t2.revision,
+                std::slice::from_ref(&t2.revision),
+                1_765_000_085
+            ),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            dev_a.dismiss_deleted(
+                BACKUPS_ID,
+                std::slice::from_ref(&t2.revision),
+                1_765_000_085
+            ),
+            Err(Error::InvalidParent)
+        ));
+        assert!(matches!(
+            dev_a.dismiss_deleted(&login.id, &["stale-head".into()], 1_765_000_085),
+            Err(Error::Conflict { .. })
+        ));
+
+        // Add a reserved-ID tombstone (`BACKUPS_ID`) to verify list() and deleted_items() skip it.
+        let reserved_rev = dev_a
+            .sign_and_seal_revision(
+                BACKUPS_ID,
+                Vec::new(),
+                &tombstone_plaintext(100, false),
+                true,
+            )
+            .unwrap();
+        dev_a.store_accepted_revision(reserved_rev);
+
+        // empty_trash dismisses the deleted login while ignoring reserved IDs.
+        assert_eq!(dev_a.empty_trash(1_765_000_090).unwrap(), 1);
+        assert!(dev_a.deleted_items().unwrap().is_empty());
+
+        // Search across title, username, URL, tags, empty query + password_health + TOTP missing.
+        let mut l1 = Item::new("GitLab");
+        l1.username = "devops@corp.test".into();
+        l1.password = "reused123".into();
+        l1.url = "https://gitlab.corp.test".into();
+        l1.tags = vec!["infra".into()];
+        let l1_info = dev_a.put(l1, 200).unwrap();
+        let mut l2 = Item::new("Jenkins");
+        l2.username = "ci@corp.test".into();
+        l2.password = "reused123".into();
+        l2.url = "https://ci.corp.test".into();
+        dev_a.put(l2, 201).unwrap();
+
+        assert_eq!(dev_a.search("").unwrap().len(), 2);
+        assert_eq!(dev_a.search("gitlab").unwrap().len(), 1);
+        assert_eq!(dev_a.search("devops@corp").unwrap().len(), 1);
+        assert_eq!(dev_a.search("ci.corp.test").unwrap().len(), 1);
+        assert_eq!(dev_a.search("INFRA").unwrap().len(), 1);
+        assert!(dev_a.search("no-such-match").unwrap().is_empty());
+
+        let health = dev_a.password_health().unwrap();
+        assert!(!health.weak.is_empty() || !health.reused.is_empty());
+        assert!(matches!(
+            dev_a.item_totp_with_ttl(&l1_info.item_id, 200),
+            Err(Error::InvalidItem(_))
+        ));
+
+        // confirm_import: zero confirmation_id, duplicate IDs, and valid preview.
+        let invalid_preview = ImportPreview {
+            items: vec![Item::new("X")],
+            warnings: Vec::new(),
+            confirmation_id: [0u8; 16],
+        };
+        assert!(matches!(
+            dev_a.confirm_import(invalid_preview, 300),
+            Err(Error::InvalidImport(_))
+        ));
+        let dup_item = Item::new("Dup");
+        let dup_preview = ImportPreview {
+            items: vec![dup_item.clone(), dup_item],
+            warnings: Vec::new(),
+            confirmation_id: [1u8; 16],
+        };
+        assert!(matches!(
+            dev_a.confirm_import(dup_preview, 300),
+            Err(Error::AlreadyExists)
+        ));
+        let csv = b"name,url,username,password\nImported,https://imp.test,u,p\n";
+        let preview = crate::preview_import(crate::ImportFormat::ChromeCsv, csv).unwrap();
+        let imported = dev_a.confirm_import(preview, 300).unwrap();
+        assert_eq!(imported.len(), 1);
+    }
+
+    #[test]
+    fn fill_overrides_cards_identities_and_passkey_edge_cases() {
+        let (mut dev_a, _) = StandaloneVault::create("fill-pw").unwrap();
+        let pending_b = PendingDevice::generate();
+        dev_a
+            .authorize_device(pending_b.device_id(), pending_b.public_key())
+            .unwrap();
+        let mut dev_b =
+            StandaloneVault::join(pending_b, make_enrollment(&dev_a, None), "fill-b").unwrap();
+
+        let origin = Origin::parse("https://app.example.test").unwrap();
+        let other_origin = Origin::parse("https://other.example.test").unwrap();
+
+        // save_new_login with blank title falls back to origin.host().
+        let (login_info, creds) = dev_a
+            .save_new_login("   ", "alice", "pw-1", &origin, 100)
+            .unwrap();
+        assert_eq!(
+            dev_a.get(&login_info.item_id).unwrap().item.title,
+            "app.example.test"
+        );
+        assert_eq!(creds.password, "pw-1");
+
+        // credentials_for_item_override on login vs non-login.
+        let over = dev_a
+            .credentials_for_item_override(&login_info.item_id)
+            .unwrap();
+        assert_eq!(over.password, "pw-1");
+
+        let mut note = Item::new("Note");
+        note.kind = ItemKind::SecureNote;
+        let note_info = dev_a.put(note, 101).unwrap();
+        assert!(matches!(
+            dev_a.credentials_for_item_override(&note_info.item_id),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            dev_a.fill_card(&note_info.item_id),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            dev_a.fill_identity(&note_info.item_id),
+            Err(Error::InvalidItem(_))
+        ));
+
+        // update_login_password: empty pw, wrong origin, valid update.
+        assert!(matches!(
+            dev_a.update_login_password(&login_info.item_id, "", &origin, 102),
+            Err(Error::InvalidItem(_))
+        ));
+        assert!(matches!(
+            dev_a.update_login_password(&login_info.item_id, "pw-2", &other_origin, 102),
+            Err(Error::OriginMismatch)
+        ));
+        let (updated_info, updated_creds) = dev_a
+            .update_login_password(&login_info.item_id, "pw-2", &origin, 102)
+            .unwrap();
+        assert_eq!(updated_creds.password, "pw-2");
+
+        // Card & Identity listing + conflicted card/identity refusal.
+        let mut card_item = Item::new("Corp Card");
+        card_item.kind = ItemKind::Card;
+        card::CardChange {
+            cardholder: Some("Bob".into()),
+            number: Some("4242424242424242".into()),
+            expiry_month: Some("12".into()),
+            expiry_year: Some("2030".into()),
+            security_code: Some("123".into()),
+            brand: None,
+        }
+        .apply_to(&mut card_item);
+        let card_r1 = dev_a.put(card_item.clone(), 103).unwrap();
+        assert_eq!(dev_a.cards().unwrap().len(), 1);
+
+        let mut id_item = Item::new("Profile");
+        id_item.kind = ItemKind::Identity;
+        let mut id_ch = identity::IdentityChange::default();
+        id_ch.first_name = Some("Ada".into());
+        id_ch.middle_name = Some("Augusta".into());
+        id_ch.last_name = Some("Lovelace".into());
+        id_ch.apply_to(&mut id_item);
+        let id_r1 = dev_a.put(id_item.clone(), 104).unwrap();
+        assert_eq!(dev_a.identities().unwrap().len(), 1);
+        assert_eq!(
+            dev_a.fill_identity(&id_r1.item_id).unwrap().full_name,
+            "Ada Augusta Lovelace"
+        );
+
+        // Passkeys: save_passkey_as_login empty title fallback, add_passkey (refuse non-login, accept login),
+        // logins_for_site, holds_passkey, passkeys_for with allowed filter & sort, sign_with_passkey counter bump & errors.
+        let reg1 = passkey::Registering::from_parts(
+            "example.test".into(),
+            b"u1".to_vec(),
+            "zoe@example.test",
+            &[passkey::ES256],
+            vec![],
+            passkey::UserVerification::Preferred,
+        )
+        .unwrap();
+        let mut pk1 = reg1.create(true, 110).unwrap().passkey;
+        pk1.sign_count = 5;
+        let pk1_raw_id =
+            passkey::stored_bytes(&pk1.credential_id, passkey::MAX_CREDENTIAL_ID).unwrap();
+
+        let reg2 = passkey::Registering::from_parts(
+            "example.test".into(),
+            b"u2".to_vec(),
+            "amy@example.test",
+            &[passkey::ES256],
+            vec![],
+            passkey::UserVerification::Preferred,
+        )
+        .unwrap();
+        let pk2 = reg2.create(true, 111).unwrap().passkey;
+
+        assert!(matches!(
+            dev_a.add_passkey(&note_info.item_id, &note_info.revision, pk1.clone(), 112),
+            Err(Error::InvalidItem(_))
+        ));
+        let login_with_pk1 = dev_a
+            .add_passkey(
+                &login_info.item_id,
+                &updated_info.revision,
+                pk1.clone(),
+                112,
+            )
+            .unwrap();
+        let pk2_saved = dev_a.save_passkey_as_login(pk2.clone(), "  ", 113).unwrap();
+        assert_eq!(
+            dev_a.get(&pk2_saved.item_id).unwrap().item.title,
+            "example.test"
+        );
+
+        assert!(!dev_a.logins_for_site("example.test").unwrap().is_empty());
+        assert!(!dev_a.holds_passkey("example.test", &[]).unwrap());
+        assert!(dev_a
+            .holds_passkey("example.test", std::slice::from_ref(&pk1_raw_id))
+            .unwrap());
+        assert!(!dev_a
+            .holds_passkey("example.test", &[vec![0xFF; 8]])
+            .unwrap());
+
+        assert_eq!(dev_a.passkeys_for("example.test", &[]).unwrap().len(), 2);
+        let filtered = dev_a
+            .passkeys_for("example.test", std::slice::from_ref(&pk1_raw_id))
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].passkey.credential_id, pk1.credential_id);
+
+        let hash = [0x42u8; 32];
+        assert!(matches!(
+            dev_a.sign_with_passkey(
+                &login_info.item_id,
+                "missing-cred",
+                "example.test",
+                &hash,
+                passkey::UserVerification::Discouraged,
+                false,
+                120
+            ),
+            Err(Error::NotFound)
+        ));
+        assert!(matches!(
+            dev_a.sign_with_passkey(
+                &login_info.item_id,
+                &pk1.credential_id,
+                "wrong.test",
+                &hash,
+                passkey::UserVerification::Discouraged,
+                false,
+                120
+            ),
+            Err(Error::OriginMismatch)
+        ));
+        let a1 = dev_a
+            .sign_with_passkey(
+                &login_info.item_id,
+                &pk1.credential_id,
+                "example.test",
+                &hash,
+                passkey::UserVerification::Discouraged,
+                false,
+                120,
+            )
+            .unwrap();
+        let a2 = dev_a
+            .sign_with_passkey(
+                &login_info.item_id,
+                &pk1.credential_id,
+                "example.test",
+                &hash,
+                passkey::UserVerification::Discouraged,
+                false,
+                120,
+            )
+            .unwrap();
+        let c1 = u32::from_be_bytes(a1.authenticator_data[33..37].try_into().unwrap());
+        let c2 = u32::from_be_bytes(a2.authenticator_data[33..37].try_into().unwrap());
+        assert!(c2 > c1);
+
+        // Sync base revisions to dev_b and induce conflicts on login (with passkey), card, and identity!
+        for rev in dev_a.encrypted_revisions() {
+            dev_b.apply_encrypted_revision(rev).unwrap();
+        }
+        let mut login_a = dev_a.get(&login_info.item_id).unwrap().item;
+        login_a.password = "conflict-a".into();
+        dev_a
+            .update(login_a, &login_with_pk1.revision, 130)
+            .unwrap();
+        let mut login_b = dev_b.get(&login_info.item_id).unwrap().item;
+        login_b.password = "conflict-b".into();
+        let lb_rev = dev_b
+            .update(login_b, &login_with_pk1.revision, 131)
+            .unwrap();
+        dev_a
+            .apply_encrypted_revision(dev_b.revisions_by_id(&[lb_rev.revision])[0].clone())
+            .unwrap();
+
+        let mut card_a = card_item.clone();
+        card_a.title = "Card A".into();
+        dev_a.update(card_a, &card_r1.revision, 132).unwrap();
+        let mut card_b = card_item;
+        card_b.title = "Card B".into();
+        let cb_rev = dev_b.update(card_b, &card_r1.revision, 133).unwrap();
+        dev_a
+            .apply_encrypted_revision(dev_b.revisions_by_id(&[cb_rev.revision])[0].clone())
+            .unwrap();
+
+        let mut id_a = id_item.clone();
+        id_a.title = "Id A".into();
+        dev_a.update(id_a, &id_r1.revision, 134).unwrap();
+        let mut id_b = id_item;
+        id_b.title = "Id B".into();
+        let ib_rev = dev_b.update(id_b, &id_r1.revision, 135).unwrap();
+        dev_a
+            .apply_encrypted_revision(dev_b.revisions_by_id(&[ib_rev.revision])[0].clone())
+            .unwrap();
+
+        assert!(matches!(
+            dev_a.update_login_password(&login_info.item_id, "pw-3", &origin, 140),
+            Err(Error::Unresolved)
+        ));
+        assert!(matches!(
+            dev_a.fill_card(&card_r1.item_id),
+            Err(Error::Unresolved)
+        ));
+        assert!(matches!(
+            dev_a.fill_identity(&id_r1.item_id),
+            Err(Error::Unresolved)
+        ));
+        // items_with_passkeys scans versions() on conflicted login items too!
+        assert_eq!(dev_a.passkeys_for("example.test", &[]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn backup_v4_restore_with_revoked_quarantine_and_malformed_envelopes() {
+        let (mut vault, recovery) = StandaloneVault::create("bk-pw").unwrap();
+        let rev_peer = PendingDevice::generate();
+        vault
+            .authorize_device(rev_peer.device_id(), rev_peer.public_key())
+            .unwrap();
+        vault.revoke_device(rev_peer.device_id()).unwrap();
+
+        let rogue = PendingDevice::generate();
+        let mut rogue_mat = make_enrollment(&vault, Some(&rogue));
+        rogue_mat.revoked.clear();
+        let mut rogue_vault = StandaloneVault::join(rogue, rogue_mat, "rogue-pw").unwrap();
+        let q_info = rogue_vault.put(Item::new("Held Q"), 50).unwrap();
+        let q_rev = rogue_vault.revisions_by_id(&[q_info.revision])[0].clone();
+        assert!(matches!(
+            vault.apply_encrypted_revision(q_rev),
+            Err(Error::Quarantined)
+        ));
+
+        let i1 = vault.put(Item::new("Live Item"), 51).unwrap();
+        let backup_bytes = vault.export_backup_bytes().unwrap();
+
+        // Valid restore preserves live item, revoked devices, and quarantine.
+        let restored =
+            StandaloneVault::restore_backup_bytes(&backup_bytes, &recovery, "new-pw").unwrap();
+        assert_eq!(restored.get(&i1.item_id).unwrap().item.title, "Live Item");
+        assert_eq!(
+            restored.revoked_devices().unwrap(),
+            vec![rev_peer.device_id()]
+        );
+        assert_eq!(restored.quarantined().unwrap().len(), 1);
+
+        // Envelope error branches.
+        let base_env: BackupEnvelope = serde_json::from_slice(&backup_bytes).unwrap();
+        let try_env = |mutate: &dyn Fn(&mut BackupEnvelope)| {
+            let mut e = BackupEnvelope {
+                magic: base_env.magic.clone(),
+                format_version: base_env.format_version,
+                vault_id: base_env.vault_id.clone(),
+                recovery_nonce: base_env.recovery_nonce.clone(),
+                recovery_wrapped_key: base_env.recovery_wrapped_key.clone(),
+                nonce: base_env.nonce.clone(),
+                ciphertext: base_env.ciphertext.clone(),
+            };
+            mutate(&mut e);
+            let bytes = serde_json::to_vec(&e).unwrap();
+            StandaloneVault::restore_backup_bytes(&bytes, &recovery, "p").unwrap_err()
+        };
+        assert!(matches!(
+            try_env(&|e| e.magic = "NOPE".into()),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            try_env(&|e| e.format_version = 99),
+            Error::UnsupportedVersion(99)
+        ));
+        assert!(matches!(
+            try_env(&|e| e.recovery_wrapped_key = encode(&[0u8; 8])),
+            Error::InvalidBackup(_)
+        ));
+        assert!(matches!(
+            StandaloneVault::restore_backup_bytes(&backup_bytes, &RecoveryKey::generate(), "p"),
+            Err(Error::InvalidCredentials)
+        ));
+
+        // Craft re-encrypted custom inner BackupPayload to test payload validation error branches.
+        let seal_root = vault.root_key.clone().unwrap();
+        let seal_rec_wrap = vault.recovery.clone().unwrap();
+        let seal_vault_id = vault.vault_id;
+        let seal_payload = |payload: &BackupPayload| -> Vec<u8> {
+            let pt = to_zeroizing_json_vec(payload).unwrap();
+            let nonce = random_array::<NONCE_LEN>();
+            let rec_nonce_s = encode(&seal_rec_wrap.nonce);
+            let rec_wrap_s = encode(&seal_rec_wrap.wrapped_key);
+            let aad = backup_aad(&seal_vault_id, &rec_nonce_s, &rec_wrap_s);
+            let ct = encrypt(&seal_root, &nonce, &aad, &pt).unwrap();
+            serde_json::to_vec(&BackupEnvelope {
+                magic: "OSM-BACKUP".into(),
+                format_version: BACKUP_FORMAT_VERSION,
+                vault_id: encode(&seal_vault_id),
+                recovery_nonce: rec_nonce_s,
+                recovery_wrapped_key: rec_wrap_s,
+                nonce: encode(&nonce),
+                ciphertext: encode(&ct),
+            })
+            .unwrap()
+        };
+
+        let make_base_payload = |v: &StandaloneVault| BackupPayload {
+            current_epoch: 1,
+            write_fence: Some(1),
+            epoch_keys: v
+                .epoch_keys()
+                .unwrap()
+                .into_iter()
+                .map(|(epoch, key)| EpochKeyRecord { epoch, key: *key })
+                .collect(),
+            devices: v
+                .authorized_devices()
+                .unwrap()
+                .into_iter()
+                .map(|(device_id, public_key)| DeviceRecord {
+                    device_id,
+                    public_key,
+                })
+                .collect(),
+            revisions: v.encrypted_revisions(),
+            quarantine: Vec::new(),
+            revoked: Vec::new(),
+        };
+
+        // Revoked device not in devices list.
+        let mut p_bad_rev = make_base_payload(&vault);
+        p_bad_rev.revoked.push([0xEE; DEVICE_ID_LEN]);
+        assert!(matches!(
+            StandaloneVault::restore_backup_bytes(&seal_payload(&p_bad_rev), &recovery, "p"),
+            Err(Error::InvalidBackup(msg)) if msg.contains("revoked author")
+        ));
+
+        // Invalid epoch key (epoch 0).
+        let mut p_bad_ek = make_base_payload(&vault);
+        p_bad_ek.epoch_keys.push(EpochKeyRecord {
+            epoch: 0,
+            key: [1u8; KEY_LEN],
+        });
+        assert!(matches!(
+            StandaloneVault::restore_backup_bytes(&seal_payload(&p_bad_ek), &recovery, "p"),
+            Err(Error::InvalidBackup(msg)) if msg.contains("invalid epoch key")
+        ));
+
+        // Missing current epoch key.
+        let mut p_no_cur = make_base_payload(&vault);
+        p_no_cur.epoch_keys.clear();
+        assert!(matches!(
+            StandaloneVault::restore_backup_bytes(&seal_payload(&p_no_cur), &recovery, "p"),
+            Err(Error::InvalidBackup(msg)) if msg.contains("missing current epoch key")
+        ));
+
+        // Revision epoch > MAX_EPOCH.
+        let mut p_huge_ep = make_base_payload(&vault);
+        p_huge_ep.revisions[0].key_epoch = MAX_EPOCH + 1;
+        assert!(matches!(
+            StandaloneVault::restore_backup_bytes(&seal_payload(&p_huge_ep), &recovery, "p"),
+            Err(Error::InvalidBackup(msg)) if msg.contains("invalid revision epoch")
+        ));
+
+        // Cross-item parent revision in backup.
+        let i2 = vault.put(Item::new("Other Item"), 52).unwrap();
+        let cross_rev = vault
+            .sign_and_seal_revision(&i2.item_id, vec![i1.revision.clone()], b"{}", true)
+            .unwrap();
+        let mut p_cross = make_base_payload(&vault);
+        p_cross.revisions.push(cross_rev);
+        assert!(matches!(
+            StandaloneVault::restore_backup_bytes(&seal_payload(&p_cross), &recovery, "p"),
+            Err(Error::InvalidBackup(msg)) if msg.contains("cross-item parent")
+        ));
+    }
+
+    #[test]
+    fn sync_quarantine_staging_control_plane_and_epoch_management() {
+        let (mut primary, _) = StandaloneVault::create("sync-pw").unwrap();
+
+        // Authorize device: valid, idempotent same key, error different key.
+        let peer_a = PendingDevice::generate();
+        primary
+            .authorize_device(peer_a.device_id(), peer_a.public_key())
+            .unwrap();
+        primary
+            .authorize_device(peer_a.device_id(), peer_a.public_key())
+            .unwrap();
+        let peer_other_key = PendingDevice::generate();
+        assert!(matches!(
+            primary.authorize_device(peer_a.device_id(), peer_other_key.public_key()),
+            Err(Error::InvalidDevice(_))
+        ));
+
+        // Revoke device: unknown -> Err, first -> true, second -> false.
+        assert!(matches!(
+            primary.revoke_device([0xFA; DEVICE_ID_LEN]),
+            Err(Error::InvalidDevice(_))
+        ));
+        assert!(primary.revoke_device(peer_a.device_id()).unwrap());
+        assert!(!primary.revoke_device(peer_a.device_id()).unwrap());
+
+        // Epoch management: install, idempotent, conflict, activate, write fence, checks.
+        let ep1_key = primary.epoch_keys().unwrap()[0].1.clone();
+        assert!(matches!(
+            primary.install_epoch_key(0, &ep1_key),
+            Err(Error::Crypto)
+        ));
+        primary.install_epoch_key(1, &ep1_key).unwrap();
+        assert!(matches!(
+            primary.install_epoch_key(1, &[0xAB; KEY_LEN]),
+            Err(Error::Crypto)
+        ));
+        let ep2_key = [0x22u8; KEY_LEN];
+        primary.install_epoch_key(2, &ep2_key).unwrap();
+        assert!(matches!(
+            primary.activate_epoch(99),
+            Err(Error::MissingEpochKey)
+        ));
+        primary.activate_epoch(2).unwrap();
+        assert!(matches!(
+            primary.activate_epoch(1),
+            Err(Error::MissingEpochKey)
+        ));
+        assert_eq!(primary.current_epoch(), 2);
+
+        let check2 = primary.epoch_key_check_for(2).unwrap();
+        assert_eq!(check2, epoch_key_check(&primary.vault_id(), 2, &ep2_key));
+        assert!(matches!(
+            primary.epoch_key_check_for(99),
+            Err(Error::MissingEpochKey)
+        ));
+
+        // Signing & recipient_secret hooks.
+        let _rcpt = primary.recipient_secret().unwrap();
+        let sig_p = primary.sign_pairing(b"pair-msg").unwrap();
+        verify_pairing_signature(&primary.device_public_key(), b"pair-msg", &sig_p).unwrap();
+        let sig_c = primary.sign_control(b"ctrl-msg").unwrap();
+        assert_eq!(sig_c.len(), SIGNATURE_LEN);
+
+        // Write fence ahead of current_epoch refuses local writes with EpochPending.
+        assert!(matches!(primary.raise_write_fence(0), Err(Error::Crypto)));
+        primary.raise_write_fence(3).unwrap();
+        assert!(matches!(
+            primary.put(Item::new("Blocked"), 10),
+            Err(Error::EpochPending)
+        ));
+        primary.install_epoch_key(3, &[0x33u8; KEY_LEN]).unwrap();
+        primary.activate_epoch(3).unwrap();
+
+        // Sync, staging, quarantine, and retry_quarantined full flow.
+        let item_root = Item::new("Root Item");
+        let r_root = primary.put(item_root.clone(), 20).unwrap();
+        let item_other = Item::new("Other Item");
+        let r_other = primary.put(item_other, 21).unwrap();
+
+        // Duplicate apply_encrypted_revision returns Ok immediately.
+        let root_enc = primary.revisions_by_id(std::slice::from_ref(&r_root.revision))[0].clone();
+        assert_eq!(
+            primary
+                .apply_encrypted_revision(root_enc.clone())
+                .unwrap()
+                .revision,
+            r_root.revision
+        );
+        // Missing parent & cross-item parent errors.
+        let missing_parent_id = "ab".repeat(32);
+        let orphan_rev = primary
+            .sign_and_seal_revision(
+                &r_root.item_id,
+                vec![missing_parent_id.clone()],
+                b"{}",
+                true,
+            )
+            .unwrap();
+        assert!(matches!(
+            primary.apply_encrypted_revision(orphan_rev.clone()),
+            Err(Error::MissingParent)
+        ));
+        let cross_parent_rev = primary
+            .sign_and_seal_revision(&r_other.item_id, vec![r_root.revision.clone()], b"{}", true)
+            .unwrap();
+        assert!(matches!(
+            primary.apply_encrypted_revision(cross_parent_rev),
+            Err(Error::InvalidParent)
+        ));
+
+        // Create unauthorized peer B that holds epoch keys -> its revisions get quarantined!
+        let peer_b = PendingDevice::generate();
+        let mut mat_b = make_enrollment(&primary, Some(&peer_b));
+        mat_b.revoked.clear();
+        let mut peer_b_vault = StandaloneVault::join(peer_b, mat_b, "b-pw").unwrap();
+        let b_item = Item::new("From Peer B");
+        let b_r1 = peer_b_vault.put(b_item.clone(), 30).unwrap();
+        let b_r2 = peer_b_vault.delete(&b_item.id, &b_r1.revision, 31).unwrap();
+        let b_rev1 = peer_b_vault.revisions_by_id(std::slice::from_ref(&b_r1.revision))[0].clone();
+        let b_rev2 = peer_b_vault.revisions_by_id(std::slice::from_ref(&b_r2.revision))[0].clone();
+
+        // Tampered signature revision from authorized device -> rejected during process_staged.
+        let mut bad_sig_rev = primary
+            .sign_and_seal_revision("bad-sig-item", Vec::new(), b"{}", true)
+            .unwrap();
+        bad_sig_rev.signature[0] ^= 0xFF;
+
+        // Stage: duplicate, valid quarantined, orphan (missing parent), bad signature.
+        assert_eq!(
+            primary.stage_revision(root_enc).unwrap(),
+            StageOutcome::Duplicate
+        );
+        assert_eq!(
+            primary.stage_revision(b_rev1.clone()).unwrap(),
+            StageOutcome::Staged
+        );
+        assert_eq!(
+            primary.stage_revision(b_rev1.clone()).unwrap(),
+            StageOutcome::Duplicate
+        );
+        assert_eq!(
+            primary.stage_revision(orphan_rev.clone()).unwrap(),
+            StageOutcome::Staged
+        );
+        assert_eq!(
+            primary.stage_revision(bad_sig_rev).unwrap(),
+            StageOutcome::Staged
+        );
+        assert_eq!(primary.staged_count(), 3);
+        assert_eq!(primary.staged_missing_parents(), vec![missing_parent_id]);
+
+        let report = primary.process_staged().unwrap();
+        assert_eq!(report.quarantined, 1);
+        assert_eq!(report.pending, 1);
+        assert_eq!(report.rejected, 1);
+        assert!(report.first_rejection.is_some());
+        assert_eq!(primary.staged_count(), 1);
+
+        // Sync v2 inventory helpers: revision_ids, stored_revision_sizes, held_revision_ids.
+        let rev_ids = primary.revision_ids();
+        assert_eq!(rev_ids.len(), 2);
+        let raw_id = decode_hex_32(&rev_ids[0]).unwrap();
+        let sizes = primary.stored_revision_sizes(&[raw_id, raw_id, [0x00; 32]]);
+        assert_eq!(sizes.len(), 1);
+        let held = primary.held_revision_ids();
+        assert_eq!(held.len(), 4);
+
+        // Quarantine inspection and retry_quarantined:
+        // 1) Before authorizing peer_b -> retry_quarantined applies 0 and keeps b_rev1.
+        let q_list = primary.quarantined().unwrap();
+        assert_eq!(q_list.len(), 1);
+        assert!(!q_list[0].known_author);
+        assert!(q_list[0].item.is_some());
+        assert_eq!(primary.retry_quarantined().unwrap(), 0);
+
+        // Also quarantine a tombstone with no parent.
+        let b_tomb = peer_b_vault
+            .sign_and_seal_revision(
+                "tomb-only",
+                Vec::new(),
+                &tombstone_plaintext(32, false),
+                true,
+            )
+            .unwrap();
+        assert!(matches!(
+            primary.apply_encrypted_revision(b_tomb),
+            Err(Error::Quarantined)
+        ));
+        let q_list2 = primary.quarantined().unwrap();
+        assert_eq!(q_list2.len(), 2);
+        assert!(q_list2.iter().any(|q| q.item.is_none()));
+
+        // 2) Authorize peer_b -> retry_quarantined applies both b_rev1 and b_tomb!
+        primary
+            .authorize_device(peer_b_vault.device_id(), peer_b_vault.device_public_key())
+            .unwrap();
+        assert_eq!(primary.retry_quarantined().unwrap(), 2);
+        assert!(primary.quarantined().unwrap().is_empty());
+        assert_eq!(primary.get(&b_item.id).unwrap().item.title, "From Peer B");
+
+        // 3) Retry quarantined with an invalid-signature held revision returns Err and preserves remaining.
+        let mut corrupt_held = b_rev2;
+        corrupt_held.signature[0] ^= 0xFF;
+        let cid = corrupt_held.revision_id();
+        primary
+            .quarantine_index
+            .insert(cid, primary.quarantine.len());
+        primary.quarantine.push(corrupt_held);
+        assert!(matches!(
+            primary.retry_quarantined(),
+            Err(Error::InvalidSignature)
+        ));
+        assert_eq!(primary.quarantine.len(), 1);
+    }
 }

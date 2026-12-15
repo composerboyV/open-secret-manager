@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Fuzzes the ADR-0003 2-of-2 update verifier: release manifests, detached
 //! hybrid Ed25519 + ML-DSA-65 signature envelopes, Sigstore v0.3 bundles, and

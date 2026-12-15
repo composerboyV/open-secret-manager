@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // The vault core's passkeys, checked by a verifier it shares no code with:
 // the frozen registration and sign-in in the core's vectors

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the browser extension, the native messaging host, and the desktop
 //! session say to each other when the owner asks for a login or, since

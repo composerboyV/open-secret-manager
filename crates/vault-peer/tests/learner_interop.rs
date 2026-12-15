@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! End-to-end native interop tests for Track 2 non-voting Raft learner
 //! enrollment, hybrid `OSK2` epoch-key unwrapping, bidirectional Sync v2,

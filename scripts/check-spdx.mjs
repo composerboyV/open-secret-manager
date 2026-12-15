@@ -1,7 +1,10 @@
 #!/usr/bin/env node
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
-// Verifies that every first-party source file carries the project's
-// `SPDX-License-Identifier: GPL-3.0-only` header (OpenSSF Gold criterion).
+// Verifies that every first-party source file carries both the project's
+// per-file copyright notice (`SPDX-FileCopyrightText`) and license header
+// (`SPDX-License-Identifier: GPL-3.0-only`) (OpenSSF Gold criteria
+// `copyright_per_file` and `license_per_file`).
 // Run `node scripts/check-spdx.mjs --fix` to insert missing headers.
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +14,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fix = process.argv.includes("--fix");
 
-const EXPECTED = "SPDX-License-Identifier: GPL-3.0-only";
+const EXPECTED_COPYRIGHT = "SPDX-FileCopyrightText: 2026 Open Secret Manager contributors";
+const EXPECTED_LICENSE = "SPDX-License-Identifier: GPL-3.0-only";
 const EXT_COMMENT = new Map([
   [".rs", "//"],
   [".ts", "//"],
@@ -60,7 +64,8 @@ function walk(dir, out = []) {
 }
 
 const files = walk(root).sort();
-const missing = [];
+const missingCopyright = [];
+const missingLicense = [];
 let fixed = 0;
 
 for (const file of files) {
@@ -68,38 +73,52 @@ for (const file of files) {
   const prefix = EXT_COMMENT.get(ext);
   const raw = readFileSync(file, "utf8");
   const lines = raw.split(/\r?\n/);
-  const head = lines.slice(0, 5);
-  if (head.some((line) => line.includes(EXPECTED))) {
+  const head = lines.slice(0, 6);
+  const hasCopyright = head.some((line) => line.includes("SPDX-FileCopyrightText:"));
+  const hasLicense = head.some((line) => line.includes(EXPECTED_LICENSE));
+  if (hasCopyright && hasLicense) {
     continue;
   }
   const rel = path.relative(root, file);
   if (!fix) {
-    missing.push(rel);
+    if (!hasCopyright) missingCopyright.push(rel);
+    if (!hasLicense) missingLicense.push(rel);
     continue;
   }
   const eol = raw.includes("\r\n") ? "\r\n" : "\n";
-  const header = `${prefix} ${EXPECTED}`;
+  const toInsert = [];
+  if (!hasCopyright) toInsert.push(`${prefix} ${EXPECTED_COPYRIGHT}`);
+  if (!hasLicense) toInsert.push(`${prefix} ${EXPECTED_LICENSE}`);
+  const headerBlock = toInsert.join(eol);
   let updated;
   if (lines[0].startsWith("#!")) {
     const rest = raw.slice(lines[0].length);
     const afterEol = rest.startsWith("\r\n") ? rest.slice(2) : rest.startsWith("\n") ? rest.slice(1) : rest;
-    updated = `${lines[0]}${eol}${header}${eol}${afterEol}`;
+    updated = `${lines[0]}${eol}${headerBlock}${eol}${afterEol}`;
   } else {
-    updated = `${header}${eol}${raw}`;
+    updated = `${headerBlock}${eol}${raw}`;
   }
   writeFileSync(file, updated, "utf8");
   fixed += 1;
 }
 
 if (fix) {
-  console.log(`Added SPDX header to ${fixed} files (${files.length} checked).`);
-} else if (missing.length > 0) {
-  console.error(`Missing '${EXPECTED}' in ${missing.length} file(s):`);
-  for (const rel of missing) {
-    console.error(`  ${rel}`);
+  console.log(`Added missing SPDX headers to ${fixed} files (${files.length} checked).`);
+} else if (missingCopyright.length > 0 || missingLicense.length > 0) {
+  if (missingCopyright.length > 0) {
+    console.error(`Missing 'SPDX-FileCopyrightText:' in ${missingCopyright.length} file(s):`);
+    for (const rel of missingCopyright) {
+      console.error(`  ${rel}`);
+    }
+  }
+  if (missingLicense.length > 0) {
+    console.error(`Missing '${EXPECTED_LICENSE}' in ${missingLicense.length} file(s):`);
+    for (const rel of missingLicense) {
+      console.error(`  ${rel}`);
+    }
   }
   console.error("Run 'node scripts/check-spdx.mjs --fix' to add them.");
   process.exit(1);
 } else {
-  console.log(`SPDX license headers verified across ${files.length} source files.`);
+  console.log(`SPDX copyright and license headers verified across ${files.length} source files.`);
 }

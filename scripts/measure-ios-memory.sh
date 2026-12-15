@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Measures how much memory the iOS app and its AutoFill extension use when
 # they unlock a vault made at the real password-hashing cost (Argon2id,

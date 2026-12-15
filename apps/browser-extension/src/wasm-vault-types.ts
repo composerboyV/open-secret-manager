@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // TypeScript definitions matching the wasm-bindgen exports of
 // `crates/wasm-vault/src/lib.rs` so the extension typechecks and tests even

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! WebSocket (`ws://` behind a TLS-terminating reverse proxy such as Fly.io or
 //! Caddy) adapter for `osm-relay`.

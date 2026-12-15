@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // The extension's background: it acts only when the owner presses its
 // toolbar button on a page. It then asks the desktop app, through the

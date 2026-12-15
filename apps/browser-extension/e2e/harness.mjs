@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What the browser tests share: a scratch home folder with a vault and the
 // stand-in for the desktop app, test pages served over https under made-up

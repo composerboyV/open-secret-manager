@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Post-quantum hybrid TLS 1.3 key exchange (`X25519MLKEM768`, RFC 10024).
 //!

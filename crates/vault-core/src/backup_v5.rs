@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Streaming single-file encrypted backup container (`OSM-BACKUP` v5, ADR-0004).
 //!
@@ -872,4 +873,698 @@ fn read_exact_len(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<()>
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachment::encrypt_chunk;
+    use std::io::Cursor;
+
+    fn sample_payload() -> BackupPayload {
+        BackupPayload {
+            current_epoch: 1,
+            write_fence: Some(1),
+            epoch_keys: Vec::new(),
+            devices: Vec::new(),
+            revisions: Vec::new(),
+            quarantine: Vec::new(),
+            revoked: Vec::new(),
+        }
+    }
+
+    fn make_attachment(
+        vault_id: &[u8; 32],
+        id_byte: u8,
+        plain_chunks: &[&[u8]],
+    ) -> (
+        String,
+        [u8; ATTACHMENT_ID_LEN],
+        AttachmentDescriptor,
+        Vec<Vec<u8>>,
+    ) {
+        let id_bytes = [id_byte; ATTACHMENT_ID_LEN];
+        let id = hex_encode(&id_bytes);
+        let k_att = [id_byte.wrapping_add(0x31); KEY_LEN];
+        let chunk_count = plain_chunks.len() as u64;
+        let plaintext_size: u64 = plain_chunks.iter().map(|c| c.len() as u64).sum();
+        let mut hasher = new_blob_digest_hasher(chunk_count);
+        let mut cts = Vec::with_capacity(plain_chunks.len());
+        for (idx, chunk) in plain_chunks.iter().enumerate() {
+            let ct =
+                encrypt_chunk(&k_att, vault_id, &id_bytes, idx as u64, chunk_count, chunk).unwrap();
+            hasher.update(&ct);
+            cts.push(ct);
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        let desc = AttachmentDescriptor {
+            id: id.clone(),
+            filename: format!("file-{id_byte}.bin"),
+            mime_type: Some("application/octet-stream".into()),
+            plaintext_size,
+            chunk_size: ATTACHMENT_CHUNK_SIZE as u32,
+            chunk_count,
+            ciphertext_sha256: hex_encode(&digest),
+            key: AttachmentDescriptor::encode_key(&k_att),
+            created_at: 1_765_000_000,
+            unknown_fields: BTreeMap::new(),
+        };
+        (id, id_bytes, desc, cts)
+    }
+
+    fn build_header_and_sealer(
+        root_key: &[u8; KEY_LEN],
+        vault_id: &[u8; 32],
+    ) -> (BackupV5Header, [u8; BACKUP_V5_HEADER_LEN], SecretKey) {
+        let header = BackupV5Header {
+            vault_id: *vault_id,
+            recovery_nonce: [0x11; NONCE_LEN],
+            recovery_wrapped_key: [0x22; KEY_LEN + 16],
+            backup_salt: [0x33; 32],
+        };
+        let header_bytes = header.encode();
+        let frame_key = derive_frame_key(root_key, vault_id, &header.backup_salt).unwrap();
+        (header, header_bytes, frame_key)
+    }
+
+    fn encode_attachment_frame(
+        id_bytes: &[u8; ATTACHMENT_ID_LEN],
+        chunk_index: u64,
+        chunk_count: u64,
+        ct: &[u8],
+    ) -> Vec<u8> {
+        let mut plain = Vec::with_capacity(ATTACHMENT_FRAME_META_LEN + ct.len());
+        plain.extend_from_slice(id_bytes);
+        plain.extend_from_slice(&chunk_index.to_be_bytes());
+        plain.extend_from_slice(&chunk_count.to_be_bytes());
+        plain.extend_from_slice(ct);
+        plain
+    }
+
+    #[test]
+    fn header_decode_and_is_backup_v5_edge_cases() {
+        let mut raw = [0u8; BACKUP_V5_HEADER_LEN];
+        raw[..12].copy_from_slice(b"BAD-MAGIC!\0\0");
+        assert!(matches!(
+            BackupV5Header::decode(&raw),
+            Err(Error::InvalidBackup(msg)) if msg.contains("magic")
+        ));
+
+        raw[..12].copy_from_slice(BACKUP_V5_MAGIC);
+        raw[12..16].copy_from_slice(&99u32.to_be_bytes());
+        assert!(matches!(
+            BackupV5Header::decode(&raw),
+            Err(Error::UnsupportedVersion(99))
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let short_path = dir.path().join("short.osmbackup");
+        std::fs::write(&short_path, b"OSM").unwrap();
+        assert!(!is_backup_v5(&short_path).unwrap());
+
+        let v5_path = dir.path().join("v5.osmbackup");
+        std::fs::write(&v5_path, BACKUP_V5_MAGIC).unwrap();
+        assert!(is_backup_v5(&v5_path).unwrap());
+    }
+
+    #[test]
+    fn write_backup_v5_validates_recovery_wrap_skips_missing_and_rejects_bad_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::for_vault(&dir.path().join("vault.sqlite3"));
+        let root_key = [0xAA; KEY_LEN];
+        let vault_id = [0xBB; 32];
+        let recovery_nonce = [0xCC; NONCE_LEN];
+        let payload = sample_payload();
+
+        // Invalid recovery wrapping length.
+        let mut out = Vec::new();
+        assert!(matches!(
+            write_backup_v5(
+                &mut out,
+                &root_key,
+                &vault_id,
+                &recovery_nonce,
+                &[0u8; 10],
+                &payload,
+                &BTreeMap::new(),
+                &store,
+            ),
+            Err(Error::InvalidBackup(msg)) if msg.contains("recovery wrapping")
+        ));
+
+        // Descriptor absent from local BlobStore is skipped cleanly.
+        let (missing_id, _, missing_desc, _) = make_attachment(&vault_id, 0x01, &[b"hello"]);
+        let mut attachments = BTreeMap::new();
+        attachments.insert(missing_id, missing_desc);
+        let mut out = Vec::new();
+        write_backup_v5(
+            &mut out,
+            &root_key,
+            &vault_id,
+            &recovery_nonce,
+            &[0xDD; KEY_LEN + 16],
+            &payload,
+            &attachments,
+            &store,
+        )
+        .unwrap();
+        let mut reader =
+            BackupV5Reader::open(Cursor::new(&out), |_| Ok(Zeroizing::new(root_key))).unwrap();
+        let _ = reader.read_vault_payload().unwrap();
+        let (count, staged) = reader
+            .finish_attachments_and_footer(&attachments, None)
+            .unwrap();
+        assert_eq!(count, 0);
+        assert!(staged.is_empty());
+
+        // Local blob with mismatched chunk count vs descriptor.
+        let (id_mm, _, mut desc_mm, cts_mm) = make_attachment(&vault_id, 0x02, &[b"short"]);
+        std::fs::create_dir_all(store.root()).unwrap();
+        let mut blob_bytes = BlobHeader {
+            chunk_size: ATTACHMENT_CHUNK_SIZE as u32,
+            chunk_count: 1,
+        }
+        .encode()
+        .to_vec();
+        blob_bytes.extend_from_slice(&cts_mm[0]);
+        std::fs::write(store.blob_path(&id_mm).unwrap(), &blob_bytes).unwrap();
+        desc_mm.plaintext_size = ATTACHMENT_CHUNK_SIZE as u64 + 1;
+        desc_mm.chunk_count = 2;
+        let mut mm_map = BTreeMap::new();
+        mm_map.insert(id_mm.clone(), desc_mm);
+        let mut out = Vec::new();
+        assert!(matches!(
+            write_backup_v5(
+                &mut out,
+                &root_key,
+                &vault_id,
+                &recovery_nonce,
+                &[0xDD; KEY_LEN + 16],
+                &payload,
+                &mm_map,
+                &store,
+            ),
+            Err(Error::InvalidBackup(msg)) if msg.contains("chunk count mismatch")
+        ));
+
+        // Local blob whose ciphertext fails SHA-256 integrity check during export.
+        let (id_bad, _, desc_bad, cts_bad) = make_attachment(&vault_id, 0x03, &[b"integrity"]);
+        let mut corrupted = BlobHeader {
+            chunk_size: ATTACHMENT_CHUNK_SIZE as u32,
+            chunk_count: 1,
+        }
+        .encode()
+        .to_vec();
+        let mut bad_ct = cts_bad[0].clone();
+        bad_ct[0] ^= 0xFF;
+        corrupted.extend_from_slice(&bad_ct);
+        std::fs::write(store.blob_path(&id_bad).unwrap(), &corrupted).unwrap();
+        let mut bad_map = BTreeMap::new();
+        bad_map.insert(id_bad, desc_bad);
+        let mut out = Vec::new();
+        assert!(matches!(
+            write_backup_v5(
+                &mut out,
+                &root_key,
+                &vault_id,
+                &recovery_nonce,
+                &[0xDD; KEY_LEN + 16],
+                &payload,
+                &bad_map,
+                &store,
+            ),
+            Err(Error::InvalidBackup(msg)) if msg.contains("integrity check")
+        ));
+
+        // Corrupted/truncated local blob file that cannot be read as an encrypted chunk.
+        let store_unreadable = BlobStore::for_vault(&dir.path().join("unreadable.sqlite3"));
+        std::fs::create_dir_all(store_unreadable.root()).unwrap();
+        let (id_unr, _, desc_unr, _) = make_attachment(&vault_id, 0x04, &[b"payload"]);
+        std::fs::write(store_unreadable.blob_path(&id_unr).unwrap(), b"").unwrap();
+        let mut unr_map = BTreeMap::new();
+        unr_map.insert(id_unr, desc_unr);
+        let mut out = Vec::new();
+        assert!(matches!(
+            write_backup_v5(
+                &mut out,
+                &root_key,
+                &vault_id,
+                &recovery_nonce,
+                &[0xDD; KEY_LEN + 16],
+                &payload,
+                &unr_map,
+                &store_unreadable,
+            ),
+            Err(Error::InvalidBackup(msg)) if msg.contains("failed to read local attachment blob")
+        ));
+    }
+
+    #[test]
+    fn staged_attachment_commit_all_rolls_back_on_non_file_destination_and_rename_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |name: &str| dir.path().join(name);
+
+        // Case 1: item 1 commits, item 2 destination is a directory (non-regular), item 3 remaining.
+        std::fs::write(p("tmp1"), b"one").unwrap();
+        std::fs::write(p("tmp2"), b"two").unwrap();
+        std::fs::write(p("tmp3"), b"three").unwrap();
+        std::fs::create_dir(p("dest2_dir")).unwrap();
+
+        let err = StagedAttachmentBlob::commit_all(vec![
+            StagedAttachmentBlob {
+                tmp_path: p("tmp1"),
+                dest_path: p("dest1"),
+            },
+            StagedAttachmentBlob {
+                tmp_path: p("tmp2"),
+                dest_path: p("dest2_dir"),
+            },
+            StagedAttachmentBlob {
+                tmp_path: p("tmp3"),
+                dest_path: p("dest3"),
+            },
+        ])
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+        // Previously placed dest1 and remaining tmp files were rolled back.
+        assert!(!p("dest1").exists());
+        assert!(!p("tmp2").exists());
+        assert!(!p("tmp3").exists());
+
+        // Case 2: rename failure after item 1 succeeds cleans up item 1 and remaining tmp files.
+        std::fs::write(p("r_tmp1"), b"one").unwrap();
+        std::fs::write(p("r_tmp3"), b"three").unwrap();
+        let err = StagedAttachmentBlob::commit_all(vec![
+            StagedAttachmentBlob {
+                tmp_path: p("r_tmp1"),
+                dest_path: p("r_dest1"),
+            },
+            StagedAttachmentBlob {
+                tmp_path: p("r_missing_tmp2"),
+                dest_path: p("r_dest2"),
+            },
+            StagedAttachmentBlob {
+                tmp_path: p("r_tmp3"),
+                dest_path: p("r_dest3"),
+            },
+        ])
+        .unwrap_err();
+        assert!(matches!(err, Error::Io(_)));
+        assert!(!p("r_dest1").exists());
+        assert!(!p("r_tmp3").exists());
+    }
+
+    #[test]
+    fn ensure_staging_dirs_rejects_regular_file_and_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_root = dir.path().join("not_a_dir");
+        std::fs::write(&file_root, b"x").unwrap();
+        let err = ensure_staging_dirs(&file_root, &file_root.join(".part")).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Io(ref io) if io.kind() == std::io::ErrorKind::InvalidInput
+        ));
+
+        #[cfg(unix)]
+        {
+            let real_dir = dir.path().join("real");
+            std::fs::create_dir(&real_dir).unwrap();
+            let link_root = dir.path().join("sym_root");
+            std::os::unix::fs::symlink(&real_dir, &link_root).unwrap();
+            let err = ensure_staging_dirs(&link_root, &link_root.join(".part")).unwrap_err();
+            assert!(matches!(
+                err,
+                Error::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied
+            ));
+        }
+    }
+
+    #[test]
+    fn read_exact_or_short_handles_interrupted_and_propagates_io_error() {
+        struct FlakyReader {
+            step: usize,
+            fail_hard: bool,
+        }
+        impl Read for FlakyReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.step += 1;
+                match self.step {
+                    1 => Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "retry",
+                    )),
+                    2 if self.fail_hard => Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "broken",
+                    )),
+                    2 => {
+                        buf[0] = 0x42;
+                        Ok(1)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+
+        let mut buf = [0u8; 4];
+        let n = read_exact_or_short(
+            &mut FlakyReader {
+                step: 0,
+                fail_hard: false,
+            },
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(buf[0], 0x42);
+
+        let err = read_exact_or_short(
+            &mut FlakyReader {
+                step: 0,
+                fail_hard: true,
+            },
+            &mut buf,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn reader_rejects_frame_framing_phase1_and_footer_anomalies() {
+        let root_key = [0x55; KEY_LEN];
+        let vault_id = [0x66; 32];
+        let (header, header_bytes, frame_key) = build_header_and_sealer(&root_key, &vault_id);
+        let sealer = FrameSealer {
+            root_key: &root_key,
+            frame_key: &frame_key,
+            header: &header,
+            header_bytes: &header_bytes,
+        };
+        let payload_json = to_zeroizing_json_vec(&sample_payload()).unwrap();
+        let payload_sha: [u8; 32] = Sha256::digest(&*payload_json).into();
+
+        // 1. EOF right after header -> missing vault payload frame.
+        let mut r = BackupV5Reader::open(Cursor::new(header_bytes.to_vec()), |_| {
+            Ok(Zeroizing::new(root_key))
+        })
+        .unwrap();
+        assert!(matches!(
+            r.read_vault_payload(),
+            Err(Error::InvalidBackup(msg)) if msg.contains("missing vault payload")
+        ));
+
+        // 2. Unknown frame type.
+        let mut bad_type = header_bytes.to_vec();
+        bad_type.push(99);
+        bad_type.extend_from_slice(&32u32.to_be_bytes());
+        let mut r =
+            BackupV5Reader::open(Cursor::new(bad_type), |_| Ok(Zeroizing::new(root_key))).unwrap();
+        assert!(matches!(
+            r.read_vault_payload(),
+            Err(Error::InvalidBackup(msg)) if msg.contains("unknown backup frame type")
+        ));
+
+        // 3. Invalid frame length (< 16 and > max_ct).
+        for bad_len in [5u32, u32::MAX] {
+            let mut buf = header_bytes.to_vec();
+            buf.push(FRAME_TYPE_VAULT_PAYLOAD);
+            buf.extend_from_slice(&bad_len.to_be_bytes());
+            let mut r =
+                BackupV5Reader::open(Cursor::new(buf), |_| Ok(Zeroizing::new(root_key))).unwrap();
+            assert!(matches!(
+                r.read_vault_payload(),
+                Err(Error::InvalidBackup(msg)) if msg.contains("invalid backup frame length")
+            ));
+        }
+
+        // 4. Footer mismatches: total_frames, vault_payload_bytes, invalid digest hex, wrong digest, attachment manifest mismatch.
+        let cases: Vec<(BackupV5Footer, &str)> = vec![
+            (
+                BackupV5Footer {
+                    total_frames: 99,
+                    vault_payload_bytes: payload_json.len() as u64,
+                    vault_payload_sha256: hex_encode(&payload_sha),
+                    attachments: Vec::new(),
+                },
+                "frame count mismatch",
+            ),
+            (
+                BackupV5Footer {
+                    total_frames: 2,
+                    vault_payload_bytes: payload_json.len() as u64 + 1,
+                    vault_payload_sha256: hex_encode(&payload_sha),
+                    attachments: Vec::new(),
+                },
+                "payload length mismatch",
+            ),
+            (
+                BackupV5Footer {
+                    total_frames: 2,
+                    vault_payload_bytes: payload_json.len() as u64,
+                    vault_payload_sha256: "not-hex".into(),
+                    attachments: Vec::new(),
+                },
+                "invalid backup footer digest",
+            ),
+            (
+                BackupV5Footer {
+                    total_frames: 2,
+                    vault_payload_bytes: payload_json.len() as u64,
+                    vault_payload_sha256: "ff".repeat(32),
+                    attachments: Vec::new(),
+                },
+                "payload digest mismatch",
+            ),
+            (
+                BackupV5Footer {
+                    total_frames: 2,
+                    vault_payload_bytes: payload_json.len() as u64,
+                    vault_payload_sha256: hex_encode(&payload_sha),
+                    attachments: vec![BackupV5AttachmentEntry {
+                        id: "01".repeat(16),
+                        chunk_count: 1,
+                        ciphertext_sha256: "00".repeat(32),
+                    }],
+                },
+                "attachment manifest mismatch",
+            ),
+        ];
+        for (footer, expected_msg) in cases {
+            let mut stream = header_bytes.to_vec();
+            sealer
+                .write(&mut stream, 0, FRAME_TYPE_VAULT_PAYLOAD, &payload_json)
+                .unwrap();
+            let footer_bytes = to_zeroizing_json_vec(&footer).unwrap();
+            sealer
+                .write(&mut stream, 1, FRAME_TYPE_MANIFEST_FOOTER, &footer_bytes)
+                .unwrap();
+            let mut r = BackupV5Reader::open(Cursor::new(stream), |_| Ok(Zeroizing::new(root_key)))
+                .unwrap();
+            let _ = r.read_vault_payload().unwrap();
+            let err = r
+                .finish_attachments_and_footer(&BTreeMap::new(), None)
+                .err()
+                .expect("expected footer error");
+            assert!(
+                matches!(err, Error::InvalidBackup(ref msg) if msg.contains(expected_msg)),
+                "expected '{expected_msg}', got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_rejects_malformed_attachment_streams_and_cleans_staging_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::for_vault(&dir.path().join("restore.sqlite3"));
+        let root_key = [0x77; KEY_LEN];
+        let vault_id = [0x88; 32];
+        let (header, header_bytes, frame_key) = build_header_and_sealer(&root_key, &vault_id);
+        let sealer = FrameSealer {
+            root_key: &root_key,
+            frame_key: &frame_key,
+            header: &header,
+            header_bytes: &header_bytes,
+        };
+        let payload_json = to_zeroizing_json_vec(&sample_payload()).unwrap();
+        let payload_sha: [u8; 32] = Sha256::digest(&*payload_json).into();
+
+        let full_chunk = vec![0xABu8; ATTACHMENT_CHUNK_SIZE];
+        let (id_a, bytes_a, desc_a, cts_a) =
+            make_attachment(&vault_id, 0x10, &[full_chunk.as_slice(), b"tail"]);
+        let (id_b, bytes_b, desc_b, cts_b) = make_attachment(&vault_id, 0x20, &[b"second"]);
+        let mut retained = BTreeMap::new();
+        retained.insert(id_a.clone(), desc_a.clone());
+        retained.insert(id_b.clone(), desc_b.clone());
+
+        let run_stream =
+            |frames: Vec<(u8, Vec<u8>)>, retained_map: &BTreeMap<String, AttachmentDescriptor>| {
+                let mut stream = header_bytes.to_vec();
+                sealer
+                    .write(&mut stream, 0, FRAME_TYPE_VAULT_PAYLOAD, &payload_json)
+                    .unwrap();
+                for (idx, (ft, plain)) in frames.into_iter().enumerate() {
+                    sealer
+                        .write(&mut stream, (idx + 1) as u64, ft, &plain)
+                        .unwrap();
+                }
+                let mut r =
+                    BackupV5Reader::open(Cursor::new(stream), |_| Ok(Zeroizing::new(root_key)))
+                        .unwrap();
+                let _ = r.read_vault_payload().unwrap();
+                r.finish_attachments_and_footer(retained_map, Some(&store))
+                    .err()
+                    .expect("expected stream error")
+            };
+
+        let footer_json = |total_frames: u64| {
+            to_zeroizing_json_vec(&BackupV5Footer {
+                total_frames,
+                vault_payload_bytes: payload_json.len() as u64,
+                vault_payload_sha256: hex_encode(&payload_sha),
+                attachments: Vec::new(),
+            })
+            .unwrap()
+            .to_vec()
+        };
+
+        // 1. Short attachment frame (< 32 + 16).
+        let err = run_stream(
+            vec![(FRAME_TYPE_ATTACHMENT_CHUNK, vec![0u8; 20])],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("short attachment")));
+
+        // 2. Unreferenced attachment.
+        let (_, bytes_u, _, cts_u) = make_attachment(&vault_id, 0x99, &[b"stranger"]);
+        let err = run_stream(
+            vec![(
+                FRAME_TYPE_ATTACHMENT_CHUNK,
+                encode_attachment_frame(&bytes_u, 0, 1, &cts_u[0]),
+            )],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("unreferenced")));
+
+        // 3. Unsorted attachments (id_b followed by id_a where id_a <= id_b).
+        let err = run_stream(
+            vec![
+                (
+                    FRAME_TYPE_ATTACHMENT_CHUNK,
+                    encode_attachment_frame(&bytes_b, 0, 1, &cts_b[0]),
+                ),
+                (
+                    FRAME_TYPE_ATTACHMENT_CHUNK,
+                    encode_attachment_frame(&bytes_a, 0, 2, &cts_a[0]),
+                ),
+            ],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("not strictly sorted")));
+
+        // 4. Chunk count mismatch in frame vs descriptor.
+        let err = run_stream(
+            vec![(
+                FRAME_TYPE_ATTACHMENT_CHUNK,
+                encode_attachment_frame(&bytes_b, 0, 2, &cts_b[0]),
+            )],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("chunk count mismatch")));
+
+        // 5. Out-of-order chunk index (starts at 1 instead of 0).
+        let err = run_stream(
+            vec![(
+                FRAME_TYPE_ATTACHMENT_CHUNK,
+                encode_attachment_frame(&bytes_a, 1, 2, &cts_a[1]),
+            )],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("out-of-order")));
+
+        // 6. Unexpected attachment chunk size.
+        let err = run_stream(
+            vec![(
+                FRAME_TYPE_ATTACHMENT_CHUNK,
+                encode_attachment_frame(&bytes_b, 0, 1, &[0u8; 40]),
+            )],
+            &retained,
+        );
+        assert!(
+            matches!(err, Error::InvalidBackup(msg) if msg.contains("unexpected attachment chunk size"))
+        );
+
+        // 7. Attachment chunk authentication failed under K_att (corrupted ct with exact length).
+        let mut flipped = cts_b[0].clone();
+        flipped[0] ^= 0x01;
+        let err = run_stream(
+            vec![(
+                FRAME_TYPE_ATTACHMENT_CHUNK,
+                encode_attachment_frame(&bytes_b, 0, 1, &flipped),
+            )],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("authentication failed")));
+
+        // 8. Incomplete attachment chunks when footer arrives early.
+        let err = run_stream(
+            vec![
+                (
+                    FRAME_TYPE_ATTACHMENT_CHUNK,
+                    encode_attachment_frame(&bytes_a, 0, 2, &cts_a[0]),
+                ),
+                (FRAME_TYPE_MANIFEST_FOOTER, footer_json(3)),
+            ],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("incomplete attachment")));
+
+        // 9. Attachment digest mismatch in finalize_active.
+        let mut wrong_digest_map = retained.clone();
+        wrong_digest_map.get_mut(&id_b).unwrap().ciphertext_sha256 = "ee".repeat(32);
+        let err = run_stream(
+            vec![
+                (
+                    FRAME_TYPE_ATTACHMENT_CHUNK,
+                    encode_attachment_frame(&bytes_b, 0, 1, &cts_b[0]),
+                ),
+                (FRAME_TYPE_MANIFEST_FOOTER, footer_json(3)),
+            ],
+            &wrong_digest_map,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("digest mismatch")));
+
+        // 10. Unexpected frame type (VaultPayload) while attachment is active.
+        let err = run_stream(
+            vec![
+                (
+                    FRAME_TYPE_ATTACHMENT_CHUNK,
+                    encode_attachment_frame(&bytes_a, 0, 2, &cts_a[0]),
+                ),
+                (FRAME_TYPE_VAULT_PAYLOAD, payload_json.to_vec()),
+            ],
+            &retained,
+        );
+        assert!(matches!(err, Error::InvalidBackup(msg) if msg.contains("unexpected frame type")));
+
+        // 11. Truncated stream before footer while attachment is active.
+        let err = run_stream(
+            vec![(
+                FRAME_TYPE_ATTACHMENT_CHUNK,
+                encode_attachment_frame(&bytes_a, 0, 2, &cts_a[0]),
+            )],
+            &retained,
+        );
+        assert!(
+            matches!(err, Error::InvalidBackup(msg) if msg.contains("truncated backup before footer"))
+        );
+
+        // Verify zero stale `.tmp` files remain in `.part/` after every failed stream.
+        let part_dir = store.root().join(".part");
+        if part_dir.exists() {
+            assert_eq!(std::fs::read_dir(&part_dir).unwrap().count(), 0);
+        }
+    }
 }

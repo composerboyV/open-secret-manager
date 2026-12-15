@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! M1 cross-provider interoperability tests: verifies that `osm-peer-tls`
 //! (pure-Rust `CryptoProvider` built for native + `wasm32-unknown-unknown`)

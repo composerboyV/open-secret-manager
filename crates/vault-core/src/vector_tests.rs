@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The encodings the storage and wire formats are built from, checked
 //! against frozen values: `fixtures/vectors.json` holds the inputs and what

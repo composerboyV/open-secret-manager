@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Runs the native messaging host as a process on Windows, as a browser
 //! would, against the real desk serving a real named pipe.

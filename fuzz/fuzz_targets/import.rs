@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! A file from another password manager, as the owner imports it, plus TOTP
 //! `otpauth://` / Base32 inputs: read in each of the formats, it is a preview

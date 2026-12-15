@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! A backup file the owner restores: refused, or restored, never a crash.
 //! The key is the frozen format 8 vault's, so that its backup, among the

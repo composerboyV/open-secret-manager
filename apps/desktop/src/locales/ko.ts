@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Korean translations for the desktop UI, keyed by the exact English source string.
 // TypeScript enforces that every t(...) call in App.tsx matches a key here, and

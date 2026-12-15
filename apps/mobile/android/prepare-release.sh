@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Puts in place what a release of the Android app is built from, as
 # prepare.sh does, in such a way that two x86_64 Linux machines build the

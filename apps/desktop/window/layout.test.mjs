@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Where things are drawn, at the window's first size and at its smallest:
 // the cards shown after an unlock sit at the bottom right, inside the window

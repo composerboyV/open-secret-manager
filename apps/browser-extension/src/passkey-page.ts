@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Runs in the page's own world, at the start of the page itself (never in
 // a frame), and only once the owner gave the extension access to all sites

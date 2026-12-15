@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Builds the iOS release of the phone app from the current commit into
 # dist/ios/<commit>/. With an Apple developer team: a signed archive and the

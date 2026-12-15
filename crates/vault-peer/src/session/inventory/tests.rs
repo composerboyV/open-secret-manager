@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Comparing what two devices hold, without a vault: what is found missing
 //! is exactly the difference, a peer's IDs are taken only in their one

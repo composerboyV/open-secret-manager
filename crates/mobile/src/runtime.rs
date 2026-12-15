@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The phone's side of a vault: the same steps as the desktop app's, over
 //! the same shared code, without a window. While online it runs its

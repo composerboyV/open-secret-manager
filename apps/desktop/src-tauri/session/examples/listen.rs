@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Prints each time the session goes away, as the desktop app would hear
 //! it, until stopped or for the number of seconds given. For checking what

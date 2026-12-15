@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The frozen sync messages: those of version 2, which this code speaks, and
 //! the `Hello` of version 1, which it reads only to refuse by its version.

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Length-prefixed frames: a 4-byte big-endian length, then a postcard body.
 //!

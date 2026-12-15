@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What a page's call of WebAuthn and the extension's parts say to each
 // other: the script in the page's own world (passkey-page.ts), the bridge

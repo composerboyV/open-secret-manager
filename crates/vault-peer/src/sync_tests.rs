@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Sync sessions over a byte stream: two sides that each have much to send
 //! the other, a slow path, a peer that says nothing, and a peer of the

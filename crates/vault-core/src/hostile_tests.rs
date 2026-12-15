@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Input that was not made by this code: files the owner picks, revisions a
 //! peer sends, and a vault file that something else wrote to. Each test

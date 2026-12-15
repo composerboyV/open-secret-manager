@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // A site's passkeys, the whole path in a real browser as for a login's
 // fill (fill.test.mjs): the built extension with access to all sites, the

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Measures Rust statement/line/region coverage across the core security crates
 # using rustc's built-in `-C instrument-coverage` and the `llvm-tools` rustup
@@ -71,29 +72,28 @@ cargo $toolchain_arg test --locked --offline --lib $pkg_flags >/dev/null
 
 "$llvm_bin/llvm-profdata" merge -sparse "$work"/*.profraw -o "$work/merged.profdata"
 
-obj_args=""
-first=yes
-for bin in $binaries; do
-    if [ "$first" = yes ]; then
-        obj_args="$bin"
-        first=no
+set --
+while IFS= read -r bin; do
+    [ -n "$bin" ] || continue
+    if [ "$#" -eq 0 ]; then
+        set -- "$bin"
     else
-        obj_args="$obj_args --object $bin"
+        set -- "$@" --object "$bin"
     fi
-done
+done <<EOF
+$binaries
+EOF
 
 ignore_re='(/\.cargo/|/rustc/|/tests/|/tests\.rs$|_tests\.rs$|/properties\.rs$|/fixtures\.rs$)'
 if [ "${OSM_COV_SHOW_FILES:-0}" = 1 ]; then
-    # shellcheck disable=SC2086
     "$llvm_bin/llvm-cov" report \
         --instr-profile="$work/merged.profdata" \
         --ignore-filename-regex="$ignore_re" \
-        $obj_args
+        "$@"
 else
-    # shellcheck disable=SC2086
     "$llvm_bin/llvm-cov" report \
         --instr-profile="$work/merged.profdata" \
         --ignore-filename-regex="$ignore_re" \
         --summary-only \
-        $obj_args
+        "$@"
 fi

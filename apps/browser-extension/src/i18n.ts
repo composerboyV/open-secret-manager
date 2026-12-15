@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Minimal WebExtension i18n wrapper with safe fallback outside browser contexts
 // (such as Node unit tests).

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What a vault costs the device it runs on: how long making a vault and
 //! unlocking it take at the real password hashing cost (Argon2id, 64 MiB,

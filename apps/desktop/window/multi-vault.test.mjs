@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Multi-vault workspace UI, simultaneous unlock switching, cross-vault Copy/Move,
 // and unified multi-vault browser autofill (ADR-0005 M3).

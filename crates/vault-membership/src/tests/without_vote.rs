@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Members without a vote: devices, such as phones, that are sent the log
 //! and given the vault's keys like any member, and count toward no

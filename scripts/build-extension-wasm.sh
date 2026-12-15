@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Builds the browser extension's two WebAssembly modules from the workspace
 # into target/wasm-pkg-web and target/wasm-vault-pkg-web:

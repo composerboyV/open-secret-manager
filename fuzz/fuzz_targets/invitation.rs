@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! An invitation as the owner pastes it. One read is written back as the
 //! text given, without the spaces around it: it has one form.

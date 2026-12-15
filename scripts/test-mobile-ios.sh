@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # The iOS app's UI tests, in a simulator made for the run in a device set of
 # its own and deleted after: the app's screens, Face ID, AutoFill into

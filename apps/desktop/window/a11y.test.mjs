@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Accessibility verification in the real WebKit window: landmarks, skip link,
 // accessible names on every visible control, WAI-ARIA modal focus trap +

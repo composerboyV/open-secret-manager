@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Sans-IO TLS 1.3 connection driver and canonical relay/peer framing.
 //!
@@ -308,3 +309,7 @@ impl Drop for FrameDecoder {
         zeroize::Zeroize::zeroize(&mut self.buffer);
     }
 }
+
+#[cfg(test)]
+#[path = "sans_io_tests.rs"]
+mod tests;

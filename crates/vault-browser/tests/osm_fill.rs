@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Runs `osm-fill`, the stand-in for the desktop app, as a process and
 //! brings it requests over its socket as the native messaging host would.

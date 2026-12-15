@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! SQLite storage for the Raft log, vote, and control state machine.
 //!
@@ -910,3 +911,7 @@ impl RaftStateMachine<ControlConfig> for StateMachineStore {
         .transpose()
     }
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Track 1 remote-device transport for the browser extension: dials an
 // `osm-relay --ws-listen` endpoint on demand over ephemeral WebSockets,

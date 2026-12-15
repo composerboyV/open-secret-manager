@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Writes the configuration XCTest's runner reads to run UI tests, as Xcode
 // does when it runs them itself. scripts/test-mobile.sh runs the UI tests

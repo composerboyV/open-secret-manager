@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Draws the app's icon, from the one drawing below, in every size and shape
 // the apps and stores take, and writes each where its build takes it:

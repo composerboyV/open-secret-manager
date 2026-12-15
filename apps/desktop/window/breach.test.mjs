@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Opt-in HIBP k-Anonymity breached password check UX and privacy confirmation
 // verification in the real WebKit window.

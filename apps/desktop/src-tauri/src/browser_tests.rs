@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The app's browser session through its real commands and events. The
 //! mock runtime stands in for the window; a test plays the native messaging

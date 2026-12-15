@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! The layout version of a device-local SQLite store, kept in SQLite's
 //! `user_version`, so that a build can tell a store a later build wrote

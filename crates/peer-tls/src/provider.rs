@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust `rustls` TLS 1.3 [`CryptoProvider`] for native and
 //! `wasm32-unknown-unknown` targets.
@@ -871,3 +872,7 @@ impl Signer for Ed25519Signer {
         SignatureScheme::ED25519
     }
 }
+
+#[cfg(test)]
+#[path = "provider_tests.rs"]
+mod tests;

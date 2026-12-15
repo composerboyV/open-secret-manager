@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Toolbar popup (and dedicated passkey prompt window in Tier 2 standalone mode).
 //

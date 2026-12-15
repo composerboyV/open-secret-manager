@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // Phase T2-1 verification and benchmark harness for `osm-wasm-vault` in Node's
 // V8 WebAssembly runtime (full 64 MiB Argon2id + WebAuthn PRF + Zero Standing

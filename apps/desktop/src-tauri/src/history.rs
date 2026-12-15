@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! An item's history and the items deleted, and bringing a version back:
 //! an earlier version of an item, or an item as it was before it was

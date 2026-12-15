@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Native SSH keys and SSH Agent wire framing (ADR-0006).
 //!
@@ -1123,5 +1124,497 @@ mod tests {
             vault.sign_ssh_key(&info.item_id, &blob, b"x", 0),
             Err(Error::Locked)
         ));
+    }
+
+    fn build_openssh_v1_ecdsa_p256_pem(
+        scalar: &[u8; 32],
+        comment: &str,
+        curve_override: Option<&[u8]>,
+        point_override: Option<&[u8]>,
+        outer_pub_override: Option<&[u8]>,
+        bad_check: bool,
+        trailing: &[u8],
+    ) -> String {
+        let secret = P256SecretKey::from_slice(scalar).unwrap();
+        let point = secret.public_key().to_sec1_point(false);
+        let q = point_override.unwrap_or_else(|| point.as_bytes());
+        let curve = curve_override.unwrap_or(b"nistp256");
+
+        let mut pub_blob = Vec::new();
+        write_ssh_string(&mut pub_blob, b"ecdsa-sha2-nistp256");
+        write_ssh_string(&mut pub_blob, b"nistp256");
+        write_ssh_string(&mut pub_blob, point.as_bytes());
+        let outer = outer_pub_override.unwrap_or(&pub_blob);
+
+        let mut priv_block = Vec::new();
+        priv_block.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        priv_block.extend_from_slice(
+            &(if bad_check {
+                0xDEAD_BEEFu32
+            } else {
+                0xCAFE_BABEu32
+            })
+            .to_be_bytes(),
+        );
+        write_ssh_string(&mut priv_block, b"ecdsa-sha2-nistp256");
+        write_ssh_string(&mut priv_block, curve);
+        write_ssh_string(&mut priv_block, q);
+        write_ssh_mpint(&mut priv_block, scalar);
+        write_ssh_string(&mut priv_block, comment.as_bytes());
+        let pad_len = (8 - (priv_block.len() % 8)) % 8;
+        for i in 1..=pad_len {
+            priv_block.push(i as u8);
+        }
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(OPENSSH_KEY_V1_MAGIC);
+        write_ssh_string(&mut raw, b"none");
+        write_ssh_string(&mut raw, b"none");
+        write_ssh_string(&mut raw, b"");
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        write_ssh_string(&mut raw, outer);
+        write_ssh_string(&mut raw, &priv_block);
+        raw.extend_from_slice(trailing);
+
+        format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            Base64::encode_string(&raw)
+        )
+    }
+
+    #[test]
+    fn algorithm_parse_summary_debug_and_drop_unknown_fields() {
+        assert_eq!(
+            SshKeyAlgorithm::parse("  ed25519 ").unwrap(),
+            SshKeyAlgorithm::Ed25519
+        );
+        assert_eq!(
+            SshKeyAlgorithm::parse("ssh-ed25519").unwrap(),
+            SshKeyAlgorithm::Ed25519
+        );
+        for alias in [
+            "ecdsa_p256",
+            "ecdsa-p256",
+            "ecdsa-sha2-nistp256",
+            "nistp256",
+        ] {
+            assert_eq!(
+                SshKeyAlgorithm::parse(alias).unwrap(),
+                SshKeyAlgorithm::EcdsaP256
+            );
+        }
+        assert!(SshKeyAlgorithm::parse("ssh-rsa").is_err());
+
+        // Empty comment omits trailing space in authorized_keys line.
+        let mut key = SshKey::generate(SshKeyAlgorithm::Ed25519, "", 42).unwrap();
+        let summary = key.summary();
+        assert_eq!(
+            summary.public_key,
+            format!("ssh-ed25519 {}", key.public_key_blob)
+        );
+        let dbg = format!("{summary:?}");
+        assert!(dbg.contains("SshKeySummary"));
+        assert!(dbg.contains(&summary.fingerprint));
+
+        // Populate unknown_fields to exercise zeroize Drop loop.
+        key.unknown_fields
+            .insert("future_field".into(), Value::String("future_val".into()));
+        drop(key);
+    }
+
+    #[test]
+    fn ssh_key_validate_and_sign_error_branches() {
+        let valid = SshKey::generate(SshKeyAlgorithm::Ed25519, "ok", 10).unwrap();
+
+        // Unknown field colliding with known field name.
+        let mut colliding = valid.clone();
+        colliding
+            .unknown_fields
+            .insert("algorithm".into(), Value::String("ed25519".into()));
+        assert!(colliding.validate().is_err());
+
+        // Comment too long or containing control char.
+        let mut long_comment = valid.clone();
+        long_comment.comment = "a".repeat(MAX_SSH_COMMENT_CHARS + 1);
+        assert!(long_comment.validate().is_err());
+        let mut ctrl_comment = valid.clone();
+        ctrl_comment.comment = "bad\nline".into();
+        assert!(ctrl_comment.validate().is_err());
+
+        // Invalid base64url / wrong private key byte length.
+        let mut bad_b64 = valid.clone();
+        bad_b64.private_key = "!!!not-b64!!!".into();
+        assert!(bad_b64.validate().is_err());
+        assert!(bad_b64.sign_ssh_wire(b"msg", 0).is_err());
+
+        let mut short_sk = valid.clone();
+        short_sk.private_key = Base64UrlUnpadded::encode_string(&[0x11; 16]);
+        assert!(short_sk.validate().is_err());
+        assert!(matches!(
+            short_sk.sign_ssh_wire(b"msg", 0),
+            Err(Error::Crypto)
+        ));
+
+        // Mismatched public key blob and fingerprint.
+        let mut wrong_fp = valid.clone();
+        wrong_fp.fingerprint = "SHA256:wrong".into();
+        assert!(wrong_fp.validate().is_err());
+
+        let mut wrong_pub = valid.clone();
+        wrong_pub.public_key_blob = Base64::encode_string(b"wrong");
+        assert!(wrong_pub.validate().is_err());
+    }
+
+    #[test]
+    fn verify_ssh_wire_rejects_malformed_signatures_and_public_blobs() {
+        // --- Ed25519 ---
+        let ed = SshKey::generate(SshKeyAlgorithm::Ed25519, "ed", 1).unwrap();
+        let good_ed_sig = ed.sign_ssh_wire(b"hello", 0).unwrap();
+        assert!(ed.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        // Bad public_key_blob base64.
+        let mut bad_ed = ed.clone();
+        bad_ed.public_key_blob = "!!!".into();
+        assert!(!bad_ed.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        // Truncated sig_blob (empty, missing sig_bytes, trailing bytes).
+        assert!(!ed.verify_ssh_wire(b"hello", &[]));
+        let mut only_type = Vec::new();
+        write_ssh_string(&mut only_type, b"ssh-ed25519");
+        assert!(!ed.verify_ssh_wire(b"hello", &only_type));
+        let mut with_trailing = good_ed_sig.clone();
+        with_trailing.push(0);
+        assert!(!ed.verify_ssh_wire(b"hello", &with_trailing));
+
+        // Wrong sig_type.
+        let mut wrong_sig_type = Vec::new();
+        write_ssh_string(&mut wrong_sig_type, b"ssh-rsa");
+        write_ssh_string(&mut wrong_sig_type, &[0u8; 64]);
+        assert!(!ed.verify_ssh_wire(b"hello", &wrong_sig_type));
+
+        // Wrong sig_bytes length (not 64).
+        let mut short_sig = Vec::new();
+        write_ssh_string(&mut short_sig, b"ssh-ed25519");
+        write_ssh_string(&mut short_sig, &[0u8; 10]);
+        assert!(!ed.verify_ssh_wire(b"hello", &short_sig));
+
+        // Malformed Ed25519 public_key_blob cases: truncated, wrong key type, wrong pk length, invalid curve point.
+        let mut ed_trunc_pub = ed.clone();
+        ed_trunc_pub.public_key_blob = Base64::encode_string(b"\x00\x00\x00\x02hi");
+        assert!(!ed_trunc_pub.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        let mut bad_ktype_blob = Vec::new();
+        write_ssh_string(&mut bad_ktype_blob, b"ssh-rsa");
+        write_ssh_string(&mut bad_ktype_blob, &[0u8; 32]);
+        let mut ed_bad_ktype = ed.clone();
+        ed_bad_ktype.public_key_blob = Base64::encode_string(&bad_ktype_blob);
+        assert!(!ed_bad_ktype.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        let mut short_pk_blob = Vec::new();
+        write_ssh_string(&mut short_pk_blob, b"ssh-ed25519");
+        write_ssh_string(&mut short_pk_blob, &[0u8; 16]);
+        let mut ed_short_pk = ed.clone();
+        ed_short_pk.public_key_blob = Base64::encode_string(&short_pk_blob);
+        assert!(!ed_short_pk.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        // Y-coordinate 2^255 - 19 + 2 (= 0xff...ed + 2 -> not on Curve25519).
+        let mut invalid_ed_pk = [0u8; 32];
+        invalid_ed_pk[0] = 0x02;
+        invalid_ed_pk[31] = 0x80;
+        let mut invalid_point_blob = Vec::new();
+        write_ssh_string(&mut invalid_point_blob, b"ssh-ed25519");
+        write_ssh_string(&mut invalid_point_blob, &invalid_ed_pk);
+        let mut ed_bad_point = ed.clone();
+        ed_bad_point.public_key_blob = Base64::encode_string(&invalid_point_blob);
+        assert!(!ed_bad_point.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        // --- ECDSA P-256 ---
+        let p256_key = SshKey::generate(SshKeyAlgorithm::EcdsaP256, "p256", 2).unwrap();
+        let good_p256_sig = p256_key.sign_ssh_wire(b"hello", 0).unwrap();
+        assert!(p256_key.verify_ssh_wire(b"hello", &good_p256_sig));
+
+        // Wrong sig_type.
+        assert!(!p256_key.verify_ssh_wire(b"hello", &good_ed_sig));
+
+        // Malformed P-256 public_key_blob: truncated, wrong curve, invalid SEC1 point.
+        let mut p_trunc = p256_key.clone();
+        p_trunc.public_key_blob = Base64::encode_string(b"\x00\x00\x00\x01a");
+        assert!(!p_trunc.verify_ssh_wire(b"hello", &good_p256_sig));
+
+        let mut wrong_curve_blob = Vec::new();
+        write_ssh_string(&mut wrong_curve_blob, b"ecdsa-sha2-nistp256");
+        write_ssh_string(&mut wrong_curve_blob, b"nistp384");
+        write_ssh_string(&mut wrong_curve_blob, &[0x04; 65]);
+        let mut p_wrong_curve = p256_key.clone();
+        p_wrong_curve.public_key_blob = Base64::encode_string(&wrong_curve_blob);
+        assert!(!p_wrong_curve.verify_ssh_wire(b"hello", &good_p256_sig));
+
+        let mut bad_sec1_blob = Vec::new();
+        write_ssh_string(&mut bad_sec1_blob, b"ecdsa-sha2-nistp256");
+        write_ssh_string(&mut bad_sec1_blob, b"nistp256");
+        write_ssh_string(&mut bad_sec1_blob, &[0xFF; 65]);
+        let mut p_bad_sec1 = p256_key.clone();
+        p_bad_sec1.public_key_blob = Base64::encode_string(&bad_sec1_blob);
+        assert!(!p_bad_sec1.verify_ssh_wire(b"hello", &good_p256_sig));
+
+        // Malformed inner (r, s) wire encoding: truncated, trailing bytes, invalid mpint, all-zero (r, s).
+        let wrap_p256_sig = |inner: &[u8]| {
+            let mut out = Vec::new();
+            write_ssh_string(&mut out, b"ecdsa-sha2-nistp256");
+            write_ssh_string(&mut out, inner);
+            out
+        };
+        assert!(!p256_key.verify_ssh_wire(b"hello", &wrap_p256_sig(b"")));
+        let mut rs_trailing = Vec::new();
+        write_ssh_mpint(&mut rs_trailing, &[1u8; 32]);
+        write_ssh_mpint(&mut rs_trailing, &[2u8; 32]);
+        rs_trailing.push(0x99);
+        assert!(!p256_key.verify_ssh_wire(b"hello", &wrap_p256_sig(&rs_trailing)));
+
+        let mut rs_neg_mpint = Vec::new();
+        write_ssh_string(&mut rs_neg_mpint, &[0x80, 0x01]);
+        write_ssh_string(&mut rs_neg_mpint, &[0x01]);
+        assert!(!p256_key.verify_ssh_wire(b"hello", &wrap_p256_sig(&rs_neg_mpint)));
+
+        // r = 0xFF..FF (above P-256 curve order n) triggers P256Signature::from_slice error.
+        let mut rs_overflow = Vec::new();
+        write_ssh_mpint(&mut rs_overflow, &[0xFF; 32]);
+        write_ssh_mpint(&mut rs_overflow, &[0xFF; 32]);
+        assert!(!p256_key.verify_ssh_wire(b"hello", &wrap_p256_sig(&rs_overflow)));
+    }
+
+    #[test]
+    fn import_ecdsa_p256_openssh_and_pkcs8_and_error_cases() {
+        let scalar = [0x37u8; 32];
+        // Valid OpenSSH ECDSA P-256 with comment override & embedded comment.
+        let pem =
+            build_openssh_v1_ecdsa_p256_pem(&scalar, "embedded@host", None, None, None, false, &[]);
+        let imported = SshKey::import_private_key_pem(&pem, None, 123).unwrap();
+        imported.validate().unwrap();
+        assert_eq!(imported.algorithm, SshKeyAlgorithm::EcdsaP256);
+        assert_eq!(imported.comment, "embedded@host");
+        let sig = imported.sign_ssh_wire(b"p256-msg", 0).unwrap();
+        assert!(imported.verify_ssh_wire(b"p256-msg", &sig));
+
+        let imported_override =
+            SshKey::import_private_key_pem(&pem, Some("  override\u{202E}name "), 124).unwrap();
+        assert_eq!(imported_override.comment, "overridename");
+
+        // Valid PKCS#8 ECDSA P-256 DER import (RFC 5915/5958).
+        let mut p256_pkcs8 = vec![
+            0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+            0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27,
+            0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20,
+        ];
+        p256_pkcs8.extend_from_slice(&scalar);
+        let pkcs8_pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            Base64::encode_string(&p256_pkcs8)
+        );
+        let from_pkcs8 =
+            SshKey::import_private_key_pem(&pkcs8_pem, Some("pkcs8-p256"), 200).unwrap();
+        assert_eq!(from_pkcs8.fingerprint, imported.fingerprint);
+        assert_eq!(from_pkcs8.algorithm, SshKeyAlgorithm::EcdsaP256);
+
+        // Unsupported PKCS#8 DER rejected.
+        let bad_pkcs8_pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            Base64::encode_string(&[0x30, 0x03, 0x02, 0x01, 0x00])
+        );
+        assert!(SshKey::import_private_key_pem(&bad_pkcs8_pem, None, 0).is_err());
+
+        // Oversized PEM (> 64 KiB).
+        let huge = "A".repeat(MAX_SSH_KEY_PEM_BYTES + 1);
+        assert!(SshKey::import_private_key_pem(&huge, None, 0).is_err());
+
+        // Encrypted PKCS#8 PEM and unrecognized PEM.
+        let enc_pkcs8 =
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        let err = SshKey::import_private_key_pem(enc_pkcs8, None, 0).unwrap_err();
+        assert!(err.to_string().contains("passphrase"));
+        assert!(SshKey::import_private_key_pem("not a pem", None, 0).is_err());
+
+        // OpenSSH header/structure error cases.
+        let bad_magic_pem = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            Base64::encode_string(b"not-openssh-key-v1\0")
+        );
+        assert!(SshKey::import_private_key_pem(&bad_magic_pem, None, 0).is_err());
+
+        // num_keys != 1.
+        let mut two_keys = Vec::from(OPENSSH_KEY_V1_MAGIC);
+        write_ssh_string(&mut two_keys, b"none");
+        write_ssh_string(&mut two_keys, b"none");
+        write_ssh_string(&mut two_keys, b"");
+        two_keys.extend_from_slice(&2u32.to_be_bytes());
+        let two_keys_pem = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            Base64::encode_string(&two_keys)
+        );
+        assert!(SshKey::import_private_key_pem(&two_keys_pem, None, 0).is_err());
+
+        // Trailing data in OpenSSH private key.
+        let trailing_pem =
+            build_openssh_v1_ecdsa_p256_pem(&scalar, "c", None, None, None, false, &[0x00]);
+        assert!(SshKey::import_private_key_pem(&trailing_pem, None, 0).is_err());
+
+        // Check bytes mismatch.
+        let bad_check_pem =
+            build_openssh_v1_ecdsa_p256_pem(&scalar, "c", None, None, None, true, &[]);
+        assert!(SshKey::import_private_key_pem(&bad_check_pem, None, 0).is_err());
+
+        // ECDSA P-256 wrong curve, mismatched point, mismatched outer pubkey.
+        let bad_curve = build_openssh_v1_ecdsa_p256_pem(
+            &scalar,
+            "c",
+            Some(b"nistp384"),
+            None,
+            None,
+            false,
+            &[],
+        );
+        assert!(SshKey::import_private_key_pem(&bad_curve, None, 0).is_err());
+
+        let other_scalar = [0x38u8; 32];
+        let other_q = P256SecretKey::from_slice(&other_scalar)
+            .unwrap()
+            .public_key()
+            .to_sec1_point(false);
+        let mismatched_q = build_openssh_v1_ecdsa_p256_pem(
+            &scalar,
+            "c",
+            None,
+            Some(other_q.as_bytes()),
+            None,
+            false,
+            &[],
+        );
+        assert!(SshKey::import_private_key_pem(&mismatched_q, None, 0).is_err());
+
+        let mismatched_outer = build_openssh_v1_ecdsa_p256_pem(
+            &scalar,
+            "c",
+            None,
+            None,
+            Some(b"wrong-outer-pub"),
+            false,
+            &[],
+        );
+        assert!(SshKey::import_private_key_pem(&mismatched_outer, None, 0).is_err());
+
+        // Malformed Ed25519 private block (sk != seed || pk) and unsupported key type (ssh-rsa).
+        let build_custom_priv = |key_type: &[u8], body: &[u8]| {
+            let mut priv_block = Vec::new();
+            priv_block.extend_from_slice(&1u32.to_be_bytes());
+            priv_block.extend_from_slice(&1u32.to_be_bytes());
+            write_ssh_string(&mut priv_block, key_type);
+            priv_block.extend_from_slice(body);
+            let mut raw = Vec::from(OPENSSH_KEY_V1_MAGIC);
+            write_ssh_string(&mut raw, b"none");
+            write_ssh_string(&mut raw, b"none");
+            write_ssh_string(&mut raw, b"");
+            raw.extend_from_slice(&1u32.to_be_bytes());
+            write_ssh_string(&mut raw, b"pub");
+            write_ssh_string(&mut raw, &priv_block);
+            format!(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+                Base64::encode_string(&raw)
+            )
+        };
+        let mut bad_ed_body = Vec::new();
+        write_ssh_string(&mut bad_ed_body, &[1u8; 32]);
+        write_ssh_string(&mut bad_ed_body, &[2u8; 64]);
+        write_ssh_string(&mut bad_ed_body, b"");
+        assert!(SshKey::import_private_key_pem(
+            &build_custom_priv(b"ssh-ed25519", &bad_ed_body),
+            None,
+            0
+        )
+        .is_err());
+        assert!(
+            SshKey::import_private_key_pem(&build_custom_priv(b"ssh-rsa", b""), None, 0).is_err()
+        );
+
+        // Malformed P-256 scalar mpint (negative byte 0x80).
+        let mut bad_d_body = Vec::new();
+        write_ssh_string(&mut bad_d_body, b"nistp256");
+        write_ssh_string(&mut bad_d_body, other_q.as_bytes());
+        write_ssh_string(&mut bad_d_body, &[0x80, 0x01]);
+        write_ssh_string(&mut bad_d_body, b"");
+        assert!(SshKey::import_private_key_pem(
+            &build_custom_priv(b"ecdsa-sha2-nistp256", &bad_d_body),
+            None,
+            0
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn padding_mpint_wire_reader_classify_and_agent_framing_edge_cases() {
+        // verify_openssh_padding edge cases.
+        assert!(verify_openssh_padding(&[1, 2, 3]).is_ok());
+        assert!(verify_openssh_padding(&[1; 17]).is_err());
+        assert!(verify_openssh_padding(&[1, 2, 4]).is_err());
+
+        // write_ssh_mpint and mpint_to_be_32 edge cases.
+        let mut zero_mp = Vec::new();
+        write_ssh_mpint(&mut zero_mp, &[0u8; 32]);
+        assert_eq!(zero_mp, vec![0, 0, 0, 0]);
+        assert!(mpint_to_be_32(&[]).is_none());
+        assert!(mpint_to_be_32(&[0x80, 0x01]).is_none());
+        assert!(mpint_to_be_32(&[0x00]).is_none());
+        assert!(mpint_to_be_32(&[0x01; 33]).is_none());
+        assert_eq!(mpint_to_be_32(&[0x00, 0x80]).unwrap()[31], 0x80);
+
+        // WireReader error cases.
+        let mut r = WireReader::new(&[]);
+        assert!(r.read_u8().is_err());
+        assert!(r.read_u32().is_err());
+        let mut r_short = WireReader::new(&[0, 0, 0, 5, 1, 2]);
+        assert!(r_short.read_string().is_err());
+
+        // classify_sign_request malformed SSHSIG and UserAuth edge cases.
+        assert_eq!(
+            classify_sign_request(b"SSHSIG\x00\x00"),
+            SshSignContext::Unknown
+        );
+        let mut bad_ns = Vec::from(&b"SSHSIG"[..]);
+        write_ssh_string(&mut bad_ns, b"bad space");
+        write_ssh_string(&mut bad_ns, b"");
+        write_ssh_string(&mut bad_ns, b"sha512");
+        write_ssh_string(&mut bad_ns, &[1; 32]);
+        assert_eq!(classify_sign_request(&bad_ns), SshSignContext::Unknown);
+
+        // UserAuth with control-only username -> sanitizes to empty -> Unknown.
+        let mut ctrl_auth = Vec::new();
+        write_ssh_string(&mut ctrl_auth, &[0x11; 32]);
+        ctrl_auth.push(SSH_MSG_USERAUTH_REQUEST);
+        write_ssh_string(&mut ctrl_auth, b"\x00\x07");
+        write_ssh_string(&mut ctrl_auth, b"ssh-connection");
+        write_ssh_string(&mut ctrl_auth, b"publickey");
+        ctrl_auth.push(1);
+        write_ssh_string(&mut ctrl_auth, b"ssh-ed25519");
+        write_ssh_string(&mut ctrl_auth, &[0x22; 51]);
+        assert_eq!(classify_sign_request(&ctrl_auth), SshSignContext::Unknown);
+
+        // Agent message decode errors (trailing bytes on REQUEST_IDENTITIES & SIGN_REQUEST).
+        assert!(decode_agent_message(&[SSH_AGENTC_REQUEST_IDENTITIES, 0x00]).is_err());
+        let mut bad_sign = vec![SSH_AGENTC_SIGN_REQUEST];
+        write_ssh_string(&mut bad_sign, b"k");
+        write_ssh_string(&mut bad_sign, b"d");
+        bad_sign.extend_from_slice(&0u32.to_be_bytes());
+        bad_sign.push(0xFF);
+        assert!(decode_agent_message(&bad_sign).is_err());
+
+        // Agent response frame encoding for IdentitiesAnswer & SignResponse.
+        let id_frame = encode_agent_frame(&SshAgentResponse::IdentitiesAnswer(vec![
+            SshAgentIdentity {
+                key_blob: b"blob1".to_vec(),
+                comment: "dev@host".into(),
+            },
+        ]));
+        assert_eq!(id_frame[4], SSH_AGENT_IDENTITIES_ANSWER);
+        let sig_frame = encode_agent_frame(&SshAgentResponse::SignResponse(b"sigbytes".to_vec()));
+        assert_eq!(sig_frame[4], SSH_AGENT_SIGN_RESPONSE);
     }
 }

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! An identity's fields. They are kept among an item's other fields
 //! (`custom_fields`), under the names the owner reads there, which are also

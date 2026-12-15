@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Runs crates' tests on an Android device or emulator that adb reaches,
 # built for arm64 with the Android NDK. Each crate's test programs and its

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Builds the Android release of the current commit twice, each time from a
 # fresh export, and compares the lists of the APK's files without its

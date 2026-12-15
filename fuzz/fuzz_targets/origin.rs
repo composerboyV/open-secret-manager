@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! An origin, as a browser or a stored login's address gives it. Reading
 //! never fails but by refusing; an origin read is written back exactly as

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! What a member sends on the control-plane channel, and what it answers:
 //! JSON that is refused, or a message that writes back as JSON that reads

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Portable FIDO Credential Exchange Format (CXF 1.0) JSON exporter.
 //!

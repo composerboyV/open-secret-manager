@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 //! Offline Sigstore v0.3 bundle verification (`application/vnd.dev.sigstore.bundle.v0.3+json`).
 //!
@@ -735,3 +736,7 @@ fn parse_u64_strict(text: &str) -> Option<u64> {
     }
     text.parse::<u64>().ok()
 }
+
+#[cfg(test)]
+#[path = "sigstore_tests.rs"]
+pub(crate) mod tests;

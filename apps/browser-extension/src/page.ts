@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
 // What the extension's background and the script it puts into a page say
 // to each other, over a connection that lasts as long as the page's

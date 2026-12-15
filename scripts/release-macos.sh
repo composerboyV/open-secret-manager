@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 # SPDX-License-Identifier: GPL-3.0-only
 # Builds the macOS release of the desktop app from the current commit and
 # puts in dist/macos/<commit>/: the disk image holding the app, its SHA-256,
