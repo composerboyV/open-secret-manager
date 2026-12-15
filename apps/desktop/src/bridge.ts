@@ -2,7 +2,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -34,6 +34,10 @@ function previewAsks(what: string): boolean {
 /** Whether the preview shows a vault of two devices (`?devices`): this one, which votes, and a phone, which does not. With `?without-vote` as well, this one is the device that does not vote, and the other the only one that does. */
 export function previewHasDevices(): boolean {
   return !native() && previewAsks("devices");
+}
+
+export function previewHasBackup(): boolean {
+  return !native() && previewAsks("backup-panel");
 }
 
 const previewDevices: DevicesInfo = {
@@ -982,6 +986,26 @@ export const bridge: DesktopBridge = {
   },
   putUnreadableAway: () => nativeOnly("put_unreadable_away"),
   saveBackup: () => nativeOnly("save_backup"),
+  async verifyBackup(recoveryKey) {
+    const invoke = native();
+    if (invoke) return (await invoke("verify_backup", { recoveryKey: recoveryKey ?? null })) as VerifiedBackup | null;
+    const trimmed = recoveryKey?.trim() ?? "";
+    if (trimmed && !trimmed.startsWith("OSM-RK1-")) {
+      throw { code: "invalid_recovery_key", message: "invalid recovery key format" };
+    }
+    if (trimmed === "OSM-RK1-WRONG") {
+      throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    }
+    return {
+      filename: "Open Secret Manager backup 2026-12-15.osmbackup",
+      formatVersion: 5,
+      items: previewEntries.length,
+      revisions: previewEntries.length * 2,
+      held: 0,
+      attachments: 2,
+      matchesActiveVault: trimmed !== "OSM-RK1-OTHER",
+    };
+  },
   async exportFidoCxf(currentPassword, includePasskeys) {
     const invoke = native();
     if (invoke) return (await invoke("export_fido_cxf", { currentPassword, includePasskeys })) as ExportedCxf | null;

@@ -40,9 +40,9 @@ use crate::{
         FIRST_EPOCH, MAX_BACKUP_BYTES, MAX_EPOCH, MAX_ITEM_BYTES, MAX_PARENTS, MAX_RELAY_CODE,
         RECORD_FORMAT_VERSION, RELAY_ID,
     },
-    BackupCheck, DeletedItem, Error, FillCredentials, ForkReport, HistoryVersion, IngressReport,
-    Item, ItemSummary, ItemVersion, Origin, QuarantinedRevision, RecoveryKey, Result, RevisionInfo,
-    StageOutcome, UnlockSession, VaultItem,
+    BackupCheck, BackupVerification, DeletedItem, Error, FillCredentials, ForkReport,
+    HistoryVersion, IngressReport, Item, ItemSummary, ItemVersion, Origin, QuarantinedRevision,
+    RecoveryKey, Result, RevisionInfo, StageOutcome, UnlockSession, VaultItem,
 };
 
 pub(crate) use crate::shared::{backup_aad, saved_at, version_plaintext, MAX_EPOCHS, RESERVED_IDS};
@@ -2928,6 +2928,102 @@ impl Vault {
         let payload: BackupPayload = serde_json::from_slice(&plaintext)
             .map_err(|_| Error::InvalidBackup("invalid payload".into()))?;
         self.verify_backup_payload_for_check(&payload)
+    }
+
+    /// Reads back and cryptographically verifies an existing `.osmbackup` file
+    /// (v4 or v5) belonging to this unlocked vault without mutating vault state.
+    pub fn verify_backup_with_vault(&self, path: impl AsRef<Path>) -> Result<BackupVerification> {
+        let path = path.as_ref();
+        let format_version = if backup_v5::is_backup_v5(path)? {
+            backup_v5::BACKUP_V5_FORMAT_VERSION
+        } else {
+            BACKUP_FORMAT_VERSION
+        };
+        let check = self.check_backup(path)?;
+        Ok(BackupVerification {
+            check,
+            format_version,
+            vault_id: self.header.vault_id,
+        })
+    }
+
+    /// Pure read-only verification of any `.osmbackup` file (v4 or v5) using a
+    /// supplied [`RecoveryKey`]. Verifies recovery-key unwrapping, payload
+    /// decryption, every device signature, every revision AEAD ciphertext and
+    /// parent graph, and (for v5) every retained attachment chunk and footer
+    /// without writing any file to disk or mutating any vault.
+    pub fn verify_backup_file(
+        path: impl AsRef<Path>,
+        recovery: &RecoveryKey,
+    ) -> Result<BackupVerification> {
+        let path = path.as_ref();
+        if backup_v5::is_backup_v5(path)? {
+            let file = std::fs::File::open(path)?;
+            let mut reader = BackupV5Reader::open(std::io::BufReader::new(file), |header| {
+                let unwrapped = decrypt(
+                    recovery.expose(),
+                    &header.recovery_nonce,
+                    &key_wrap_aad(&header.vault_id, b"recovery"),
+                    &header.recovery_wrapped_key,
+                )
+                .map_err(|_| Error::InvalidCredentials)?;
+                to_key(&unwrapped)
+            })?;
+            let vault_id = reader.header().vault_id;
+            let payload = reader.read_vault_payload()?;
+            let (mut check, retained) = verify_backup_payload_standalone(&vault_id, &payload)?;
+            let (verified_attachments, _) =
+                reader.finish_attachments_and_footer(&retained, None)?;
+            check.attachments = verified_attachments;
+            return Ok(BackupVerification {
+                check,
+                format_version: backup_v5::BACKUP_V5_FORMAT_VERSION,
+                vault_id,
+            });
+        }
+
+        let envelope = read_backup(path)?;
+        if envelope.magic != "OSM-BACKUP" {
+            return Err(Error::InvalidBackup("invalid magic".into()));
+        }
+        if envelope.format_version != BACKUP_FORMAT_VERSION {
+            return Err(Error::UnsupportedVersion(envelope.format_version));
+        }
+        let vault_id = decode_array::<32>(&envelope.vault_id)?;
+        let recovery_nonce = decode_array::<NONCE_LEN>(&envelope.recovery_nonce)?;
+        let recovery_wrapped_key = decode(&envelope.recovery_wrapped_key)?;
+        if recovery_wrapped_key.len() != KEY_LEN + 16 {
+            return Err(Error::InvalidBackup(
+                "invalid recovery wrapping length".into(),
+            ));
+        }
+        let source_root = decrypt(
+            recovery.expose(),
+            &recovery_nonce,
+            &key_wrap_aad(&vault_id, b"recovery"),
+            &recovery_wrapped_key,
+        )
+        .map_err(|_| Error::InvalidCredentials)?;
+        let source_root = to_key(&source_root)?;
+        let nonce = decode_array::<NONCE_LEN>(&envelope.nonce)?;
+        let ciphertext = decode(&envelope.ciphertext)?;
+        let aad = backup_aad(
+            &vault_id,
+            &envelope.recovery_nonce,
+            &envelope.recovery_wrapped_key,
+        );
+        let plaintext = Zeroizing::new(
+            decrypt(&source_root, &nonce, &aad, &ciphertext)
+                .map_err(|_| Error::InvalidBackup("authentication failed".into()))?,
+        );
+        let payload: BackupPayload = serde_json::from_slice(&plaintext)
+            .map_err(|_| Error::InvalidBackup("invalid payload".into()))?;
+        let (check, _) = verify_backup_payload_standalone(&vault_id, &payload)?;
+        Ok(BackupVerification {
+            check,
+            format_version: BACKUP_FORMAT_VERSION,
+            vault_id,
+        })
     }
 
     fn verify_backup_payload_for_check(&self, payload: &BackupPayload) -> Result<BackupCheck> {
@@ -6390,6 +6486,204 @@ impl Vault {
             .find(|desc| desc.id == attachment_id)
             .ok_or(Error::NotFound)
     }
+}
+
+/// Pure read-only verification of a decrypted [`BackupPayload`] without an
+/// open [`Vault`] instance: verifies every device key, epoch key, revision
+/// parent graph, Ed25519 author signature, AEAD ciphertext, item validity,
+/// valid held quarantine count, and retained v5 attachment descriptors.
+fn verify_backup_payload_standalone(
+    vault_id: &[u8; 32],
+    payload: &BackupPayload,
+) -> Result<(BackupCheck, BTreeMap<String, AttachmentDescriptor>)> {
+    validate_backup_payload(payload, vault_id)?;
+    let mut devices: HashMap<[u8; DEVICE_ID_LEN], VerifyingKey> =
+        HashMap::with_capacity(payload.devices.len());
+    for rec in &payload.devices {
+        let vk = VerifyingKey::from_bytes(&rec.public_key).map_err(|_| Error::InvalidSignature)?;
+        devices.insert(rec.device_id, vk);
+    }
+    let mut epoch_keys: HashMap<u64, Zeroizing<[u8; KEY_LEN]>> =
+        HashMap::with_capacity(payload.epoch_keys.len());
+    for rec in &payload.epoch_keys {
+        epoch_keys.insert(rec.epoch, Zeroizing::new(rec.key));
+    }
+
+    let decrypt_rev = |rev: &EncryptedRevision| -> Result<Zeroizing<Vec<u8>>> {
+        let key = epoch_keys
+            .get(&rev.key_epoch)
+            .ok_or(Error::MissingEpochKey)?;
+        decrypt(key, &rev.nonce, &rev.aad(), &rev.ciphertext).map_err(|_| Error::Crypto)
+    };
+    let open_verified = |rev: &EncryptedRevision| -> Result<Zeroizing<Vec<u8>>> {
+        let author = devices
+            .get(&rev.author_device_id)
+            .ok_or(Error::UnknownAuthor)?;
+        let signature =
+            Signature::from_slice(&rev.signature).map_err(|_| Error::InvalidSignature)?;
+        let aad = rev.aad();
+        author
+            .verify_strict(
+                &revision_signature_message(&aad, &rev.nonce, &rev.ciphertext),
+                &signature,
+            )
+            .map_err(|_| Error::InvalidSignature)?;
+        decrypt_rev(rev)
+    };
+    let check_holdable = |rev: &EncryptedRevision| -> Result<()> {
+        let plaintext = if devices.contains_key(&rev.author_device_id) {
+            open_verified(rev)?
+        } else {
+            decrypt_rev(rev)?
+        };
+        if !rev.tombstone {
+            let item: Item = serde_json::from_slice(&plaintext).map_err(|_| Error::Crypto)?;
+            item.validate()?;
+            if item.id != rev.item_id {
+                return Err(Error::Crypto);
+            }
+        }
+        Ok(())
+    };
+
+    let item_of: HashMap<String, &str> = payload
+        .revisions
+        .iter()
+        .map(|revision| (revision.revision_id(), revision.item_id.as_str()))
+        .collect();
+    for revision in &payload.revisions {
+        if revision
+            .parents
+            .iter()
+            .any(|parent| item_of.get(parent) != Some(&revision.item_id.as_str()))
+        {
+            return Err(Error::InvalidBackup(
+                "a revision builds on one the backup does not hold".into(),
+            ));
+        }
+        if revision.validate_shape(vault_id).is_err()
+            || !devices.contains_key(&revision.author_device_id)
+            || check_holdable(revision).is_err()
+        {
+            return Err(Error::InvalidBackup(
+                "a revision in the backup does not verify".into(),
+            ));
+        }
+    }
+
+    let mut held = HashSet::new();
+    let mut held_bytes = 0_i64;
+    for revision in &payload.quarantine {
+        let id = revision.revision_id();
+        if item_of.contains_key(&id)
+            || held.contains(&id)
+            || revision.validate_shape(vault_id).is_err()
+            || check_holdable(revision).is_err()
+        {
+            continue;
+        }
+        let bytes = i64::try_from(revision.ciphertext.len()).unwrap_or(i64::MAX);
+        if held.len() as i64 >= MAX_QUARANTINE
+            || held_bytes.saturating_add(bytes) > MAX_QUARANTINE_BYTES
+        {
+            continue;
+        }
+        held_bytes = held_bytes.saturating_add(bytes);
+        held.insert(id);
+    }
+
+    // Compute retained attachment descriptors across live heads and non-purged Recently deleted heads.
+    let mut by_id: HashMap<String, &EncryptedRevision> =
+        HashMap::with_capacity(payload.revisions.len());
+    let mut referenced_parents: HashSet<&str> = HashSet::new();
+    for rev in &payload.revisions {
+        by_id.insert(rev.revision_id(), rev);
+        for p in &rev.parents {
+            referenced_parents.insert(p.as_str());
+        }
+    }
+    let mut heads_by_item: BTreeMap<&str, Vec<&EncryptedRevision>> = BTreeMap::new();
+    for (rev_id, rev) in &by_id {
+        if RESERVED_IDS.contains(&rev.item_id.as_str()) {
+            continue;
+        }
+        if !referenced_parents.contains(rev_id.as_str()) {
+            heads_by_item
+                .entry(rev.item_id.as_str())
+                .or_default()
+                .push(rev);
+        }
+    }
+    let mut retained = BTreeMap::new();
+    for heads in heads_by_item.into_values() {
+        let mut has_live = false;
+        for head in &heads {
+            if !head.tombstone {
+                has_live = true;
+                let plaintext = open_verified(head)?;
+                let mut item: Item =
+                    serde_json::from_slice(&plaintext).map_err(|_| Error::Crypto)?;
+                for desc in std::mem::take(&mut item.attachments) {
+                    retained.entry(desc.id.clone()).or_insert(desc);
+                }
+            }
+        }
+        if !has_live {
+            let mut purged = false;
+            for head in &heads {
+                if is_purged(&open_verified(head)?) {
+                    purged = true;
+                    break;
+                }
+            }
+            if purged {
+                continue;
+            }
+            let mut waiting: Vec<&str> = heads
+                .iter()
+                .flat_map(|h| h.parents.iter().map(String::as_str))
+                .collect();
+            let mut seen = HashSet::new();
+            while let Some(pid) = waiting.pop() {
+                if !seen.insert(pid) {
+                    continue;
+                }
+                let Some(rev) = by_id.get(pid) else {
+                    continue;
+                };
+                if rev.tombstone {
+                    waiting.extend(rev.parents.iter().map(String::as_str));
+                    continue;
+                }
+                let plaintext = open_verified(rev)?;
+                let mut item: Item =
+                    serde_json::from_slice(&plaintext).map_err(|_| Error::Crypto)?;
+                for desc in std::mem::take(&mut item.attachments) {
+                    retained.entry(desc.id.clone()).or_insert(desc);
+                }
+                break;
+            }
+        }
+    }
+
+    let revisions: Vec<&EncryptedRevision> = payload
+        .revisions
+        .iter()
+        .filter(|revision| !RESERVED_IDS.contains(&revision.item_id.as_str()))
+        .collect();
+    let items: BTreeSet<&str> = revisions
+        .iter()
+        .map(|revision| revision.item_id.as_str())
+        .collect();
+    Ok((
+        BackupCheck {
+            items: items.len(),
+            revisions: revisions.len(),
+            held: held.len(),
+            attachments: 0,
+        },
+        retained,
+    ))
 }
 
 /// Errors that prove a revision itself is invalid, as opposed to a storage

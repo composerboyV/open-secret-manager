@@ -90,9 +90,13 @@ surface. The project explicitly does **not** intend to:
    currently ~87.8% production line coverage across core security crates) tracks
    progress toward OpenSSF Gold statement/branch targets.
 4. **Additional vault capabilities within the strict security boundary:**
-   Bounded encrypted file attachments ([ADR-0004](docs/adr/0004-encrypted-file-attachments.md))
-   and cryptographically isolated multi-vault workspaces with simultaneous unlock
-   ([ADR-0005](docs/adr/0005-multi-vault-workspaces.md)) are implemented across
-   core, desktop, and mobile (`osm-mobile`, Android, and iOS) while preserving
-   zero-plaintext UI, write-only secrets, vault-agnostic browser messaging, and
-   Raft membership invariants in [`docs/threat-model.md`](docs/threat-model.md).
+   Bounded encrypted file attachments ([ADR-0004](docs/adr/0004-encrypted-file-attachments.md)),
+   cryptographically isolated multi-vault workspaces with simultaneous unlock
+   ([ADR-0005](docs/adr/0005-multi-vault-workspaces.md)), opt-in HIBP
+   k-Anonymity breached password checks, opt-in Native SSH Agent
+   ([ADR-0006](docs/adr/0006-native-ssh-agent.md)), and existing `.osmbackup`
+   (v4/v5) integrity verification are implemented across core, desktop, and
+   mobile (`osm-mobile`, Android, and iOS; public SSH key display on mobile and
+   Track 2 extension) while preserving zero-plaintext UI, write-only secrets,
+   vault-agnostic browser messaging, and Raft membership invariants in
+   [`docs/threat-model.md`](docs/threat-model.md).

@@ -45,6 +45,18 @@ pub struct Saved {
     pub(crate) attachments: usize,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedBackup {
+    pub(crate) filename: String,
+    pub(crate) format_version: u32,
+    pub(crate) items: usize,
+    pub(crate) revisions: usize,
+    pub(crate) held: usize,
+    pub(crate) attachments: usize,
+    pub(crate) matches_active_vault: bool,
+}
+
 fn locked() -> CommandError {
     CommandError {
         code: "locked",
@@ -136,6 +148,95 @@ pub async fn save_backup<R: Runtime>(
     // For the vault's other devices to learn of it.
     network::schedule_sync_slot(&app, &slot);
     Ok(Some(saved))
+}
+
+/// Opens a native file picker and cryptographically verifies an existing
+/// `.osmbackup` (v4 or v5) without mutating any vault state.
+///
+/// - When `recovery_key` is omitted or empty, verifies against the active
+///   unlocked vault (requiring recovery to be enabled on this device).
+/// - When `recovery_key` is provided (e.g. testing a printed paper key or
+///   checking another vault's backup), verifies purely read-only with that key.
+#[tauri::command]
+pub async fn verify_backup<R: Runtime>(
+    recovery_key: Option<String>,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<Option<VerifiedBackup>, CommandError> {
+    let recovery_key = recovery_key.map(Zeroizing::new);
+    let parsed_recovery = match recovery_key
+        .as_deref()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => Some(RecoveryKey::parse(raw)?),
+        None => None,
+    };
+
+    let slot = state.active_slot();
+    if parsed_recovery.is_none() {
+        let vault = slot.vault.lock().await;
+        let vault = vault
+            .as_ref()
+            .filter(|vault| vault.is_unlocked())
+            .ok_or_else(locked)?;
+        if !vault.recovery_enabled() {
+            return Err(osm_vault_core::Error::RecoveryNotEnabled.into());
+        }
+    }
+
+    let mut ask = dialog(&app).set_title("Verify an existing backup");
+    if let Some(documents) = dirs::document_dir() {
+        ask = ask.set_directory(documents);
+    }
+    let Some(path) = chosen(|answer| ask.pick_file(answer)).await else {
+        return Ok(None);
+    };
+    let verified = verify_at(&slot, &path, parsed_recovery.as_ref()).await?;
+    Ok(Some(verified))
+}
+
+pub(crate) async fn verify_at(
+    slot: &VaultSlot,
+    path: &Path,
+    recovery: Option<&RecoveryKey>,
+) -> Result<VerifiedBackup, CommandError> {
+    let filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    let (verification, matches_active_vault) = match recovery {
+        Some(key) => {
+            let active_id = {
+                let vault = slot.vault.lock().await;
+                vault
+                    .as_ref()
+                    .filter(|vault| vault.is_unlocked())
+                    .map(osm_vault_core::Vault::vault_id)
+            };
+            let verification = osm_vault_core::Vault::verify_backup_file(path, key)?;
+            let matches = active_id == Some(verification.vault_id);
+            (verification, matches)
+        }
+        None => {
+            let vault = slot.vault.lock().await;
+            let vault = vault
+                .as_ref()
+                .filter(|vault| vault.is_unlocked())
+                .ok_or_else(locked)?;
+            let verification = vault.verify_backup_with_vault(path)?;
+            (verification, true)
+        }
+    };
+    Ok(VerifiedBackup {
+        filename,
+        format_version: verification.format_version,
+        items: verification.check.items,
+        revisions: verification.check.revisions,
+        held: verification.check.held,
+        attachments: verification.check.attachments,
+        matches_active_vault,
+    })
 }
 
 /// Writes a backup to `path` and reads it back.

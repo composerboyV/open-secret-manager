@@ -456,3 +456,103 @@ fn the_password_changes_given_the_current_one() {
             .unwrap();
     });
 }
+
+#[test]
+fn existing_backups_verify_with_active_vault_or_offline_recovery_key_and_reject_tamper() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = shell(dir.path());
+    let handle = app.handle().clone();
+
+    tauri::async_runtime::block_on(async move {
+        let recovery_text = crate::create_vault(PASSWORD.into(), handle.state(), handle.clone())
+            .await
+            .unwrap();
+        let recovery = osm_vault_core::RecoveryKey::parse(&recovery_text).unwrap();
+
+        {
+            let slot = handle.state::<AppState>().active_slot();
+            let mut guard = slot.vault.lock().await;
+            guard.as_mut().unwrap().put(mail("s3cret-pass-1")).unwrap();
+        }
+
+        let backup_path = dir.path().join("verified.osmbackup");
+        let saved = backup::write(&handle.state::<AppState>(), &backup_path)
+            .await
+            .unwrap();
+        assert_eq!(saved.items, 1);
+
+        let slot = handle.state::<AppState>().active_slot();
+        // 1) Vault without attachments exports v4 JSON; verify with active vault & offline key.
+        let active_v4 = backup::verify_at(&slot, &backup_path, None).await.unwrap();
+        assert_eq!(active_v4.filename, "verified.osmbackup");
+        assert_eq!(active_v4.format_version, 4);
+        assert_eq!(active_v4.items, 1);
+        assert_eq!(active_v4.attachments, 0);
+        assert!(active_v4.matches_active_vault);
+
+        let offline_v4 = backup::verify_at(&slot, &backup_path, Some(&recovery))
+            .await
+            .unwrap();
+        assert_eq!(offline_v4.format_version, 4);
+        assert_eq!(offline_v4.items, 1);
+        assert!(offline_v4.matches_active_vault);
+
+        // 2) Add an encrypted attachment -> exports streaming Backup v5; verify both ways!
+        let sample_file = dir.path().join("note.txt");
+        std::fs::write(&sample_file, b"offline-recovery-check").unwrap();
+        {
+            let mut guard = slot.vault.lock().await;
+            let vault = guard.as_mut().unwrap();
+            let pending = [osm_vault_core::PendingFileAttachment {
+                path: &sample_file,
+                filename: Some("note.txt"),
+                mime_type: Some("text/plain"),
+            }];
+            let mut attached_item = osm_vault_core::Item::new("Attached Note");
+            attached_item.kind = osm_vault_core::ItemKind::SecureNote;
+            vault.put_with_attachments(attached_item, &pending).unwrap();
+        }
+        let backup_v5_path = dir.path().join("verified-v5.osmbackup");
+        let saved_v5 = backup::write(&handle.state::<AppState>(), &backup_v5_path)
+            .await
+            .unwrap();
+        assert_eq!(saved_v5.attachments, 1);
+
+        let active_v5 = backup::verify_at(&slot, &backup_v5_path, None)
+            .await
+            .unwrap();
+        assert_eq!(active_v5.format_version, 5);
+        assert_eq!(active_v5.items, 2);
+        assert_eq!(active_v5.attachments, 1);
+        assert!(active_v5.matches_active_vault);
+
+        let offline_v5 = backup::verify_at(&slot, &backup_v5_path, Some(&recovery))
+            .await
+            .unwrap();
+        assert_eq!(offline_v5.format_version, 5);
+        assert_eq!(offline_v5.items, 2);
+        assert_eq!(offline_v5.attachments, 1);
+        assert!(offline_v5.matches_active_vault);
+
+        // 3) Wrong recovery key fails closed.
+        let other_dir = tempfile::tempdir().unwrap();
+        let (_, other_recovery) =
+            osm_vault_core::Vault::create(other_dir.path().join("other.sqlite3"), PASSWORD)
+                .unwrap();
+        assert_eq!(
+            code(backup::verify_at(&slot, &backup_v5_path, Some(&other_recovery)).await),
+            "invalid_credentials"
+        );
+
+        // 4) Flipping one byte in the v5 backup fails closed.
+        let mut bytes = std::fs::read(&backup_v5_path).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0x01;
+        let tampered = dir.path().join("tampered.osmbackup");
+        std::fs::write(&tampered, bytes).unwrap();
+        assert!(backup::verify_at(&slot, &tampered, None).await.is_err());
+        assert!(backup::verify_at(&slot, &tampered, Some(&recovery))
+            .await
+            .is_err());
+    });
+}

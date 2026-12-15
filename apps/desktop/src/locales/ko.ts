@@ -1164,6 +1164,18 @@ export const KO_MESSAGES = {
   "SSH signature request denied": "SSH 서명 요청을 거절했습니다",
   "Could not answer SSH signing request": "SSH 서명 요청에 응답할 수 없습니다",
 
+  // Existing backup integrity check UI
+  "Verify an existing backup": "기존 백업 무결성 검증",
+  "Reads a backup file (v4 or v5) and checks its encryption, signatures, and every attachment chunk without changing this vault.": "백업 파일(v4 또는 v5)을 읽어 이 볼트를 변경하지 않고 암호화, 서명, 모든 첨부 파일 청크를 검증합니다.",
+  "Test a printed or offline recovery key": "인쇄·오프라인 복구 키로 테스트",
+  "Recovery key (OSM-RK1-…)": "복구 키 (OSM-RK1-…)",
+  "Verify a backup file…": "백업 파일 검증…",
+  "Verifying…": "검증 중…",
+  "Backup verified": "백업 검증 완료",
+  "Backup v{version} · {items} with {revisions}{attachments}{held}": "백업 v{version} · {items}, {revisions}{attachments}{held}",
+  "Matches this vault": "현재 볼트와 일치합니다",
+  "Belongs to another vault (valid with the recovery key provided)": "다른 볼트의 백업입니다 (입력한 복구 키로 유효함)",
+  "The backup could not be verified": "백업을 검증할 수 없습니다",
 } as const;
 
 export type MessageKey = keyof typeof KO_MESSAGES;

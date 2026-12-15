@@ -36,7 +36,7 @@ of your passwords elsewhere too. To report a weakness, see
 <p>
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/images/desktop-vault-light.png">
-    <img src="docs/images/desktop-vault.png" alt="The desktop app: the vault's items, tags, password health, and one login" width="610">
+    <img src="docs/images/desktop-vault.png" alt="The desktop app: multi-vault workspaces, tags, SSH key metadata, and encrypted file attachments" width="610">
   </picture>
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" alt="The Android app: a login with live one-time code, custom fields, and tags" width="175">
 </p>
@@ -51,13 +51,29 @@ and send: [PRIVACY.md](PRIVACY.md).
 
 ## Highlights
 
-- **Encrypted local vault &amp; portable formats:** logins, passkeys (WebAuthn),
-  RFC 6238 TOTP codes (SHA-1/256/512 + QR scan), payment cards, structured
-  identities, secure notes, write-only custom fields, tags, on-device password
-  health, and password/passphrase generation. Imports from **Bitwarden JSON,
+- **Encrypted local vaults, multi-vault workspaces &amp; portable formats:**
+  logins, passkeys (WebAuthn), RFC 6238 TOTP codes (SHA-1/256/512 + QR scan),
+  payment cards, structured identities, secure notes, write-only custom fields,
+  tags, **bounded encrypted file attachments** (`<= 10 MiB`/file, `<= 512 MiB`/vault,
+  streaming Backup v5, pull-only peer sync; [ADR 0004](docs/adr/0004-encrypted-file-attachments.md)),
+  **cryptographically isolated multi-vault workspaces** (up to 8 vaults with
+  simultaneous unlock, unified cross-vault autofill badges, and zero-plaintext
+  Move/Copy; [ADR 0005](docs/adr/0005-multi-vault-workspaces.md)), on-device
+  password health + **opt-in HIBP k-Anonymity breach check** (default OFF,
+  manual confirmation, padded 5-char SHA-1 prefixes), password/passphrase
+  generation, and **existing `.osmbackup` (v4/v5) integrity verification**
+  (active vault or offline paper recovery key). Imports from **Bitwarden JSON,
   Proton Pass JSON/CSV, FIDO CXF 1.0 JSON, 1Password CSV, KeePassXC CSV, Chrome
   CSV, and Firefox CSV**, with portable **FIDO CXF 1.0 JSON export** across
   Desktop, Android, and iOS.
+- **Opt-in Native SSH Agent ([ADR 0006](docs/adr/0006-native-ssh-agent.md)):**
+  store or generate `ssh-ed25519` and `ecdsa-sha2-nistp256` keys inside your
+  encrypted vault (zero new dependencies, zero plaintext private keys on disk
+  or in WebView/mobile UI). Turn on the local SSH Agent in Desktop Settings
+  (`0600` Unix socket with peer-UID check or Windows owner-only SID DACL named
+  pipe) to sign SSH logins and Git commits (`SSHSIG`) across all unlocked
+  vaults with an explicit per-request approval modal (Approve once by default,
+  or optional 10-minute per-key RAM grace cleared immediately on lock/sleep).
 - **Hybrid post-quantum cryptography:** pure-Rust formally verified Cryspen
   `libcrux-ml-kem` (`X25519MLKEM768` TLS 1.3 + `OSK2` `X25519 + ML-KEM-768`
   epoch-key envelopes with anti-downgrade) and `libcrux-ml-dsa` (**Ed25519 +
@@ -79,9 +95,11 @@ and send: [PRIVACY.md](PRIVACY.md).
      optional WebAuthn PRF unlock, and unlocked-only non-voting Raft learner
      sync over `osm-relay --ws-listen` (with explicit browser-boundary
      disclosure).
-- **Accessible cross-platform UI:** unified Warm Paper (light) &amp; Warm
-  Obsidian (dark) themes with WCAG 2.1 AA contrast and full English / Korean
-  localization across Desktop, Browser Extension, Android, and iOS.
+- **Accessible cross-platform UI &amp; keyboard workflow:** unified Warm Paper
+  (light) &amp; Warm Obsidian (dark) themes with WCAG 2.1 AA contrast, Desktop
+  `⌘K`/`Ctrl+K` zero-plaintext Quick Command Palette and shortcuts, and full
+  English / Korean localization across Desktop, Browser Extension, Android,
+  and iOS.
 
 ## Getting it
 

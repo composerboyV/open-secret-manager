@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, Keyboard, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Terminal, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
-import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
+import { bridge, hasNativeBridge, previewHasBackup, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
 import { getActiveLocale, tStatic, useI18n, type LocalePreference } from "./i18n";
@@ -9,7 +9,7 @@ import { ModalDialog } from "./ModalDialog";
 import { useTheme, type ThemePreference } from "./theme";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary, WeakReason } from "./types";
 
 const VAULT_COLORS: readonly VaultBadgeColor[] = ["cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate"];
 const MAX_VAULT_SLOTS = 8;
@@ -1615,7 +1615,7 @@ function App() {
         <div className="sidebar-bottom">
           <button className="utility" onClick={() => setGeneratorOpen(true)}><Sparkles size={16} aria-hidden="true" /> {t("Generator")}</button>
           <button className={`utility ${effectiveView === "archives" ? "active" : ""}`} aria-current={effectiveView === "archives" ? "page" : undefined} onClick={() => switchView("archives")} disabled={previewMode}><Archive size={16} aria-hidden="true" /> {t("Archive")}</button>
-          <button className={`utility ${effectiveView === "backup" ? "active" : ""}`} aria-current={effectiveView === "backup" ? "page" : undefined} onClick={() => switchView("backup")} disabled={previewMode || locked}><HardDriveDownload size={16} aria-hidden="true" /> {t("Back up")}</button>
+          <button className={`utility ${effectiveView === "backup" ? "active" : ""}`} aria-current={effectiveView === "backup" ? "page" : undefined} onClick={() => switchView("backup")} disabled={(previewMode && !previewHasBackup()) || locked}><HardDriveDownload size={16} aria-hidden="true" /> {t("Back up")}</button>
           <button className={`utility ${effectiveView === "browser" ? "active" : ""}`} aria-current={effectiveView === "browser" ? "page" : undefined} onClick={() => switchView("browser")} disabled={previewMode}><Globe size={16} aria-hidden="true" /> {t("Browser")}</button>
           <button className={`utility ${effectiveView === "deleted" ? "active" : ""}`} aria-current={effectiveView === "deleted" ? "page" : undefined} onClick={() => void openDeleted()} disabled={locked}><Trash2 size={16} aria-hidden="true" /> {t("Recently deleted")}</button>
           <button className={`utility ${effectiveView === "settings" ? "active" : ""}`} aria-current={effectiveView === "settings" ? "page" : undefined} onClick={() => switchView("settings")}><SettingsIcon size={16} aria-hidden="true" /> {t("Settings")}</button>
@@ -2673,6 +2673,10 @@ function BackupPanel({ recoveryOn, onOpenDevices, onSaved, onNotice }: { recover
   const { t } = useI18n();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<SavedBackup | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verified, setVerified] = useState<VerifiedBackup | null>(null);
+  const [useOfflineKey, setUseOfflineKey] = useState(false);
+  const [offlineKey, setOfflineKey] = useState("");
 
   async function save() {
     setSaving(true);
@@ -2687,6 +2691,24 @@ function BackupPanel({ recoveryOn, onOpenDevices, onSaved, onNotice }: { recover
     }
   }
 
+  async function verifyExisting() {
+    setVerifying(true);
+    try {
+      const result = await bridge.verifyBackup(useOfflineKey ? offlineKey : undefined);
+      if (result) {
+        setVerified(result);
+        setOfflineKey("");
+      }
+    } catch (error) {
+      setVerified(null);
+      onNotice(commandMessage(error, t("The backup could not be verified")));
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  const canVerify = !verifying && (useOfflineKey ? offlineKey.trim().length > 0 : recoveryOn);
+
   return <div className="device-panel">
     <p className="review-hint">{t("A backup is one encrypted file with every item and its history. It opens with the vault's recovery key, not with a password. Keep the file and the key apart: the file wherever you like, the key offline.")}</p>
     <p className="review-hint">{t("If every device of this vault is lost, a new computer restores the backup with the recovery key, as a new vault that your other devices join again. Changes made after the backup are not in it.")}</p>
@@ -2698,6 +2720,23 @@ function BackupPanel({ recoveryOn, onOpenDevices, onSaved, onNotice }: { recover
       held: saved.held > 0 ? t(" · {count} held for review", { count: saved.held }) : "",
     })}</span></div></div>}
     <div className="form-actions"><button className="generate-button" disabled={saving || !recoveryOn} onClick={() => void save()}>{saving ? t("Saving…") : saved ? t("Save another backup") : t("Choose where to save")}</button></div>
+
+    <div className="storage-card" data-testid="backup-verify-card">
+      <h3 className="settings-heading">{t("Verify an existing backup")}</h3>
+      <p className="review-hint">{t("Reads a backup file (v4 or v5) and checks its encryption, signatures, and every attachment chunk without changing this vault.")}</p>
+      <label className="check-row"><input type="checkbox" checked={useOfflineKey} disabled={verifying} onChange={(event) => { setUseOfflineKey(event.target.checked); if (!event.target.checked) setOfflineKey(""); }} /> {t("Test a printed or offline recovery key")}</label>
+      {useOfflineKey && (
+        <label>{t("Recovery key")}<input type="password" aria-label={t("Recovery key (OSM-RK1-…)")} placeholder="OSM-RK1-…" value={offlineKey} disabled={verifying} onChange={(event) => setOfflineKey(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && canVerify) void verifyExisting(); }} /></label>
+      )}
+      {verified && <div className="conflict-banner saved-banner" data-testid="backup-verified-banner"><ShieldCheck size={16} /><div><strong>{t("Backup verified")}</strong><span>{verified.filename}</span><span>{t("Backup v{version} · {items} with {revisions}{attachments}{held}", {
+        version: verified.formatVersion,
+        items: verified.items === 1 ? t("{count} item", { count: verified.items }) : t("{count} items", { count: verified.items }),
+        revisions: verified.revisions === 1 ? t("{count} version", { count: verified.revisions }) : t("{count} versions", { count: verified.revisions }),
+        attachments: verified.attachments > 0 ? (verified.attachments === 1 ? t(" · {count} attachment", { count: verified.attachments }) : t(" · {count} attachments", { count: verified.attachments })) : "",
+        held: verified.held > 0 ? t(" · {count} held for review", { count: verified.held }) : "",
+      })}</span><span>{verified.matchesActiveVault ? t("Matches this vault") : t("Belongs to another vault (valid with the recovery key provided)")}</span></div></div>}
+      <div className="form-actions"><button type="button" className="secondary" disabled={!canVerify} onClick={() => void verifyExisting()}>{verifying ? t("Verifying…") : t("Verify a backup file…")}</button></div>
+    </div>
   </div>;
 }
 

@@ -36,10 +36,10 @@ pub use error::{Error, Result};
 pub use export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary};
 pub use import::preview_import;
 pub use model::{
-    normalize_tags, BackupCheck, DeletedItem, FillCredentials, ForkReport, HistoryVersion,
-    ImportFormat, ImportPreview, ImportWarning, IngressReport, Item, ItemKind, ItemSummary,
-    ItemVersion, PassphrasePolicy, PasswordPolicy, QuarantinedRevision, RevisionInfo, StageOutcome,
-    UnlockSession, VaultItem, MAX_TAGS, MAX_TAG_CHARS,
+    normalize_tags, BackupCheck, BackupVerification, DeletedItem, FillCredentials, ForkReport,
+    HistoryVersion, ImportFormat, ImportPreview, ImportWarning, IngressReport, Item, ItemKind,
+    ItemSummary, ItemVersion, PassphrasePolicy, PasswordPolicy, QuarantinedRevision, RevisionInfo,
+    StageOutcome, UnlockSession, VaultItem, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use osm_origin::Origin;
 pub use passkey::{Passkey, PasskeySummary};

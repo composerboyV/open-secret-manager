@@ -578,6 +578,17 @@ export type SavedBackup = {
   attachments?: number;
 };
 
+/** Result of cryptographically verifying an existing `.osmbackup` file (v4 or v5). */
+export type VerifiedBackup = {
+  filename: string;
+  formatVersion: number;
+  items: number;
+  revisions: number;
+  held: number;
+  attachments: number;
+  matchesActiveVault: boolean;
+};
+
 /** Non-secret summary of a FIDO CXF 1.0 portable export written to disk. */
 export type ExportedCxf = {
   path: string;
@@ -871,6 +882,8 @@ export type DesktopBridge = {
   putUnreadableAway: () => Promise<string>;
   /** Asks where to save a backup and saves it; `null` if the owner closed the dialog. */
   saveBackup: () => Promise<SavedBackup | null>;
+  /** Picks an existing `.osmbackup` (v4 or v5) and verifies its integrity without mutating vault state; `null` if cancelled. */
+  verifyBackup: (recoveryKey?: string) => Promise<VerifiedBackup | null>;
   /** Confirms this device's current password, asks where to export, and writes unencrypted FIDO CXF 1.0 JSON directly from native code; `null` if cancelled. */
   exportFidoCxf: (currentPassword: string, includePasskeys: boolean) => Promise<ExportedCxf | null>;
   /** How long the unlocked vault has gone without a backup from this device. */

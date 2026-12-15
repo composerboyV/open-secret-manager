@@ -376,6 +376,17 @@ pub struct BackupCheck {
     pub attachments: usize,
 }
 
+/// Result of cryptographically verifying an existing `.osmbackup` file (v4 or
+/// v5) without mutating any vault state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupVerification {
+    pub check: BackupCheck,
+    /// Backup format version (`4` for JSON, `5` for streaming binary with attachments).
+    pub format_version: u32,
+    /// 32-byte vault identifier authenticated by the backup header.
+    pub vault_id: [u8; 32],
+}
+
 /// A revision held because its author is not an authorized device. It was
 /// encrypted with the vault key but is not part of the item's history until
 /// the owner accepts it.
