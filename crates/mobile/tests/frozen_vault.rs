@@ -2362,3 +2362,48 @@ fn mobile_breach_check_round_trip_and_lock_invalidation() {
         .finish_breach_check(std::collections::HashMap::new())
         .is_err());
 }
+
+#[test]
+fn mobile_ssh_key_summary_is_exposed_and_preserved_across_edits() {
+    let (_dir, folder) = copy_of_the_frozen_vault();
+    let vault_path = std::path::Path::new(&folder).join("vault.sqlite3");
+    let key = osm_vault_core::SshKey::generate(
+        osm_vault_core::SshKeyAlgorithm::Ed25519,
+        "mobile@test",
+        1_765_000_000,
+    )
+    .unwrap();
+    let expected_fp = key.fingerprint.clone();
+    let item_id = {
+        let mut vault = osm_vault_core::Vault::open(&vault_path).unwrap();
+        vault.unlock(PASSWORD).unwrap();
+        let mut item = osm_vault_core::Item::new("Server SSH");
+        item.kind = osm_vault_core::ItemKind::SecureNote;
+        item.ssh_key = Some(key);
+        vault.put(item).unwrap().item_id
+    };
+
+    let device = Device::open_listening_on(folder, 0).unwrap();
+    device.unlock(PASSWORD.into()).unwrap();
+
+    let listed = device.items().unwrap();
+    let summary = listed.iter().find(|it| it.id == item_id).unwrap();
+    assert!(summary.has_ssh_key);
+
+    let detail = device.item(item_id.clone()).unwrap();
+    let ssh = detail.ssh_key.as_ref().unwrap();
+    assert_eq!(ssh.key_type, "ssh-ed25519");
+    assert_eq!(ssh.fingerprint, expected_fp);
+    assert!(ssh.public_key.starts_with("ssh-ed25519 "));
+    assert_eq!(ssh.comment, "mobile@test");
+
+    // Editing notes on mobile preserves the SSH key intact (private key stays sealed in Rust).
+    let mut updated = draft("Server SSH", ItemKind::SecureNote);
+    updated.notes = "Updated note".into();
+    device
+        .update_item(item_id.clone(), detail.revision, updated)
+        .unwrap();
+    let after = device.item(item_id).unwrap();
+    assert_eq!(after.notes, "Updated note");
+    assert_eq!(after.ssh_key.as_ref().unwrap().fingerprint, expected_fp);
+}

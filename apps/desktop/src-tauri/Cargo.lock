@@ -3810,6 +3810,7 @@ dependencies = [
  "osm-vault-membership",
  "osm-vault-peer",
  "osm-vault-sync",
+ "osm-win-pipe-acl",
  "proptest",
  "qrcodegen",
  "reqwest",

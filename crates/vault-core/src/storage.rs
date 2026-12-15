@@ -1860,6 +1860,53 @@ impl Vault {
         Ok(builder.finish())
     }
 
+    /// Lists all SSH keys held in live items of this unlocked vault.
+    /// Fails closed when locked.
+    pub fn list_ssh_keys(&self) -> Result<Vec<crate::ssh::VaultSshKey>> {
+        self.key()?;
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT item_id FROM heads WHERE tombstone=0 AND item_id NOT IN (?1, ?2, ?3) \
+             ORDER BY item_id",
+        )?;
+        let ids = statement
+            .query_map(RESERVED_IDS, |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(statement);
+        let mut out = Vec::new();
+        for id in &ids {
+            let item = self.get(id)?.item;
+            if let Some(ref ssh_key) = item.ssh_key {
+                out.push(crate::ssh::VaultSshKey {
+                    item_id: item.id.clone(),
+                    title: item.title.clone(),
+                    summary: ssh_key.summary(),
+                    key_blob: ssh_key.public_key_wire_blob()?,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Signs `data` with the SSH key stored on `item_id` inside this unlocked
+    /// vault, after verifying the stored public key matches `expected_key_blob`.
+    /// Private key material never leaves Rust.
+    pub fn sign_ssh_key(
+        &self,
+        item_id: &str,
+        expected_key_blob: &[u8],
+        data: &[u8],
+        flags: u32,
+    ) -> Result<Vec<u8>> {
+        self.key()?;
+        let item = self.get(item_id)?.item;
+        let ssh_key = item.ssh_key.as_ref().ok_or(Error::NotFound)?;
+        let blob = ssh_key.public_key_wire_blob()?;
+        if blob.as_slice() != expected_key_blob {
+            return Err(Error::NotFound);
+        }
+        ssh_key.sign_ssh_wire(data, flags)
+    }
+
     /// Notes that the vault's devices agree on its membership through a
     /// control plane ([`CONTROL_ID`]), unless the vault already says so.
     /// Whether it wrote the note.
@@ -2357,6 +2404,7 @@ impl Vault {
             favorite,
             passkeys,
             attachments,
+            ssh_key,
             unknown_fields,
         } = &found.item;
         let mut copy = Item::new(title.clone());
@@ -2370,6 +2418,7 @@ impl Vault {
         copy.tags = tags.clone();
         copy.favorite = *favorite;
         copy.passkeys = passkeys.clone();
+        copy.ssh_key = ssh_key.clone();
         copy.unknown_fields = unknown_fields.clone();
 
         let mut copied_blobs: Vec<String> = Vec::with_capacity(attachments.len());

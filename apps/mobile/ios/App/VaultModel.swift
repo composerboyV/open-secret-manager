@@ -1549,6 +1549,11 @@ final class VaultModel: ObservableObject {
         notice = L("Username copied")
     }
 
+    func copySshPublicKey(_ publicKey: String) {
+        SecretPasteboard.copy(publicKey, secret: false)
+        notice = L("SSH public key copied")
+    }
+
     func copyPassword(_ id: String) {
         Task {
             guard let password = await call(nil, { try $0.password(id: id) }) else { return }

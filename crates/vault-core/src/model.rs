@@ -11,6 +11,7 @@ use zeroize::Zeroize;
 use crate::{
     attachment::{AttachmentDescriptor, AttachmentDiff, MAX_ATTACHMENTS_PER_ITEM},
     passkey::Passkey,
+    ssh::SshKey,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +48,11 @@ pub struct Item {
     /// to earlier frozen formats.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDescriptor>,
+    /// Optional SSH key pair for the native SSH Agent (see [`crate::ssh`],
+    /// ADR-0006). Omitted when absent so items without SSH keys serialize
+    /// identically to earlier builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_key: Option<SshKey>,
     /// The fields of a later build that this one does not know, as they
     /// were read, so that an edit here writes them back rather than drops
     /// them. Empty in an item this build made. None may have the name of a
@@ -57,7 +63,7 @@ pub struct Item {
 
 /// This build's names for an item's fields, which an unknown field may not
 /// take.
-const KNOWN_FIELDS: [&str; 14] = [
+const KNOWN_FIELDS: [&str; 15] = [
     "id",
     "title",
     "kind",
@@ -71,6 +77,7 @@ const KNOWN_FIELDS: [&str; 14] = [
     "favorite",
     "passkeys",
     "attachments",
+    "ssh_key",
     SAVED_AT,
 ];
 
@@ -162,6 +169,7 @@ impl Item {
             (before.favorite != self.favorite, "favorite"),
             (before.passkeys != self.passkeys, "passkeys"),
             (before.attachments != self.attachments, "attachments"),
+            (before.ssh_key != self.ssh_key, "SSH key"),
             (
                 before.unknown_fields != self.unknown_fields,
                 "fields of a later version",
@@ -198,6 +206,7 @@ impl Drop for Item {
         self.tags.clear();
         self.passkeys.clear();
         self.attachments.clear();
+        self.ssh_key = None;
         for (mut name, mut value) in std::mem::take(&mut self.unknown_fields) {
             name.zeroize();
             zeroize_value(&mut value);
@@ -232,6 +241,7 @@ impl Default for Item {
             favorite: false,
             passkeys: Vec::new(),
             attachments: Vec::new(),
+            ssh_key: None,
             unknown_fields: BTreeMap::new(),
         }
     }
@@ -281,6 +291,9 @@ impl Item {
             return Err(crate::Error::InvalidItem(format!(
                 "an item may have at most {MAX_ATTACHMENTS_PER_ITEM} attachments"
             )));
+        }
+        if let Some(ref ssh_key) = self.ssh_key {
+            ssh_key.validate()?;
         }
         Ok(())
     }
@@ -529,6 +542,9 @@ pub struct ItemSummary {
     /// How many encrypted file attachments it holds.
     #[serde(default)]
     pub attachments: usize,
+    /// Whether this item holds an SSH key for the native SSH Agent.
+    #[serde(default)]
+    pub has_ssh_key: bool,
     /// Whether this item has a configured TOTP (one-time code) secret.
     pub has_totp: bool,
 }
@@ -580,6 +596,7 @@ impl From<VaultItem> for ItemSummary {
                 }),
             passkeys: item.passkeys.len(),
             attachments: item.attachments.len(),
+            has_ssh_key: item.ssh_key.is_some(),
             has_totp: item
                 .totp_secret
                 .as_deref()

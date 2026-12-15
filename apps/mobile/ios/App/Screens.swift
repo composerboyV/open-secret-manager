@@ -515,7 +515,7 @@ private struct Items: View {
                             Text(item.title).font(.body.weight(.semibold))
                             let below = item.conflict ? L("Needs a decision on your computer")
                                 : item.kind == .card ? cardLine(brand: item.brand, ending: item.cardEnding, attachments: item.attachments)
-                                : loginLine(username: item.username, passkeys: item.passkeys, attachments: item.attachments)
+                                : loginLine(username: item.username, passkeys: item.passkeys, attachments: item.attachments, hasSshKey: item.hasSshKey)
                             if !below.isEmpty {
                                 Text(below).font(.subheadline).foregroundStyle(item.conflict ? Color.red : Color.secondary)
                             }
@@ -1070,6 +1070,19 @@ private struct Detail: View {
                             }
                         }
                     }
+                }
+                .listRowBackground(OSM.card)
+            }
+            if let sshKey = detail.sshKey {
+                Section(L("SSH key")) {
+                    Field(label: L("SSH key"), value: sshKey.keyType, identifier: "ssh-key-type") {
+                        Button(L("Copy public key")) {
+                            model.copySshPublicKey(sshKey.publicKey)
+                        }
+                        .accessibilityIdentifier("copy-ssh-public-key")
+                    }
+                    Field(label: L("Fingerprint"), value: sshKey.fingerprint, identifier: "ssh-key-fingerprint") {}
+                    Field(label: L("Public key"), value: sshKey.publicKey, identifier: "ssh-key-public") {}
                 }
                 .listRowBackground(OSM.card)
             }

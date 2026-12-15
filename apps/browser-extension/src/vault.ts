@@ -624,6 +624,30 @@ function openItemDetail(itemId: string) {
       appendKvRow(kv, msg("vaultPasskeysLabel", "Passkeys"), pkText);
     }
 
+    if (detail.sshKey) {
+      const ssh = detail.sshKey;
+      const sshWrap = document.createElement("div");
+      const meta = document.createElement("div");
+      meta.textContent = `${ssh.keyType} · ${ssh.fingerprint}`;
+      const pub = document.createElement("code");
+      pub.style.display = "block";
+      pub.style.wordBreak = "break-all";
+      pub.style.margin = "4px 0";
+      pub.textContent = ssh.publicKey;
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "secondary small";
+      copyBtn.textContent = msg("vaultCopySshPublicKeyBtn", "Copy public key");
+      copyBtn.addEventListener("click", () => {
+        void navigator.clipboard.writeText(ssh.publicKey).then(
+          () => setStatus("ok", msg("vaultSshPublicKeyCopied", "SSH public key copied.")),
+          () => setStatus("error", msg("vaultCopyFailed", "Could not copy to clipboard.")),
+        );
+      });
+      sshWrap.append(meta, pub, copyBtn);
+      appendKvRow(kv, msg("vaultSshKeyLabel", "SSH key"), sshWrap);
+    }
+
     if (detail.attachments && detail.attachments.length > 0) {
       const attWrap = document.createElement("div");
       const list = document.createElement("div");

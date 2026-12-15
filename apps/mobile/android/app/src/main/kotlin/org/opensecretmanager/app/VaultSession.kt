@@ -1822,6 +1822,11 @@ class VaultSession(private val context: Context, private val folder: File) {
         _state.update { it.copy(notice = trText("Username copied")) }
     }
 
+    fun copySshPublicKey(publicKey: String) {
+        SecretClipboard.copy(context, trText("SSH public key"), publicKey, secret = false)
+        _state.update { it.copy(notice = trText("SSH public key copied")) }
+    }
+
     fun copyPassword(id: String) = run(null) {
         SecretClipboard.copy(context, trText("Password"), device!!.password(id), secret = true)
         _state.update { it.copy(notice = trText("Password copied · cleared in 30 seconds")) }

@@ -403,5 +403,8 @@
   "popupGenCapitalize": { "message": "Capitalize" },
   "popupGenIncludeNumber": { "message": "Include number" },
   "vaultAttachmentsLabel": { "message": "Attachments" },
-  "vaultAttachmentsDesktopOnlyNote": { "message": "Files stay encrypted on your desktop and mobile apps. Open Desktop or Mobile to save or copy." }
+  "vaultAttachmentsDesktopOnlyNote": { "message": "Files stay encrypted on your desktop and mobile apps. Open Desktop or Mobile to save or copy." },
+  "vaultSshKeyLabel": { "message": "SSH key" },
+  "vaultCopySshPublicKeyBtn": { "message": "Copy public key" },
+  "vaultSshPublicKeyCopied": { "message": "SSH public key copied." }
 }

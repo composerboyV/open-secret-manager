@@ -101,6 +101,8 @@ struct ItemDetailDto {
     /// Track 2 standalone browser vaults display attachment metadata only
     /// (filenames and sizes, never keys or file bytes; ADR-0004).
     attachments: Vec<AttachmentMetadataDto>,
+    /// Non-secret SSH key metadata only (private key stays inside Rust; ADR-0006).
+    ssh_key: Option<osm_vault_core::SshKeySummary>,
 }
 
 #[derive(Serialize)]
@@ -421,6 +423,7 @@ fn item_to_detail(v: osm_vault_core::VaultItem) -> ItemDetailDto {
         custom_field_names,
         passkeys,
         attachments,
+        ssh_key: item.ssh_key.as_ref().map(osm_vault_core::SshKey::summary),
     }
 }
 

@@ -31,6 +31,7 @@ mod rows_seen_tests;
 mod settings;
 #[cfg(test)]
 mod side_files_tests;
+mod ssh_agent;
 mod update;
 mod workspaces;
 
@@ -55,6 +56,8 @@ use zeroize::{Zeroize, Zeroizing};
 struct AppState {
     /// Device-wide browser link shared across all unlocked vault slots.
     browser: browser::Browser,
+    /// Opt-in device-wide SSH Agent shared across all unlocked vault slots (ADR-0006).
+    ssh_agent: ssh_agent::SshAgent,
     /// Shared data directory (`<data_dir>`) holding `vaults.json`, `settings.json`,
     /// `browser-link`, and `vaults/`.
     data_dir: PathBuf,
@@ -127,8 +130,10 @@ impl AppState {
             rows_seen,
             biometric.clone(),
         ));
+        let ssh_agent = ssh_agent::SshAgent::open(&data_dir);
         Self {
             browser,
+            ssh_agent,
             data_dir,
             keystore: Arc::new(osm_vault_peer::NoKeystore),
             rows_seen_store: Arc::new(rows_seen::MemoryRowsSeen::default()),
@@ -439,6 +444,7 @@ pub(crate) async fn lock_everything_with_app<R: tauri::Runtime>(app: &tauri::App
 }
 
 async fn lock_everything_state(state: &AppState) -> bool {
+    state.ssh_agent.clear_all();
     let mut any_open = false;
     for (_, slot) in state.all_slots() {
         if slot.lock_state().await {
@@ -1117,6 +1123,8 @@ struct EntryDetail {
     passkeys: Vec<PasskeySummary>,
     /// Encrypted file attachment summaries (never keys or plaintext bytes).
     attachments: Vec<osm_vault_core::AttachmentSummary>,
+    /// Non-secret SSH key summary (never private key material; ADR-0006).
+    ssh_key: Option<osm_vault_core::SshKeySummary>,
     revision: String,
 }
 
@@ -1637,6 +1645,7 @@ async fn get_entry(
             .map(|passkey| passkey.summary())
             .collect(),
         attachments: vault.attachment_summaries(&id)?,
+        ssh_key: item.ssh_key.as_ref().map(osm_vault_core::SshKey::summary),
         revision,
     })
 }
@@ -2256,12 +2265,14 @@ pub fn run() {
         Err(problem) => return run_refused(context, &path, problem.message),
     };
     let browser = browser::Browser::open(&path);
+    let ssh_agent = ssh_agent::SshAgent::open(&data_dir);
     tauri::Builder::default()
         .manage(StartupProblem(None))
         .manage(idle::IdleLock::default())
         .manage(update::StagedUpdateState::default())
         .manage(AppState {
             browser,
+            ssh_agent,
             data_dir,
             keystore,
             rows_seen_store,
@@ -2274,6 +2285,7 @@ pub fn run() {
             register_main_thread_app(app.handle());
             network::start(app.handle());
             browser::start(app.handle());
+            ssh_agent::start_if_enabled(app.handle());
             away::start(app.handle());
             Ok(())
         })
@@ -2394,12 +2406,23 @@ pub fn run() {
             update::check_for_updates,
             update::download_and_verify_update,
             update::lock_and_open_verified_update,
-            update::copy_release_url
+            update::copy_release_url,
+            ssh_agent::ssh_agent_status,
+            ssh_agent::set_ssh_agent_enabled,
+            ssh_agent::ssh_sign_request,
+            ssh_agent::approve_ssh_sign,
+            ssh_agent::deny_ssh_sign,
+            ssh_agent::copy_ssh_agent_config,
+            ssh_agent::copy_ssh_public_key,
+            ssh_agent::generate_ssh_key,
+            ssh_agent::import_ssh_key,
+            ssh_agent::remove_ssh_key
         ])
         .build(context)
         .expect("error while building Open Secret Manager")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                ssh_agent::stop_listener(app);
                 tauri::async_runtime::block_on(lock_everything_with_app(app));
                 #[cfg(target_os = "macos")]
                 clear_main_thread_app();

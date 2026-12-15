@@ -34,8 +34,55 @@ export type VaultEntry = {
   passkeys?: number;
   /** How many encrypted file attachments this item holds. */
   attachments?: number;
+  /** Whether this item holds an SSH key for the native SSH Agent (ADR-0006). */
+  hasSshKey?: boolean;
   /** Owner-assigned tags for grouping and filtering. */
   tags?: string[];
+};
+
+/** Supported native SSH key algorithms (ADR-0006). */
+export type SshKeyAlgorithm = "ed25519" | "ecdsa_p256";
+
+/** Non-secret SSH key metadata; private key bytes never cross the bridge. */
+export type SshKeySummary = {
+  algorithm: SshKeyAlgorithm;
+  keyType: string;
+  publicKey: string;
+  fingerprint: string;
+  comment: string;
+  createdAt: number;
+};
+
+/** Returned after generating or importing an SSH key onto an item. */
+export type SshKeyUpdateResult = {
+  sshKey: SshKeySummary;
+  revision: string;
+};
+
+/** Opt-in Desktop SSH Agent status for Settings (ADR-0006). */
+export type SshAgentStatus = {
+  enabled: boolean;
+  running: boolean;
+  socketPath: string;
+  configSnippet: string;
+  unlockedKeyCount: number;
+  error: string | null;
+};
+
+/** Non-secret prompt shown in the Desktop modal on `SSH_AGENTC_SIGN_REQUEST`. */
+export type SshSignAsked = {
+  requestId: string;
+  slotId: string;
+  vaultName: string;
+  vaultColor: string;
+  itemId: string;
+  itemTitle: string;
+  algorithm: string;
+  fingerprint: string;
+  comment: string;
+  operationKind: "userauth" | "sshsig" | "unknown";
+  operationDetail: string;
+  secondsLeft: number;
 };
 
 /** Non-secret metadata for an encrypted file attachment (never keys or file bytes). */
@@ -107,6 +154,7 @@ export type EntryDetail = {
   identity?: IdentityDetail | null;
   passkeys?: PasskeySummary[];
   attachments?: AttachmentSummary[];
+  sshKey?: SshKeySummary | null;
   tags: string[];
   revision: string;
 };
@@ -294,6 +342,8 @@ export type Settings = {
   copyTotpOnFill: boolean;
   /** Opt-in periodic update check once every 24 hours (default false). Never downloads or installs automatically. */
   checkUpdatesPeriodically: boolean;
+  /** Opt-in local SSH Agent socket/pipe listener (default false; ADR-0006). */
+  sshAgentEnabled?: boolean;
 };
 
 /** What the generator makes: random characters (8–64) or a multi-word passphrase (3–12 words). */
@@ -930,6 +980,17 @@ export type DesktopBridge = {
   openVerifiedUpdate: () => Promise<void>;
   /** Copies a validated desktop release URL to the clipboard. */
   copyReleaseUrl: (url: string) => Promise<void>;
+  /** Opt-in Desktop SSH Agent status, configuration, and signing approval (ADR-0006). */
+  sshAgentStatus: () => Promise<SshAgentStatus>;
+  setSshAgentEnabled: (enabled: boolean) => Promise<SshAgentStatus>;
+  sshSignRequest: () => Promise<SshSignAsked | null>;
+  approveSshSign: (requestId: string, allowForTenMinutes: boolean) => Promise<void>;
+  denySshSign: (requestId: string) => Promise<void>;
+  copySshAgentConfig: () => Promise<void>;
+  copySshPublicKey: (id: string) => Promise<void>;
+  generateSshKey: (id: string, expectedRevision: string, algorithm: SshKeyAlgorithm, comment: string) => Promise<SshKeyUpdateResult>;
+  importSshKey: (id: string, expectedRevision: string, comment?: string) => Promise<SshKeyUpdateResult | null>;
+  removeSshKey: (id: string, expectedRevision: string) => Promise<string>;
   /** Subscribes to a shell event; resolves to an unsubscribe function. */
   listen: <T>(event: string, handler: (payload: T) => void) => Promise<() => void>;
 };

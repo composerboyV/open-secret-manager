@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, Keyboard, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, ChevronRight, HardDriveDownload, CircleAlert, Clock3, Copy, Eraser, Eye, EyeOff, Fingerprint, Globe, Keyboard, KeyRound, LockKeyhole, Moon, MoreHorizontal, Paperclip, Plus, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Terminal, Trash2, UnlockKeyhole, Wifi, X } from "lucide-react";
 import { bridge, hasNativeBridge, previewHasDevices } from "./bridge";
 import { BrandMark } from "./BrandMark";
 import { cardBrand, cardDigits, passesCardCheck } from "./card";
@@ -9,7 +9,7 @@ import { ModalDialog } from "./ModalDialog";
 import { useTheme, type ThemePreference } from "./theme";
 import { InlineEditorPanel, WorkspacePanel } from "./WorkspacePanel";
 import type { MessageKey } from "./locales/ko";
-import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
+import type { ArchivedItem, ArchiveInfo, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserInfo, BrowserStatus, CardFieldName, DeletedEntry, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, EntryKind, ExportedCxf, FillAsked, FillCardChoice, FillIdentityChoice, FillLogin, GeneratorChoice, HeldChange, HistoryEntry, IdentityFieldName, ImportFormat, ImportSummary, InviteQr, MemberInfo, PasskeyAsked, PasskeyChoice, PasskeySummary, PasswordHealth, PendingAttachment, Restored, SavedBackup, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshSignAsked, SyncState, SyncStatus, TotpCode, UpdateCheck, VaultBadgeColor, VaultEntry, VaultSlotSummary, VersionSummary, WeakReason } from "./types";
 
 const VAULT_COLORS: readonly VaultBadgeColor[] = ["cobalt", "amber", "emerald", "rose", "violet", "teal", "coral", "slate"];
 const MAX_VAULT_SLOTS = 8;
@@ -67,7 +67,8 @@ function subtitle(entry: VaultEntry): string {
     return [base, files].filter(Boolean).join(" · ");
   }
   const passkeys = !entry.passkeys ? "" : entry.passkeys === 1 ? tStatic("passkey") : tStatic("{count} passkeys", { count: entry.passkeys });
-  return [entry.username || kindLabel(entry.kind), passkeys, files].filter(Boolean).join(" · ");
+  const ssh = entry.hasSshKey ? tStatic("SSH key") : "";
+  return [entry.username || kindLabel(entry.kind), passkeys, ssh, files].filter(Boolean).join(" · ");
 }
 /** Why the system said the owner's session went away from the app. */
 const AWAY: Record<string, MessageKey> = {
@@ -213,6 +214,9 @@ function App() {
   const [shown, setShown] = useState<EntryDetail | null>(null);
   // A request from a browser extension that waits for a decision here.
   const [fill, setFill] = useState<FillAsked | null>(null);
+  // A signing request from the opt-in local SSH Agent waiting for owner approval.
+  const [sshSign, setSshSign] = useState<SshSignAsked | null>(null);
+  const [sshKeyModalOpen, setSshKeyModalOpen] = useState(false);
   // The request last seen waiting, and the one decided in this window, so
   // that one which ends on its own can be told apart.
   const fillSeen = useRef<string | null>(null);
@@ -318,6 +322,11 @@ function App() {
         const locking = lockIfDue();
         if (locking) void locking.then(loadFill, loadFill); else loadFill();
       }),
+      bridge.listen<SshSignAsked | null>("ssh-sign-request", (asked) => {
+        const locking = lockIfDue();
+        if (locking) void locking.then(() => setSshSign(null), () => setSshSign(null));
+        else setSshSign(asked);
+      }),
       bridge.listen<SyncStatus>("sync-status", setSync),
       bridge.listen("devices-changed", loadDevices),
       bridge.listen("workspaces-changed", () => { loadWorkspaces(); loadFill(); }),
@@ -362,9 +371,11 @@ function App() {
     return () => { for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()); };
   }, []);
   function loadFill() { void bridge.fillRequest().then(setFill).catch(() => {}); }
+  function loadSshSign() { void bridge.sshSignRequest().then(setSshSign).catch(() => {}); }
   // The logins for a waiting request are listed only while the vault is
   // unlocked, so locking and unlocking both change what is shown.
   useEffect(loadFill, [locked]);
+  useEffect(loadSshSign, [locked]);
   useEffect(() => {
     const before = fillSeen.current;
     const now = fill?.requestId ?? null;
@@ -393,7 +404,7 @@ function App() {
     switchView(null);
     setEntries([]); setLocked(true); setRecoveryKey(null); setEditor(null); setReview(null); setHeldOpen(false);
     setShown(null); setHistory(null); setDeleted(null);
-    setGeneratorOpen(false); setPaletteOpen(false); setBreachReport(null); setBreachConfirmOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
+    setGeneratorOpen(false); setPaletteOpen(false); setBreachReport(null); setBreachConfirmOpen(false); setSshSign(null); setSshKeyModalOpen(false); setQuery(""); setSelectedTag(null); setHealth(null); setSelected("");
   }
   /** A lock for want of activity, which says nothing unless it ends a pairing. */
   function showIdleLocked() {
@@ -839,6 +850,73 @@ function App() {
       setNotice(t("Attachment removed"));
     } catch (error) {
       setNotice(commandMessage(error, t("The attachment could not be removed")));
+    }
+  }
+
+  async function generateSshKey(algorithm: SshKeyAlgorithm, comment: string) {
+    if (!shown) return;
+    try {
+      await bridge.generateSshKey(shown.id, shown.revision, algorithm, comment);
+      setEntries(await bridge.listEntries());
+      setShown(await bridge.getEntry(shown.id));
+      setSshKeyModalOpen(false);
+      setNotice(t("SSH key generated and saved"));
+    } catch (error) {
+      setNotice(commandMessage(error, t("Could not generate SSH key")));
+    }
+  }
+
+  async function importSshKey(comment: string) {
+    if (!shown) return;
+    try {
+      const result = await bridge.importSshKey(shown.id, shown.revision, comment.trim() || undefined);
+      if (!result) return;
+      setEntries(await bridge.listEntries());
+      setShown(await bridge.getEntry(shown.id));
+      setSshKeyModalOpen(false);
+      setNotice(t("SSH key imported and saved"));
+    } catch (error) {
+      setNotice(commandMessage(error, t("Could not import SSH key")));
+    }
+  }
+
+  async function removeSshKey() {
+    if (!shown) return;
+    try {
+      await bridge.removeSshKey(shown.id, shown.revision);
+      setEntries(await bridge.listEntries());
+      setShown(await bridge.getEntry(shown.id));
+      setNotice(t("SSH key removed"));
+    } catch (error) {
+      setNotice(commandMessage(error, t("The SSH key could not be removed")));
+    }
+  }
+
+  async function copySshPublicKey() {
+    if (!shown) return;
+    try {
+      await bridge.copySshPublicKey(shown.id);
+      setNotice(t("SSH public key copied"));
+    } catch (error) {
+      setNotice(commandMessage(error, t("Could not copy SSH public key")));
+    }
+  }
+
+  async function decideSshSign(approve: boolean, allowForTenMinutes = false) {
+    if (!sshSign) return;
+    const requestId = sshSign.requestId;
+    try {
+      if (approve) {
+        await bridge.approveSshSign(requestId, allowForTenMinutes);
+        setNotice(allowForTenMinutes ? t("SSH signature approved · allowed for 10 minutes") : t("SSH signature approved"));
+      } else {
+        await bridge.denySshSign(requestId);
+        setNotice(t("SSH signature request denied"));
+      }
+      setSshSign(null);
+    } catch (error) {
+      setNotice(commandMessage(error, t("Could not answer SSH signing request")));
+      setSshSign(null);
     }
   }
 
@@ -1603,7 +1681,7 @@ function App() {
             })}</div>}
             <div className="entry-list" role="region" aria-label={t("Vault items")}>{visible.map((entry, index) => <button key={entry.id} className={`entry-row ${active?.id === entry.id ? "selected" : ""}`} aria-current={active?.id === entry.id ? "true" : undefined} onClick={() => { setEditor(null); setSelected(entry.id); }} onKeyDown={(event) => onEntryKeyDown(event, index)}><div className={`entry-logo logo-${entry.kind}`} aria-hidden="true">{entry.kind === "secure_note" ? "▤" : entry.title.slice(0, 1)}</div><div className="entry-copy"><strong>{entry.title}</strong><span>{subtitle(entry)}</span></div><div className="entry-meta">{attention.has(entry.id) && <span className="attention" title={attention.get(entry.id)?.join(" ")} aria-label={t("Needs attention")}>!</span>}{entry.favorite && <span className="favorite" aria-label={t("Favorite")}>★</span>}</div></button>)}{visible.length === 0 && <div className="empty-list"><Search size={22} aria-hidden="true" /><strong>{t("No matching items")}</strong><span>{t("Try a different search or filter.")}</span></div>}</div>
           </div>
-          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => switchView("archives")}>{t("Look into the copy that was put away")}</button>}</div> : editor ? <InlineEditorPanel key={editor.mode === "edit" ? editor.detail.id : "create"} eyebrow={editor.mode === "edit" ? t("EDIT ITEM") : t("NEW ITEM")} title={editor.mode === "edit" ? editor.detail.title : t("Create an item")} closeLabel={t("Close")} onClose={() => setEditor(null)}><EntryEditor detail={editor.mode === "edit" ? editor.detail : undefined} generator={generator} onGeneratorChoice={(choice) => void changeGenerator(choice)} onCancel={() => setEditor(null)} onSave={saveEntry} onDelete={editor.mode === "edit" ? deleteEntry : undefined} onNotice={setNotice} /></InlineEditorPanel> : active ? <div className="detail-inner"><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}{shown && !active.conflict && (shown.attachments?.length ?? 0) < 16 && <button onClick={() => void attachFile()}><Paperclip size={15} aria-hidden="true" /> {t("Attach file")}</button>}{vaultSlots.length > 1 && shown && !active.conflict && <button onClick={() => setTransferOpen(true)}><ArrowRightLeft size={15} aria-hidden="true" /> {t("Move / Copy")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSaveAttachment={(attachment) => void saveAttachment(attachment)} onCopyAttachmentText={(attachment) => void copyAttachmentText(attachment)} onRemoveAttachment={(attachmentId) => void removeAttachment(attachmentId)} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</div> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
+          <div className="detail-column">{locked && vaultStatus === "missing" && vaultProblem ? <UnreadablePanel problem={vaultProblem} onPutAway={() => void putUnreadableAway()} /> : locked && vaultStatus === "missing" && joining ? <JoinPanel onCancel={() => setJoining(false)} onJoined={() => void joined()} onNotice={setNotice} /> : locked && vaultStatus === "missing" && restoring ? <RestorePanel onCancel={() => setRestoring(false)} onRestored={(result) => void restored(result)} onNotice={setNotice} /> : locked && vaultStatus === "locked" && resetting ? <ResetPasswordPanel onCancel={() => setResetting(false)} onReset={() => void passwordReset()} onNotice={setNotice} /> : locked ? <div className="empty-detail">{fill && <div className="conflict-banner fill-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{fill.passkey ? t("{origin} asks for a passkey in {browser}", { origin: fill.origin, browser: fill.browser }) : fill.save ? t("{browser} asks to save a login for {origin}", { browser: fill.browser, origin: fill.origin }) : t("{browser} asks to fill {what} into {origin}", { browser: fill.browser, what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })}</strong><span>{vaultStatus === "missing" ? t("This device has no vault to fill from.") : fill.save ? t("Unlock to save or update this login. Nothing is saved until you confirm.") : t("Unlock to choose {what}. Nothing is sent until you choose.", { what: fill.passkey ? t("how to answer") : fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login") })}</span></div><button className="conflict-action" onClick={() => void denyFill()}>{t("Deny")}</button></div>}{vaultStatus === "missing" ? devices.resetArchive ? devices.resetReason === "left" ? <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device's copy was put away")}</h2><span>{t("You had it moved to {archive}. Nothing was deleted. Join the new vault with an invitation from the device that started it, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><CircleAlert size={25} aria-hidden="true" /><h2>{t("This device was removed from its vault")}</h2><span>{t("Your other devices removed it, so its copy was moved to {archive}. Nothing was deleted. Join again with an invitation from one of your other devices, or create a new vault here.", { archive: devices.resetArchive })}</span></> : <><Sparkles size={25} aria-hidden="true" /><h2>{t("Create your encrypted vault")}</h2><span>{t("This device keeps its own vault. Choose a strong local password.")}</span></> : <><LockKeyhole size={25} aria-hidden="true" /><h2>{t("Vault locked")}</h2><span>{sync.pending > 0 ? (sync.pending === 1 ? t("{count} received change is waiting to be verified when you unlock.", { count: sync.pending }) : t("{count} received changes are waiting to be verified when you unlock.", { count: sync.pending })) : t("Unlock in the desktop window to view encrypted records.")}</span></>}<div className="unlock-form"><input aria-label={t("Vault password")} type="password" placeholder={vaultStatus === "missing" ? t("New device password") : t("Vault password")} value={unlockPassword} onChange={(event) => setUnlockPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void (vaultStatus === "missing" ? createVault() : unlock()); }} /><button onClick={() => void (vaultStatus === "missing" ? createVault() : unlock())}>{vaultStatus === "missing" ? <><Plus size={15} aria-hidden="true" /> {t("Create")}</> : <><UnlockKeyhole size={15} aria-hidden="true" /> {t("Unlock")}</>}</button></div>{vaultStatus !== "missing" && biometric.available && biometric.enabled && <button className="biometric-unlock-button" disabled={biometricWorking} onClick={() => void unlockWithBiometrics()}><Fingerprint size={15} aria-hidden="true" /> {biometricWorking ? t("Waiting for {label}…", { label: biometric.label ?? t("biometrics") }) : t("Unlock with {label}", { label: biometric.label ?? t("biometrics") })}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setJoining(true)}>{t("Join a vault from another device instead")}</button>}{vaultStatus === "missing" && !previewMode && <button className="link-button" onClick={() => setRestoring(true)}>{t("Restore from a backup instead")}</button>}{vaultStatus === "locked" && !previewMode && <button className="link-button" onClick={() => setResetting(true)}>{t("Forgot the password? Use the recovery key")}</button>}{vaultStatus === "missing" && devices.resetArchive && <button className="link-button" onClick={() => switchView("archives")}>{t("Look into the copy that was put away")}</button>}</div> : editor ? <InlineEditorPanel key={editor.mode === "edit" ? editor.detail.id : "create"} eyebrow={editor.mode === "edit" ? t("EDIT ITEM") : t("NEW ITEM")} title={editor.mode === "edit" ? editor.detail.title : t("Create an item")} closeLabel={t("Close")} onClose={() => setEditor(null)}><EntryEditor detail={editor.mode === "edit" ? editor.detail : undefined} generator={generator} onGeneratorChoice={(choice) => void changeGenerator(choice)} onCancel={() => setEditor(null)} onSave={saveEntry} onDelete={editor.mode === "edit" ? deleteEntry : undefined} onNotice={setNotice} /></InlineEditorPanel> : active ? <div className="detail-inner"><div className="detail-head"><div className={`detail-logo logo-${active.kind}`} aria-hidden="true">{active.kind === "secure_note" ? "▤" : active.title.slice(0, 1)}</div><div className="detail-title"><div><h2>{active.title}</h2>{active.url && <span>{active.url}</span>}</div></div></div><div className="detail-actions"><button onClick={() => void openEditor()}><span className="action-icon" aria-hidden="true">✎</span> {t("Edit")}</button>{shown?.hasPassword && <button onClick={() => void copySecret("password")}><Copy size={15} aria-hidden="true" /> {t("Copy password")}</button>}{shown?.hasTotp && <button onClick={() => void copySecret("code")}><Copy size={15} aria-hidden="true" /> {t("Copy one-time code")}</button>}{shown && !active.conflict && (shown.attachments?.length ?? 0) < 16 && <button onClick={() => void attachFile()}><Paperclip size={15} aria-hidden="true" /> {t("Attach file")}</button>}{shown && !active.conflict && !shown.sshKey && (active.kind === "secure_note" || active.kind === "login") && <button onClick={() => setSshKeyModalOpen(true)}><Terminal size={15} aria-hidden="true" /> {t("Add SSH key")}</button>}{vaultSlots.length > 1 && shown && !active.conflict && <button onClick={() => setTransferOpen(true)}><ArrowRightLeft size={15} aria-hidden="true" /> {t("Move / Copy")}</button>}</div><ItemRecord entry={active} detail={shown?.id === active.id ? shown : null} onCopyUsername={() => { void navigator.clipboard?.writeText(active.username ?? ""); setNotice(t("Username copied")); }} onCopy={(what, name, label) => void copySecret(what, name, label)} onRemovePasskey={(rpId, credentialId) => void removePasskey(rpId, credentialId)} onSaveAttachment={(attachment) => void saveAttachment(attachment)} onCopyAttachmentText={(attachment) => void copyAttachmentText(attachment)} onRemoveAttachment={(attachmentId) => void removeAttachment(attachmentId)} onCopySshPublicKey={() => void copySshPublicKey()} onRemoveSshKey={() => void removeSshKey()} onSelectTag={(tag) => setSelectedTag((current) => current?.toLowerCase() === tag.toLowerCase() ? null : tag)} />{attention.has(active.id) && <div className="conflict-banner attention-note" role="status"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Worth changing this password")}</strong><span>{attention.get(active.id)?.join(" ")}</span></div></div>}<button className="history-note" onClick={() => void openHistory()}><Clock3 size={15} aria-hidden="true" /><div><strong>{t("History")}</strong><span>{t("Every version of this item, which device made it, and what it changed")}</span></div><ChevronRight size={15} aria-hidden="true" /></button>{active.conflict && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("Needs your decision")}</strong><span>{t("Two signed revisions changed this item concurrently. Autofill is paused.")}</span></div><button className="conflict-action" onClick={() => void openReview()}>{t("Review versions")}</button></div>}</div> : <div className="empty-detail"><Sparkles size={25} aria-hidden="true" /><h2>{t("Select an item")}</h2><span>{t("Your encrypted record will appear here after selection.")}</span></div>}</div>
         </div>
         )}
         {rowsChanged && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-changed-card"><strong>{t("Something in this vault's file was taken out, changed, or set back")}</strong><span>{t("Since this computer last wrote to it, something outside Open Secret Manager removed or changed records in the vault's file, or put an earlier copy of the file in its place: an item, an edit, or a device's keys may be missing. Your other devices send back what they have at the next sync. If this is your only device, restore a backup to get it back. If you did not put back an earlier copy yourself, check this computer for software you do not trust.")}</span><button onClick={() => { setRowsChanged(false); void bridge.confirmRowsChanged().catch(() => {}); }}>{t("I understand")}</button></div></div> : rowsUnchecked && !locked ? <div className="recovery-overlay" role="alert"><div className="recovery-card rows-unchecked-card"><strong>{t("The vault's file could not be checked against an earlier copy")}</strong><span>{t("This computer's keystore did not answer, so this unlock could not tell whether an earlier copy of the vault's file was put in its place. Nothing was found changed. Allow Open Secret Manager in the keystore (the Keychain on macOS, the keyring on Linux) to have it checked again at the next unlock.")}</span><button onClick={() => setRowsUnchecked(false)}>{t("I understand")}</button></div></div> : recoveryKey && !locked && <div className="recovery-overlay" role="region" aria-label={t("Recovery key · store this offline")}><div className="recovery-card"><strong>{t("Recovery key · store this offline")}</strong><code>{recoveryKey}</code><span>{t("It is shown after every unlock until you confirm here that you stored it.")}</span><button onClick={() => { setRecoveryKey(null); void bridge.confirmRecoveryKey().catch(() => {}); }}>{t("I stored it")}</button></div></div>}
@@ -1628,6 +1706,8 @@ function App() {
       {addVaultOpen && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Add vault")} closeLabel={t("Close")} onClose={() => setAddVaultOpen(false)}><AddVaultPanel existingCount={vaultSlots.length} onCancel={() => setAddVaultOpen(false)} onCreate={(name, color) => void createSlot(name, color)} /></ModalDialog>}
       {manageSlot && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Manage vault")} closeLabel={t("Close")} onClose={() => setManageSlot(null)}><ManageVaultPanel slot={manageSlot} canRemove={vaultSlots.length > 1} onCancel={() => setManageSlot(null)} onSave={(name, color) => void renameSlot(manageSlot.slotId, name, color)} onLock={() => void lockSingleSlot(manageSlot.slotId)} onRemove={(keepArchive) => void removeSlot(manageSlot.slotId, keepArchive)} /></ModalDialog>}
       {transferOpen && !locked && activeSlot && shown && <ModalDialog className="generator-modal" eyebrow={t("TRANSFER ITEM")} title={t("Copy or move “{title}”", { title: shown.title })} closeLabel={t("Close")} onClose={() => setTransferOpen(false)}><TransferItemPanel sourceSlotId={activeSlot.slotId} slots={vaultSlots} onCancel={() => setTransferOpen(false)} onConfirm={(destSlotId, moveItem) => void transferActiveItem(destSlotId, moveItem)} /></ModalDialog>}
+      {sshKeyModalOpen && !locked && shown && <ModalDialog className="generator-modal" eyebrow={t("SSH KEY")} title={t("Add an SSH key")} closeLabel={t("Close")} onClose={() => setSshKeyModalOpen(false)}><AddSshKeyPanel onCancel={() => setSshKeyModalOpen(false)} onGenerate={(algorithm, comment) => generateSshKey(algorithm, comment)} onImport={(comment) => importSshKey(comment)} /></ModalDialog>}
+      {sshSign && <ModalDialog className="generator-modal modal-wide" eyebrow={t("SSH AGENT")} title={sshSign.operationKind === "userauth" ? t("SSH login as {user}", { user: sshSign.operationDetail }) : sshSign.operationKind === "sshsig" ? t("Git / SSH signature ({namespace})", { namespace: sshSign.operationDetail }) : t("SSH signature request")} closeLabel={t("Close")} onClose={() => void decideSshSign(false)}><SshSignApprovalPanel asked={sshSign} onApprove={(allowForTenMinutes) => void decideSshSign(true, allowForTenMinutes)} onDeny={() => void decideSshSign(false)} /></ModalDialog>}
       {fill && (!locked || Boolean(fill.session)) && <ModalDialog className="generator-modal modal-wide" eyebrow={t("ASKED BY {browser}", { browser: fill.browser.toUpperCase() })} title={fill.passkey ? fill.passkey.ceremony === "create" ? t("Save a passkey for {rpId}", { rpId: fill.passkey.rpId }) : t("Sign in to {rpId} with a passkey", { rpId: fill.passkey.rpId }) : fill.save ? t("Save a login for {origin}", { origin: fill.origin }) : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? t("Make a strong password for {origin}", { origin: fill.origin }) : t("Fill {what} into {origin}", { what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })} titleClassName="fill-origin" ariaLabel={fill.passkey ? t("A passkey") : fill.save ? t("Save a login") : fill.card ? t("Fill a card") : fill.identity ? t("Fill an identity") : t("Fill a login")}>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.save ? <SavePanel key={`${fill.requestId} ${fill.session}`} asked={fill} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onSaveNew={sendSaveNew} onUpdateExisting={sendSaveUpdate} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</ModalDialog>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"} role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={15} aria-hidden="true" />{notice}</div>}
     </div>
@@ -2875,7 +2955,7 @@ function JoinPanel({ keepsVault, onCancel, onJoined, onNotice }: { keepsVault?: 
  * that it has a password, its other fields by name, and its notes. A secret
  * is copied by the shell and never shown here.
  */
-function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, onSaveAttachment, onCopyAttachmentText, onRemoveAttachment, onSelectTag }: { entry: VaultEntry; detail: EntryDetail | null; onCopyUsername: () => void; onCopy: (what: "password" | "code" | "field", name?: string, label?: string) => void; onRemovePasskey: (rpId: string, credentialId: string) => void; onSaveAttachment: (attachment: AttachmentSummary) => void; onCopyAttachmentText: (attachment: AttachmentSummary) => void; onRemoveAttachment: (attachmentId: string) => void; onSelectTag: (tag: string) => void }) {
+function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, onSaveAttachment, onCopyAttachmentText, onRemoveAttachment, onCopySshPublicKey, onRemoveSshKey, onSelectTag }: { entry: VaultEntry; detail: EntryDetail | null; onCopyUsername: () => void; onCopy: (what: "password" | "code" | "field", name?: string, label?: string) => void; onRemovePasskey: (rpId: string, credentialId: string) => void; onSaveAttachment: (attachment: AttachmentSummary) => void; onCopyAttachmentText: (attachment: AttachmentSummary) => void; onRemoveAttachment: (attachmentId: string) => void; onCopySshPublicKey: () => void; onRemoveSshKey: () => void; onSelectTag: (tag: string) => void }) {
   const { t } = useI18n();
   const card = detail?.card;
   const identity = detail?.identity;
@@ -2906,7 +2986,7 @@ function ItemRecord({ entry, detail, onCopyUsername, onCopy, onRemovePasskey, on
     entry.url ? <RecordField key="url" label={t("Website")} value={entry.url} /> : null,
     ...(detail?.fields ?? []).map((name) => <RecordField key={`field:${name}`} label={name} value="••••••••" masked onCopy={() => onCopy("field", name, name)} />),
   ].filter(Boolean);
-  return <>{fields.length > 0 && <div className="record-card">{fields}</div>}{tags.length > 0 && <div className="record-card record-tags"><div className="record-field"><label>{t("Tags")}</label><div className="tag-list">{tags.map((tag) => <button key={tag} type="button" className="tag-chip" onClick={() => onSelectTag(tag)}>#{tag}</button>)}</div></div></div>}{detail?.passkeys && detail.passkeys.length > 0 && <PasskeyList passkeys={detail.passkeys} onRemove={onRemovePasskey} />}{detail?.attachments && detail.attachments.length > 0 && <AttachmentList attachments={detail.attachments} onSave={onSaveAttachment} onCopyText={onCopyAttachmentText} onRemove={onRemoveAttachment} />}{detail?.notes && <div className="record-card record-notes"><div className="record-field"><label>{t("Notes")}</label><p>{detail.notes}</p></div></div>}</>;
+  return <>{fields.length > 0 && <div className="record-card">{fields}</div>}{tags.length > 0 && <div className="record-card record-tags"><div className="record-field"><label>{t("Tags")}</label><div className="tag-list">{tags.map((tag) => <button key={tag} type="button" className="tag-chip" onClick={() => onSelectTag(tag)}>#{tag}</button>)}</div></div></div>}{detail?.passkeys && detail.passkeys.length > 0 && <PasskeyList passkeys={detail.passkeys} onRemove={onRemovePasskey} />}{detail?.sshKey && <SshKeyCard sshKey={detail.sshKey} onCopyPublicKey={onCopySshPublicKey} onRemove={onRemoveSshKey} />}{detail?.attachments && detail.attachments.length > 0 && <AttachmentList attachments={detail.attachments} onSave={onSaveAttachment} onCopyText={onCopyAttachmentText} onRemove={onRemoveAttachment} />}{detail?.notes && <div className="record-card record-notes"><div className="record-field"><label>{t("Notes")}</label><p>{detail.notes}</p></div></div>}</>;
 }
 
 /** Formats a 6- or 8-digit TOTP code into two readable halves. */
@@ -2987,6 +3067,130 @@ function PasskeyList({ passkeys, onRemove }: { passkeys: PasskeySummary[]; onRem
       {confirming === key && <div className="delete-confirm"><span>{t("Remove this passkey on all your devices? You will no longer sign in to {rpId} with it. Its key stays in this item's history and in backups.", { rpId: passkey.rpId })}</span><div className="form-actions"><button type="button" className="secondary" onClick={() => setConfirming(null)}>{t("Keep")}</button><button type="button" className="generate-button" onClick={() => { setConfirming(null); onRemove(passkey.rpId, passkey.credentialId); }}>{t("Remove passkey")}</button></div></div>}
     </div>;
   })}</div>;
+}
+
+/** Displays non-secret SSH key metadata (public key, fingerprint, algorithm) inside item detail. */
+function SshKeyCard({ sshKey, onCopyPublicKey, onRemove }: { sshKey: SshKeySummary; onCopyPublicKey: () => void; onRemove: () => void }) {
+  const { t } = useI18n();
+  const [confirming, setConfirming] = useState(false);
+  return <div className="record-card ssh-key-card" data-testid="ssh-key-card">
+    <div className="record-field">
+      <label>{t("SSH key")}</label>
+      <div className="ssh-key-head">
+        <span className="ssh-alg-badge">{sshKey.keyType}</span>
+        {!confirming && <div className="attachment-actions">
+          <button type="button" className="field-action" title={t("Copy public key")} aria-label={t("Copy public key")} onClick={onCopyPublicKey}><Copy size={14} /></button>
+          <button type="button" className="field-action" title={t("Remove SSH key")} aria-label={t("Remove SSH key")} onClick={() => setConfirming(true)}><Trash2 size={14} /></button>
+        </div>}
+      </div>
+    </div>
+    <div className="record-field">
+      <label>{t("Fingerprint")}</label>
+      <div><code className="ssh-mono">{sshKey.fingerprint}</code></div>
+    </div>
+    <div className="record-field">
+      <label>{t("Public key")}</label>
+      <div><code className="ssh-mono ssh-pubkey">{sshKey.publicKey}</code></div>
+    </div>
+    {confirming && <div className="delete-confirm"><span>{t("Remove this SSH key on all your devices? You will no longer sign with it from the SSH Agent. Its key stays in this item's history and in backups.")}</span><div className="form-actions"><button type="button" className="secondary" onClick={() => setConfirming(false)}>{t("Keep")}</button><button type="button" className="generate-button" onClick={() => { setConfirming(false); onRemove(); }}>{t("Remove SSH key")}</button></div></div>}
+  </div>;
+}
+
+/** Modal panel for generating a fresh SSH key or importing an unencrypted OpenSSH/PKCS#8 key file. */
+function AddSshKeyPanel({ onCancel, onGenerate, onImport }: { onCancel: () => void; onGenerate: (algorithm: SshKeyAlgorithm, comment: string) => Promise<void>; onImport: (comment: string) => Promise<void> }) {
+  const { t } = useI18n();
+  const [algorithm, setAlgorithm] = useState<SshKeyAlgorithm>("ed25519");
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState<"generate" | "import" | null>(null);
+  return <div className="entry-form">
+    <p className="review-hint">{t("Private keys stay encrypted inside this vault and never cross to the interface. To import an existing key protected by a passphrase, remove the passphrase locally first or generate a fresh key here.")}</p>
+    <label>{t("Algorithm")}<select aria-label={t("Algorithm")} value={algorithm} disabled={busy !== null} onChange={(event) => setAlgorithm(event.target.value as SshKeyAlgorithm)}>
+      <option value="ed25519">{t("Ed25519 (recommended)")}</option>
+      <option value="ecdsa_p256">{t("ECDSA P-256")}</option>
+    </select></label>
+    <label>{t("Comment (optional)")}<input type="text" placeholder={t("e.g. dev@workstation")} value={comment} disabled={busy !== null} onChange={(event) => setComment(event.target.value)} /></label>
+    <div className="form-actions">
+      <button type="button" className="secondary" disabled={busy !== null} onClick={onCancel}>{t("Cancel")}</button>
+      <button type="button" className="secondary" disabled={busy !== null} onClick={() => { setBusy("import"); void onImport(comment).finally(() => setBusy(null)); }}>{busy === "import" ? t("Importing…") : t("Import OpenSSH key…")}</button>
+      <button type="button" className="generate-button" disabled={busy !== null} onClick={() => { setBusy("generate"); void onGenerate(algorithm, comment).finally(() => setBusy(null)); }}>{busy === "generate" ? t("Generating…") : t("Generate SSH key")}</button>
+    </div>
+  </div>;
+}
+
+/** Approval modal for an incoming local `SSH_AGENTC_SIGN_REQUEST` (ADR-0006). */
+function SshSignApprovalPanel({ asked, onApprove, onDeny }: { asked: SshSignAsked; onApprove: (allowForTenMinutes: boolean) => void; onDeny: () => void }) {
+  const { t } = useI18n();
+  return <div className="device-panel" data-testid="ssh-sign-approval">
+    <div className="ssh-sign-meta">
+      <VaultBadge name={asked.vaultName} color={asked.vaultColor} />
+      <strong>{asked.itemTitle}</strong>
+    </div>
+    <p className="review-hint"><code className="ssh-mono">{asked.algorithm}</code> · <code className="ssh-mono">{asked.fingerprint}</code>{asked.comment ? ` · ${asked.comment}` : ""}</p>
+    {asked.operationKind === "unknown" && <div className="conflict-banner" role="alert"><CircleAlert size={16} aria-hidden="true" /><div><strong>{t("SSH signature request")}</strong><span>{t("The request payload format was not recognized. Approve only if you just started an SSH command.")}</span></div></div>}
+    <div className="form-actions">
+      <button type="button" className="secondary" onClick={onDeny}>{t("Deny")}</button>
+      <button type="button" className="secondary" onClick={() => onApprove(true)}>{t("Approve & allow for 10 min")}</button>
+      <button type="button" className="generate-button" onClick={() => onApprove(false)}>{t("Approve once")}</button>
+    </div>
+  </div>;
+}
+
+/** Opt-in Desktop SSH Agent settings section (ADR-0006). */
+function SshAgentSection({ locked, refreshKey, onNotice }: { locked: boolean; refreshKey: string; onNotice: (text: string) => void }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<SshAgentStatus | null>(null);
+  const [working, setWorking] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void bridge.sshAgentStatus().then((found) => { if (active) setStatus(found); }).catch(() => {});
+    return () => { active = false; };
+  }, [locked, refreshKey]);
+
+  async function toggle(enabled: boolean) {
+    if (working) return;
+    setWorking(true);
+    try {
+      const next = await bridge.setSshAgentEnabled(enabled);
+      setStatus(next);
+      onNotice(enabled ? t("SSH Agent enabled") : t("SSH Agent disabled"));
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not update SSH Agent setting")));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function copyConfig() {
+    try {
+      await bridge.copySshAgentConfig();
+      onNotice(t("SSH config snippet copied"));
+    } catch (error) {
+      onNotice(commandMessage(error, t("Could not copy SSH config snippet")));
+    }
+  }
+
+  const runningText = !status?.running
+    ? t("Stopped")
+    : status.unlockedKeyCount === 0
+      ? t("Running · no unlocked keys yet")
+      : status.unlockedKeyCount === 1
+        ? t("Running · 1 unlocked key")
+        : t("Running · {count} unlocked keys", { count: status.unlockedKeyCount });
+
+  return <>
+    <h3 className="settings-heading">{t("SSH Agent")}</h3>
+    <div className="storage-card" data-testid="settings-ssh-agent">
+      <label className="check-row"><input type="checkbox" checked={Boolean(status?.enabled)} disabled={locked || working} onChange={(event) => void toggle(event.target.checked)} /> {t("Enable local SSH Agent")}</label>
+      <p className="review-hint">{locked ? t("Unlock the vault to change SSH Agent.") : t("Off by default. Serves unlocked SSH keys from all unlocked vaults over an owner-only local socket or named pipe, requiring approval before signing.")}</p>
+      {status?.enabled && <>
+        <p className="review-hint"><strong>{runningText}</strong></p>
+        <pre className="ssh-config-snippet"><code>{status.configSnippet}</code></pre>
+        <div className="form-actions"><button type="button" className="secondary" onClick={() => void copyConfig()}><Copy size={14} aria-hidden="true" /> {t("Copy ~/.ssh/config snippet")}</button></div>
+      </>}
+      {status?.error && <p className="field-hint">{status.error}</p>}
+    </div>
+  </>;
 }
 
 /** An item's encrypted file attachments; keys and file bytes never enter the window. */
@@ -3108,6 +3312,7 @@ function SettingsPanel({ localePreference, onLocaleChange, themePreference, onTh
         <div className="form-actions"><button type="button" className="secondary" disabled={breachChecking} onClick={onOpenBreachCheck}><ShieldCheck size={15} aria-hidden="true" /> {breachChecking ? t("Checking…") : t("Check for breached passwords…")}</button></div>
       </div>
     )}
+    <SshAgentSection locked={locked} refreshKey={storageRefreshKey} onNotice={onNotice} />
     <h3 className="settings-heading">{t("Keyboard shortcuts")}</h3>
     <p className="review-hint">{t("Open the quick command palette, jump between vaults, or copy secrets directly from the keyboard.")}</p>
     <div className="form-actions"><button type="button" className="secondary" onClick={onOpenShortcuts}><Keyboard size={15} aria-hidden="true" /> {t("View keyboard shortcuts…")}</button></div>

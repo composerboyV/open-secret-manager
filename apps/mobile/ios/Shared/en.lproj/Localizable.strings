@@ -624,3 +624,10 @@
 "Save to vault" = "Save to vault";
 "1 locked vault not searched" = "1 locked vault not searched";
 "%d locked vaults not searched" = "%d locked vaults not searched";
+
+/* Native SSH key public metadata (ADR-0006) */
+"SSH key" = "SSH key";
+"SSH public key copied" = "SSH public key copied";
+"Copy public key" = "Copy public key";
+"Fingerprint" = "Fingerprint";
+"Public key" = "Public key";

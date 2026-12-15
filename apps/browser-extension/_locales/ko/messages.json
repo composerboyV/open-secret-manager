@@ -403,5 +403,8 @@
   "popupGenCapitalize": { "message": "첫 글자 대문자" },
   "popupGenIncludeNumber": { "message": "숫자 포함" },
   "vaultAttachmentsLabel": { "message": "첨부 파일" },
-  "vaultAttachmentsDesktopOnlyNote": { "message": "파일은 데스크톱 및 모바일 앱에 암호화되어 보관됩니다. 저장하거나 복사하려면 데스크톱 또는 모바일 앱에서 여세요." }
+  "vaultAttachmentsDesktopOnlyNote": { "message": "파일은 데스크톱 및 모바일 앱에 암호화되어 보관됩니다. 저장하거나 복사하려면 데스크톱 또는 모바일 앱에서 여세요." },
+  "vaultSshKeyLabel": { "message": "SSH 키" },
+  "vaultCopySshPublicKeyBtn": { "message": "공개 키 복사" },
+  "vaultSshPublicKeyCopied": { "message": "SSH 공개 키가 복사되었습니다." }
 }

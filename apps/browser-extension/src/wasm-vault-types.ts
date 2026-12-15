@@ -22,6 +22,8 @@ export interface ItemSummaryDto {
   cardEnding: string | null;
   brand: string | null;
   passkeys: number;
+  attachments?: number;
+  hasSshKey?: boolean;
   hasTotp: boolean;
 }
 
@@ -72,6 +74,16 @@ export interface AttachmentMetadataDto {
   createdAt: number;
 }
 
+/** Non-secret SSH key metadata only (private key stays strictly in Rust; ADR-0006). */
+export interface SshKeySummaryDto {
+  algorithm: "ed25519" | "ecdsa_p256";
+  keyType: string;
+  publicKey: string;
+  fingerprint: string;
+  comment: string;
+  createdAt: number;
+}
+
 export interface ItemDetailDto {
   id: string;
   revision: string;
@@ -90,6 +102,7 @@ export interface ItemDetailDto {
   customFieldNames: string[];
   passkeys: PasskeySummaryDto[];
   attachments?: AttachmentMetadataDto[];
+  sshKey?: SshKeySummaryDto | null;
 }
 
 export interface WebAuthnPrfDescriptorDto {

@@ -27,7 +27,7 @@ osm-vault-peer = { path = "../../../crates/vault-peer" }
 osm-vault-sync = { path = "../../../crates/vault-sync" }
 osm-update-verify = { path = "../../../crates/update-verify" }
 sha2 = "0.10.9"
-tokio = { version = "1.53.1", features = ["macros", "net", "sync", "time"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "sync", "time"] }
 zeroize = "1.8"
 arboard = "3.4"
 # A phone's invitation is shown as a QR code too.
@@ -55,6 +55,8 @@ keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"]
 # store that forgets a key as soon as it is stored.
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }
+# Owner-only SID DACL for the opt-in local SSH Agent named pipe.
+osm-win-pipe-acl = { path = "../../../crates/win-pipe-acl" }
 # Where a browser is told to find the native messaging host: the registry.
 winreg = "0.56"
 

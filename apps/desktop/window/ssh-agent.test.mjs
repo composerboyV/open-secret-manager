@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Opt-in Desktop SSH Agent settings, SSH key generation/removal, and
+// signing approval modal verification in the real WebKit window.
+
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { SMALLEST_SIZE, scrollsSideways, start } from "./harness.mjs";
+
+describe("opt-in Desktop SSH Agent and SSH keys", () => {
+  let app;
+  before(async () => { app = await start(); });
+  after(async () => { await app.stop(); });
+
+  it("generates, copies, removes an SSH key, toggles SSH Agent in Settings, and approves signing requests", async () => {
+    const { page, errors } = await app.open();
+    await page.setViewportSize(SMALLEST_SIZE);
+    await page.locator(".entry-row", { hasText: "Recovery codes" }).click();
+
+    // Generate a fresh Ed25519 SSH key on a secure note.
+    await page.getByRole("button", { name: "Add SSH key" }).click();
+    const keyDialog = page.getByRole("dialog", { name: "Add an SSH key" });
+    await keyDialog.waitFor();
+    await keyDialog.getByPlaceholder("e.g. dev@workstation").fill("dev@laptop");
+    await keyDialog.getByRole("button", { name: "Generate SSH key" }).click();
+    const card = page.getByTestId("ssh-key-card");
+    await card.waitFor();
+    assert.match(await card.innerText(), /ssh-ed25519/);
+    assert.match(await card.innerText(), /SHA256:/);
+    assert.match(await card.innerText(), /dev@laptop/);
+    assert.equal(await scrollsSideways(page), false);
+
+    // Copy public key toast.
+    await card.getByRole("button", { name: "Copy public key" }).click();
+    await page.getByText("SSH public key copied").waitFor();
+
+    // Open Settings -> SSH Agent is OFF by default, toggle ON, snippet appears.
+    await page.getByRole("button", { name: "Settings" }).click();
+    const sshCard = page.getByTestId("settings-ssh-agent");
+    await sshCard.waitFor();
+    const checkbox = sshCard.getByRole("checkbox", { name: "Enable local SSH Agent" });
+    assert.equal(await checkbox.isChecked(), false);
+    await checkbox.check();
+    await sshCard.getByText(/IdentityAgent/).waitFor();
+    await sshCard.getByText("Running · 1 unlocked key").waitFor();
+    assert.equal(await scrollsSideways(page), false);
+    await sshCard.getByRole("button", { name: "Copy ~/.ssh/config snippet" }).click();
+    await page.getByText("SSH config snippet copied").waitFor();
+    await page.getByRole("button", { name: "Close" }).click();
+
+    // Remove SSH key with inline confirmation.
+    await card.getByRole("button", { name: "Remove SSH key" }).click();
+    await card.getByRole("button", { name: "Remove SSH key" }).click();
+    await page.getByText("SSH key removed").waitFor();
+    assert.equal(await page.getByTestId("ssh-key-card").count(), 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // SSH Sign Approval modal (`?ssh&ssh-sign`) shows vault badge, key fingerprint, and approve/10-min/deny
+    const sign = await app.open("?ssh&ssh-sign");
+    await sign.page.setViewportSize(SMALLEST_SIZE);
+    const approval = sign.page.getByTestId("ssh-sign-approval");
+    await approval.waitFor();
+    const approvalText = await approval.innerText();
+    assert.match(approvalText, /Personal/);
+    assert.match(approvalText, /Recovery codes/);
+    assert.match(approvalText, /SHA256:/);
+    assert.equal(await scrollsSideways(sign.page), false);
+    await approval.getByRole("button", { name: "Approve & allow for 10 min" }).click();
+    await sign.page.getByText("SSH signature approved · allowed for 10 minutes").waitFor();
+    assert.equal(await sign.page.getByTestId("ssh-sign-approval").count(), 0);
+    assert.deepEqual(sign.errors, []);
+    await sign.page.close();
+  });
+});

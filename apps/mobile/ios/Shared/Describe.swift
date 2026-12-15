@@ -47,11 +47,12 @@ func describe(_ error: Error) -> String {
     }
 }
 
-/// A login as a list names it: its username, passkeys, and file attachments if it has any.
-func loginLine(username: String, passkeys: UInt32, attachments: UInt32 = 0) -> String {
+/// A login as a list names it: its username, passkeys, SSH key, and file attachments if it has any.
+func loginLine(username: String, passkeys: UInt32, attachments: UInt32 = 0, hasSshKey: Bool = false) -> String {
     let passkeysText = passkeys == 0 ? nil : passkeys == 1 ? L("passkey") : L("%u passkeys", passkeys)
+    let sshText = hasSshKey ? L("SSH key") : nil
     let filesText = attachments == 0 ? nil : attachments == 1 ? L("1 file") : L("%u files", attachments)
-    return [username.isEmpty ? nil : username, passkeysText, filesText].compactMap { $0 }.joined(separator: " · ")
+    return [username.isEmpty ? nil : username, passkeysText, sshText, filesText].compactMap { $0 }.joined(separator: " · ")
 }
 
 /// A card as a list names it: its brand and the last four digits of its number, plus file count if any.

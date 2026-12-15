@@ -594,6 +594,7 @@ impl Runtime {
                 .map(|passkey| passkey.summary().into())
                 .collect(),
             attachments,
+            ssh_key: item.ssh_key.as_ref().map(|key| key.summary().into()),
             conflict: found.conflict,
             revision: found.revision.clone(),
         })

@@ -697,6 +697,14 @@ object I18n {
         "1 locked vault not searched" to "잠긴 볼트 1개는 검색되지 않음",
         "{count} locked vaults not searched" to "잠긴 볼트 {count}개는 검색되지 않음",
         "Save to vault" to "저장할 볼트",
+
+        // Native SSH key public metadata (ADR-0006)
+        "SSH key" to "SSH 키",
+        "SSH public key" to "SSH 공개 키",
+        "SSH public key copied" to "SSH 공개 키가 복사되었습니다",
+        "Copy public key" to "공개 키 복사",
+        "Fingerprint" to "지문",
+        "Public key" to "공개 키",
     )
 }
 

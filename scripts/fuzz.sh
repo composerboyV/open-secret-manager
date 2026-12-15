@@ -21,7 +21,7 @@ set -eu
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 [ $# -gt 0 ] && shift
-targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments vault_registry}
+targets=${*:-origin recovery_key invitation peer_messages browser_messages import passkey_options member_messages control_rpc backup vault_file update_verify attachments vault_registry ssh_agent}
 
 python3 - <<'EOF'
 import json, os
@@ -188,6 +188,10 @@ seed("vault_registry", "traversal-slot", b"\x00" + json.dumps({
 seed("vault_registry", "name-bidi", b"\x01" + "Work\u202eVault".encode())
 seed("vault_registry", "slot-id-valid", b"\x020123456789abcdef")
 seed("vault_registry", "color-valid", b"\x03emerald")
+seed("ssh_agent", "req-identities", b"\x00\x0b")
+seed("ssh_agent", "req-sign-empty", b"\x00\x0d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+seed("ssh_agent", "sshsig-git", b"\x01SSHSIG\x00\x00\x00\x03git\x00\x00\x00\x00\x00\x00\x00\x06sha512\x00\x00\x00\x04abcd")
+seed("ssh_agent", "pem-header", b"\x02-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n")
 EOF
 
 # Generate a streaming OSM-BACKUP5 binary seed (with an encrypted attachment)

@@ -624,3 +624,10 @@
 "Save to vault" = "저장할 보관함";
 "1 locked vault not searched" = "잠긴 보관함 1개는 검색되지 않음";
 "%d locked vaults not searched" = "잠긴 보관함 %d개는 검색되지 않음";
+
+/* Native SSH key public metadata (ADR-0006) */
+"SSH key" = "SSH 키";
+"SSH public key copied" = "SSH 공개 키가 복사되었습니다";
+"Copy public key" = "공개 키 복사";
+"Fingerprint" = "지문";
+"Public key" = "공개 키";

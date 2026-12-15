@@ -16,6 +16,7 @@ pub mod passkey;
 #[cfg(feature = "sqlite")]
 pub mod registry;
 mod shared;
+pub mod ssh;
 pub mod standalone;
 #[cfg(feature = "sqlite")]
 mod storage;
@@ -51,6 +52,10 @@ pub use registry::{
 pub use shared::{
     verify_pairing_signature, EncryptedRevision, EnrollmentMaterial, PendingDevice, BACKUPS_ID,
     CONTROL_ID, CONTROL_SIGNATURE_DOMAIN, PAIRING_SIGNATURE_DOMAIN, RELAY_ID,
+};
+pub use ssh::{
+    SshAgentIdentity, SshAgentRequest, SshAgentResponse, SshKey, SshKeyAlgorithm, SshKeySummary,
+    SshSignContext, VaultSshKey,
 };
 pub use standalone::{
     StandaloneCardFill, StandaloneIdentityFill, StandaloneVault, WebAuthnPrfDescriptor,

@@ -1559,7 +1559,7 @@ private fun ItemRow(item: ItemSummary, needsAttention: Boolean, onClick: () -> U
             val below = if (item.kind == ItemKind.CARD) {
                 cardLine(item.brand, item.cardEnding, item.attachments)
             } else {
-                loginLine(item.username, item.passkeys, item.attachments)
+                loginLine(item.username, item.passkeys, item.attachments, item.hasSshKey)
             }
             if (item.conflict) {
                 Text(tr("Needs a decision on your computer"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -1584,8 +1584,13 @@ private fun CopyField(detail: ItemDetail, name: String, session: VaultSession) {
     TextButton(onClick = { session.copyField(detail.id, name) }, modifier = Modifier.testTag("copy-field:$name")) { Text(tr("Copy")) }
 }
 
-/** A login as a list names it: its username, passkeys, and file attachments if it has any. */
-internal fun loginLine(username: String, passkeys: UInt, attachments: UInt = 0u): String =
+/** A login as a list names it: its username, passkeys, SSH key, and file attachments if it has any. */
+internal fun loginLine(
+    username: String,
+    passkeys: UInt,
+    attachments: UInt = 0u,
+    hasSshKey: Boolean = false,
+): String =
     listOfNotNull(
         username.takeIf { it.isNotEmpty() },
         when (passkeys) {
@@ -1593,6 +1598,7 @@ internal fun loginLine(username: String, passkeys: UInt, attachments: UInt = 0u)
             1u -> trText("passkey")
             else -> trText("{count} passkeys", "count" to passkeys)
         },
+        if (hasSshKey) trText("SSH key") else null,
         when (attachments) {
             0u -> null
             1u -> trText("{count} file", "count" to 1u)
@@ -1790,6 +1796,29 @@ private fun Detail(
                         }
                     }
                 },
+            )
+        }
+        detail.sshKey?.let { sshKey ->
+            SectionLabel(tr("SSH key"))
+            CardRows(
+                listOf(
+                    {
+                        FieldRow(tr("SSH key"), sshKey.keyType, "ssh-key-type", monospace = true) {
+                            TextButton(
+                                onClick = { session.copySshPublicKey(sshKey.publicKey) },
+                                modifier = Modifier.testTag("copy-ssh-public-key"),
+                            ) {
+                                Text(tr("Copy public key"))
+                            }
+                        }
+                    },
+                    {
+                        FieldRow(tr("Fingerprint"), sshKey.fingerprint, "ssh-key-fingerprint", monospace = true)
+                    },
+                    {
+                        FieldRow(tr("Public key"), sshKey.publicKey, "ssh-key-public", monospace = true)
+                    },
+                ),
             )
         }
         if (detail.attachments.isNotEmpty() || editable) {

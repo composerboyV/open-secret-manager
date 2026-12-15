@@ -304,6 +304,7 @@ impl From<osm_vault_core::ItemSummary> for ItemSummary {
             brand: item.brand,
             passkeys: item.passkeys as u32,
             attachments: item.attachments as u32,
+            has_ssh_key: item.has_ssh_key,
         }
     }
 }
@@ -341,6 +342,30 @@ pub struct ItemSummary {
     pub passkeys: u32,
     /// How many encrypted file attachments this item holds.
     pub attachments: u32,
+    /// Whether this item holds an SSH key (public metadata only; ADR-0006).
+    pub has_ssh_key: bool,
+}
+
+/// Non-secret summary of an item's SSH key (never private key material; ADR-0006).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SshKeySummary {
+    pub key_type: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub comment: String,
+    pub created_at: u64,
+}
+
+impl From<osm_vault_core::SshKeySummary> for SshKeySummary {
+    fn from(summary: osm_vault_core::SshKeySummary) -> Self {
+        Self {
+            key_type: summary.key_type,
+            public_key: summary.public_key,
+            fingerprint: summary.fingerprint,
+            comment: summary.comment,
+            created_at: summary.created_at,
+        }
+    }
 }
 
 /// Non-secret summary of one encrypted file attachment (never key or bytes).
@@ -538,6 +563,8 @@ pub struct ItemDetail {
     pub passkeys: Vec<PasskeyDetail>,
     /// Encrypted file attachments (metadata only; bytes stay in native Rust).
     pub attachments: Vec<AttachmentSummary>,
+    /// Non-secret SSH key metadata (private key stays strictly inside Rust; ADR-0006).
+    pub ssh_key: Option<SshKeySummary>,
     pub conflict: bool,
     /// The revision it was read at, which an edit names: an edit of an item
     /// that changed since is refused.

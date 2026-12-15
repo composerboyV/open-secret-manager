@@ -66,6 +66,11 @@ pub struct Settings {
     /// written only when turned on so frozen settings files stay unchanged.
     #[serde(skip_serializing_if = "is_false")]
     pub check_updates_periodically: bool,
+    /// Opt-in local SSH Agent listener (ADR-0006). Default `false` so no local
+    /// agent socket/pipe is opened unless the owner explicitly turns it on;
+    /// written only when turned on so frozen settings files stay unchanged.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ssh_agent_enabled: bool,
 }
 
 impl Default for Settings {
@@ -75,6 +80,7 @@ impl Default for Settings {
             generator: GeneratorChoice::default(),
             copy_totp_on_fill: true,
             check_updates_periodically: false,
+            ssh_agent_enabled: false,
         }
     }
 }
@@ -193,6 +199,9 @@ pub fn read(vault: &Path) -> Settings {
         check_updates_periodically: part("checkUpdatesPeriodically")
             .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
             .unwrap_or(false),
+        ssh_agent_enabled: part("sshAgentEnabled")
+            .and_then(|enabled| serde_json::from_value::<bool>(enabled).ok())
+            .unwrap_or(false),
     }
 }
 
@@ -212,7 +221,7 @@ pub fn settings(state: tauri::State<'_, AppState>) -> Settings {
     read(&state.settings_anchor())
 }
 
-async fn require_unlocked(state: &AppState) -> Result<(), CommandError> {
+pub(crate) async fn require_unlocked(state: &AppState) -> Result<(), CommandError> {
     for (_, slot) in state.all_slots() {
         if slot
             .vault
@@ -340,6 +349,18 @@ pub(crate) fn set_check_updates_periodically_at(
     Ok(settings)
 }
 
+pub(crate) fn set_ssh_agent_enabled_at(
+    vault: &Path,
+    enabled: bool,
+) -> Result<Settings, CommandError> {
+    let settings = Settings {
+        ssh_agent_enabled: enabled,
+        ..read(vault)
+    };
+    write(vault, &settings)?;
+    Ok(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +414,7 @@ mod tests {
                 generator: digits.clone(),
                 copy_totp_on_fill: true,
                 check_updates_periodically: false,
+                ssh_agent_enabled: false,
             }
         );
         // Each setter keeps what the other set.
@@ -477,6 +499,7 @@ mod tests {
                 generator: GeneratorChoice::default(),
                 copy_totp_on_fill: true,
                 check_updates_periodically: false,
+                ssh_agent_enabled: false,
             }
         );
     }

@@ -379,6 +379,7 @@ pub async fn remove_vault_slot<R: Runtime>(
     };
 
     // Shut down networking and close all handles before touching disk.
+    state.ssh_agent.clear_slot(&slot_id);
     slot.lock_state().await;
     slot.network.shutdown().await;
     *slot.vault.lock().await = None;
@@ -426,6 +427,7 @@ pub async fn lock_vault_slot<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<VaultSlotSummary>, CommandError> {
     let slot = state.slot(&slot_id)?;
+    state.ssh_agent.clear_slot(&slot_id);
     crate::clear_last_secret_on_main_thread(&app);
     slot.lock_state().await;
     emit_workspaces_changed(&app);
@@ -566,6 +568,7 @@ mod tests {
             .manage(crate::idle::IdleLock::default())
             .manage(AppState {
                 browser: crate::browser::Browser::open(&anchor),
+                ssh_agent: crate::ssh_agent::SshAgent::open(dir),
                 data_dir: dir.to_path_buf(),
                 keystore,
                 rows_seen_store,

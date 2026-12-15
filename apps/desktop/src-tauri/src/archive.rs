@@ -259,6 +259,7 @@ pub async fn copy_from_archive<R: Runtime>(
         favorite,
         passkeys,
         attachments,
+        ssh_key,
         unknown_fields,
     } = &source;
     // A new item: the vault's own item of that ID, live or deleted, keeps
@@ -278,6 +279,7 @@ pub async fn copy_from_archive<R: Runtime>(
     copy.tags = tags.clone();
     copy.favorite = *favorite;
     copy.passkeys = passkeys.clone();
+    copy.ssh_key = ssh_key.clone();
     copy.unknown_fields = unknown_fields.clone();
     // Re-encrypt any locally stored attachments from the archived vault into
     // this vault's blob store under a fresh attachment_id and K_att.

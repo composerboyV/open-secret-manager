@@ -2,7 +2,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -67,7 +67,7 @@ let previewEntries: VaultEntry[] = ([
   { id: "1", title: "Proton Mail", kind: "login", username: "hello@northstar.dev", url: "proton.me", favorite: true, tags: ["personal"] },
   { id: "2", title: "GitHub", kind: "login", username: "northstar-labs", url: "github.com", favorite: true, passkeys: 1, tags: ["work", "dev"] },
   { id: "3", title: "Banking — checking", kind: "login", username: "•••• 4821", url: "secure.bank.example", favorite: false, tags: ["finance"] },
-  { id: "4", title: "Recovery codes", kind: "secure_note", favorite: false, attachments: previewAsks("attachments") ? 2 : 0, tags: ["personal"] },
+  { id: "4", title: "Recovery codes", kind: "secure_note", favorite: false, attachments: previewAsks("attachments") ? 2 : 0, hasSshKey: previewAsks("ssh"), tags: ["personal"] },
   { id: "5", title: "Studio Wi-Fi", kind: "login", username: "studio", url: "network", favorite: false },
   { id: "6", title: "Everyday card", kind: "card", favorite: false, cardEnding: "4242", brand: "Visa", tags: ["finance"] },
   // With `?many`: a vault of hundreds of items, longer than any window.
@@ -197,6 +197,7 @@ let previewSettings: Settings = {
   autoLockMinutes: 5,
   copyTotpOnFill: true,
   checkUpdatesPeriodically: false,
+  sshAgentEnabled: previewAsks("ssh-agent"),
   generator: {
     length: 20,
     lowercase: true,
@@ -531,13 +532,37 @@ const PREVIEW_ATTACHMENTS: AttachmentSummary[] = [
   },
 ];
 
+const PREVIEW_SSH_KEY: SshKeySummary = {
+  algorithm: "ed25519",
+  keyType: "ssh-ed25519",
+  publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewPublicKeyOnlyNotASecret000000000001 dev@workstation",
+  fingerprint: "SHA256:PreviewFingerprintEd25519Example00000000001",
+  comment: "dev@workstation",
+  createdAt: 1767225600,
+};
+
+let previewSshSign: SshSignAsked | null = previewAsks("ssh-sign") ? {
+  requestId: "preview-ssh-sign-1",
+  slotId: "default",
+  vaultName: "Personal",
+  vaultColor: "cobalt",
+  itemId: "4",
+  itemTitle: "Recovery codes",
+  algorithm: "ssh-ed25519",
+  fingerprint: PREVIEW_SSH_KEY.fingerprint,
+  comment: PREVIEW_SSH_KEY.comment,
+  operationKind: previewAsks("ssh-sign-unknown") ? "unknown" : previewAsks("ssh-sign-login") ? "userauth" : "sshsig",
+  operationDetail: previewAsks("ssh-sign-unknown") ? "" : "git",
+  secondsLeft: 60,
+} : null;
+
 let previewAttachCounter = 0;
 let previewPendingCounter = 0;
 const previewPendingAttachments = new Map<string, PendingAttachment>();
 
 function previewDetail(entry: VaultEntry): EntryDetail {
   const details = activePreviewSlot().details;
-  return details.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
+  return details.get(entry.id) ?? { id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", notes: "", favorite: Boolean(entry.favorite), hasPassword: entry.kind === "login", hasTotp: false, fields: [], card: entry.kind === "card" ? PREVIEW_CARD : null, passkeys: entry.passkeys ? [PREVIEW_PASSKEY] : [], attachments: entry.id === "4" && previewAsks("attachments") ? PREVIEW_ATTACHMENTS.map((a) => ({ ...a })) : [], sshKey: entry.hasSshKey ? { ...PREVIEW_SSH_KEY } : null, tags: [...(entry.tags ?? [])], revision: entry.revision ?? "preview" };
 }
 
 /** A card's fields after `input`, as the shell would store them, keeping of the number only its last four digits. */
@@ -612,11 +637,12 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
     identity: input.kind === "identity" && input.identity ? previewIdentity(input.identity, previous?.identity) : input.kind === "identity" ? previous?.identity ?? null : null,
     passkeys: previous?.passkeys ?? [],
     attachments,
+    sshKey: previous?.sshKey ?? null,
     tags,
     revision,
   };
   activePreviewSlot().details.set(id, detail);
-  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, attachments: detail.attachments?.length ?? 0, tags };
+  const entry: VaultEntry = { id, title: input.title, kind: input.kind, username: input.username || undefined, url: input.url || undefined, favorite: input.favorite, revision, cardEnding: detail.card?.numberEnding ?? null, brand: detail.card?.brand || null, passkeys: detail.passkeys?.length ?? 0, attachments: detail.attachments?.length ?? 0, hasSshKey: Boolean(detail.sshKey), tags };
   recordPreviewVersion(entry, input, previous);
   previewEntries = [entry, ...previewEntries.filter((existing) => existing.id !== id)];
   syncActivePreviewEntries();
@@ -1499,6 +1525,99 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) { await invoke("copy_release_url", { url }); return; }
     await navigator.clipboard?.writeText(url);
+  },
+  async sshAgentStatus() {
+    const invoke = native();
+    if (invoke) return (await invoke("ssh_agent_status")) as SshAgentStatus;
+    const enabled = Boolean(previewSettings.sshAgentEnabled);
+    const unlockedKeyCount = previewSlots
+      .filter((slot) => slot.status === "unlocked")
+      .reduce((sum, slot) => sum + slot.entries.filter((entry) => entry.hasSshKey).length, 0);
+    const socketPath = "/Users/preview/Library/Application Support/OpenSecretManager/agent.sock";
+    return {
+      enabled,
+      running: enabled,
+      socketPath,
+      configSnippet: `Host *\n    IdentityAgent "${socketPath}"`,
+      unlockedKeyCount,
+      error: null,
+    };
+  },
+  async setSshAgentEnabled(enabled) {
+    const invoke = native();
+    if (invoke) return (await invoke("set_ssh_agent_enabled", { enabled })) as SshAgentStatus;
+    previewSettings = { ...previewSettings, sshAgentEnabled: enabled };
+    if (!enabled) previewSshSign = null;
+    return this.sshAgentStatus();
+  },
+  async sshSignRequest() {
+    const invoke = native();
+    if (invoke) return (await invoke("ssh_sign_request")) as SshSignAsked | null;
+    return previewSshSign ? { ...previewSshSign } : null;
+  },
+  async approveSshSign(requestId, allowForTenMinutes) {
+    const invoke = native();
+    if (invoke) { await invoke("approve_ssh_sign", { requestId, allowForTenMinutes }); return; }
+    if (previewSshSign?.requestId === requestId) previewSshSign = null;
+  },
+  async denySshSign(requestId) {
+    const invoke = native();
+    if (invoke) { await invoke("deny_ssh_sign", { requestId }); return; }
+    if (previewSshSign?.requestId === requestId) previewSshSign = null;
+  },
+  async copySshAgentConfig() {
+    const invoke = native();
+    if (invoke) { await invoke("copy_ssh_agent_config"); return; }
+    const status = await this.sshAgentStatus();
+    await navigator.clipboard?.writeText(status.configSnippet);
+  },
+  async copySshPublicKey(id) {
+    const invoke = native();
+    if (invoke) { await invoke("copy_ssh_public_key", { id }); return; }
+    const entry = previewEntries.find((existing) => existing.id === id);
+    const pub = entry ? previewDetail(entry).sshKey?.publicKey : null;
+    if (pub) await navigator.clipboard?.writeText(pub);
+  },
+  async generateSshKey(id, _expectedRevision, algorithm: SshKeyAlgorithm, comment: string) {
+    const invoke = native();
+    if (invoke) return (await invoke("generate_ssh_key", { id, expectedRevision: _expectedRevision, algorithm, comment })) as SshKeyUpdateResult;
+    const entry = previewEntries.find((existing) => existing.id === id);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const detail = previewDetail(entry);
+    const keyType = algorithm === "ecdsa_p256" ? "ecdsa-sha2-nistp256" : "ssh-ed25519";
+    const trimmed = comment.trim();
+    const sshKey: SshKeySummary = {
+      algorithm,
+      keyType,
+      publicKey: trimmed ? `${keyType} AAAAC3PreviewGeneratedPublicKey0000000000002 ${trimmed}` : `${keyType} AAAAC3PreviewGeneratedPublicKey0000000000002`,
+      fingerprint: algorithm === "ecdsa_p256" ? "SHA256:PreviewFingerprintP256Generated0000000002" : "SHA256:PreviewFingerprintEd25519Generated0000002",
+      comment: trimmed,
+      createdAt: Math.floor(Date.now() / 1000),
+    };
+    const revision = crypto.randomUUID();
+    activePreviewSlot().details.set(id, { ...detail, sshKey, revision });
+    const updated: VaultEntry = { ...entry, hasSshKey: true, revision };
+    previewEntries = previewEntries.map((existing) => existing.id === id ? updated : existing);
+    syncActivePreviewEntries();
+    return { sshKey, revision };
+  },
+  async importSshKey(id, expectedRevision, comment) {
+    const invoke = native();
+    if (invoke) return (await invoke("import_ssh_key", { id, expectedRevision, comment })) as SshKeyUpdateResult | null;
+    return this.generateSshKey(id, expectedRevision, "ed25519", comment?.trim() || "imported@preview");
+  },
+  async removeSshKey(id, expectedRevision) {
+    const invoke = native();
+    if (invoke) return String(await invoke("remove_ssh_key", { id, expectedRevision }));
+    const entry = previewEntries.find((existing) => existing.id === id);
+    if (!entry) throw { code: "not_found", message: "item not found" };
+    const detail = previewDetail(entry);
+    const revision = crypto.randomUUID();
+    activePreviewSlot().details.set(id, { ...detail, sshKey: null, revision });
+    const updated: VaultEntry = { ...entry, hasSshKey: false, revision };
+    previewEntries = previewEntries.map((existing) => existing.id === id ? updated : existing);
+    syncActivePreviewEntries();
+    return revision;
   },
   async listen(event, handler) {
     if (isTauri()) return tauriListen(event, (message) => handler(message.payload as never));
