@@ -323,10 +323,10 @@ Windows Hello prompts are implemented and built/tested in CI
 Windows desktop; live interactive Touch ID prompts on a packaged macOS
 `.app` (for vault unlock and passkeys) were not driven by an automated
 test; the backup screens and the system's file dialogs were driven in the
-real app only on Linux; the desktop app (`desktop-v0.5.0`,
+real app only on Linux; the desktop app (`desktop-v0.6.0`,
 macOS/Linux `.deb` & `.AppImage`/Windows, 2-of-2 hybrid PQ signed release), browser
-extension (`0.3.0` live and `0.3.1` submitted for review on both Chrome Web Store and Firefox Add-ons),
-and signed Android APK (`android-v0.6.0`, GitHub Releases with byte-for-byte
+extension (`0.3.1` live on both Chrome Web Store and Firefox Add-ons),
+and signed Android APK (`android-v0.7.0`, GitHub Releases with byte-for-byte
 CI `attest-android.yml` parity across 542 entries and 2-of-2 hybrid PQ signed
 manifest; offered to F-Droid via `fdroiddata!57672`, reopening after
 `2026-12-30` for F-Droid's 3-month rule; `0.5.1` instant biometric unlock
@@ -338,5 +338,6 @@ phones); portable FIDO CXF 1.0 JSON export and import are implemented across
 encrypted FIDO CXP protocol transfer is not yet implemented; live hardware
 WebAuthn PRF (Touch ID / Windows Hello / YubiKey) in Track 2 and hosted
 public-internet `osm-relay --ws-listen` trials remain unrun; and live in-app
-**Check for updates** handoff will be exercised end to end on the next
-`0.4.2`/`0.5.2` release.
+**Check for updates** 2-of-2 verify, lock, and `.dmg` handoff passed end to end
+on macOS Apple Silicon (`0.4.1 -> 0.6.0`, key `f237ce5adafd7d75`, Rekor
+`#4410734515`), while live Windows, Linux, and Android handoffs remain unrun.
