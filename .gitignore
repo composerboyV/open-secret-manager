@@ -1,6 +1,7 @@
 **/target/
 **/node_modules/
 **/dist/
+/dist-pages/
 apps/desktop/src-tauri/binaries/
 *.sqlite3
 # Frozen files that tests read; see docs/formats.md.
