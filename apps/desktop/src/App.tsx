@@ -867,17 +867,41 @@ function App() {
     }
   }
 
-  async function importSshKey(comment: string) {
-    if (!shown) return;
+  function closeSshKeyModal() {
+    setSshKeyModalOpen(false);
+    void bridge.cancelSshKeyImport().catch(() => {});
+  }
+
+  async function importSshKey(comment: string): Promise<string | null> {
+    if (!shown) return null;
     try {
       const result = await bridge.importSshKey(shown.id, shown.revision, comment.trim() || undefined);
-      if (!result) return;
+      if (!result) return null;
+      if (result.status === "needsPassphrase") {
+        return result.fileName;
+      }
       setEntries(await bridge.listEntries());
       setShown(await bridge.getEntry(shown.id));
       setSshKeyModalOpen(false);
       setNotice(t("SSH key imported and saved"));
+      return null;
     } catch (error) {
       setNotice(commandMessage(error, t("Could not import SSH key")));
+      return null;
+    }
+  }
+
+  async function completeSshKeyImport(passphrase: string): Promise<string | null> {
+    if (!shown) return t("Could not import SSH key");
+    try {
+      await bridge.completeSshKeyImport(passphrase);
+      setEntries(await bridge.listEntries());
+      setShown(await bridge.getEntry(shown.id));
+      setSshKeyModalOpen(false);
+      setNotice(t("SSH key imported and saved"));
+      return null;
+    } catch (error) {
+      return commandMessage(error, t("Could not import SSH key"));
     }
   }
 
@@ -1707,7 +1731,7 @@ function App() {
       {addVaultOpen && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Add vault")} closeLabel={t("Close")} onClose={() => setAddVaultOpen(false)}><AddVaultPanel existingCount={vaultSlots.length} onCancel={() => setAddVaultOpen(false)} onCreate={(name, color) => void createSlot(name, color)} /></ModalDialog>}
       {manageSlot && <ModalDialog className="generator-modal" eyebrow={t("VAULTS")} title={t("Manage vault")} closeLabel={t("Close")} onClose={() => setManageSlot(null)}><ManageVaultPanel slot={manageSlot} canRemove={vaultSlots.length > 1} onCancel={() => setManageSlot(null)} onSave={(name, color) => void renameSlot(manageSlot.slotId, name, color)} onLock={() => void lockSingleSlot(manageSlot.slotId)} onRemove={(keepArchive) => void removeSlot(manageSlot.slotId, keepArchive)} /></ModalDialog>}
       {transferOpen && !locked && activeSlot && shown && <ModalDialog className="generator-modal" eyebrow={t("TRANSFER ITEM")} title={t("Copy or move “{title}”", { title: shown.title })} closeLabel={t("Close")} onClose={() => setTransferOpen(false)}><TransferItemPanel sourceSlotId={activeSlot.slotId} slots={vaultSlots} onCancel={() => setTransferOpen(false)} onConfirm={(destSlotId, moveItem) => void transferActiveItem(destSlotId, moveItem)} /></ModalDialog>}
-      {sshKeyModalOpen && !locked && shown && <ModalDialog className="generator-modal" eyebrow={t("SSH KEY")} title={t("Add an SSH key")} closeLabel={t("Close")} onClose={() => setSshKeyModalOpen(false)}><AddSshKeyPanel onCancel={() => setSshKeyModalOpen(false)} onGenerate={(algorithm, comment) => generateSshKey(algorithm, comment)} onImport={(comment) => importSshKey(comment)} /></ModalDialog>}
+      {sshKeyModalOpen && !locked && shown && <ModalDialog className="generator-modal" eyebrow={t("SSH KEY")} title={t("Add an SSH key")} closeLabel={t("Close")} onClose={closeSshKeyModal}><AddSshKeyPanel onCancel={closeSshKeyModal} onGenerate={(algorithm, comment) => generateSshKey(algorithm, comment)} onImport={(comment) => importSshKey(comment)} onCompletePassphrase={(passphrase) => completeSshKeyImport(passphrase)} onCancelPassphrase={() => void bridge.cancelSshKeyImport().catch(() => {})} /></ModalDialog>}
       {sshSign && <ModalDialog className="generator-modal modal-wide" eyebrow={t("SSH AGENT")} title={sshSign.operationKind === "userauth" ? t("SSH login as {user}", { user: sshSign.operationDetail }) : sshSign.operationKind === "sshsig" ? t("Git / SSH signature ({namespace})", { namespace: sshSign.operationDetail }) : t("SSH signature request")} closeLabel={t("Close")} onClose={() => void decideSshSign(false)}><SshSignApprovalPanel asked={sshSign} onApprove={(allowForTenMinutes) => void decideSshSign(true, allowForTenMinutes)} onDeny={() => void decideSshSign(false)} /></ModalDialog>}
       {fill && (!locked || Boolean(fill.session)) && <ModalDialog className="generator-modal modal-wide" eyebrow={t("ASKED BY {browser}", { browser: fill.browser.toUpperCase() })} title={fill.passkey ? fill.passkey.ceremony === "create" ? t("Save a passkey for {rpId}", { rpId: fill.passkey.rpId }) : t("Sign in to {rpId} with a passkey", { rpId: fill.passkey.rpId }) : fill.save ? t("Save a login for {origin}", { origin: fill.origin }) : fill.signUp && !fill.signUp.hasCurrentPassword && fill.logins.length === 0 ? t("Make a strong password for {origin}", { origin: fill.origin }) : t("Fill {what} into {origin}", { what: fill.card ? t("a card") : fill.identity ? t("an identity") : t("a login"), origin: fill.origin })} titleClassName="fill-origin" ariaLabel={fill.passkey ? t("A passkey") : fill.save ? t("Save a login") : fill.card ? t("Fill a card") : fill.identity ? t("Fill an identity") : t("Fill a login")}>{fill.passkey ? <PasskeyPanel key={`${fill.requestId} ${fill.session}`} asked={fill} passkey={fill.passkey} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onSend={sendPasskey} onUseBrowser={() => void useBrowserPasskey()} onDeny={() => void denyFill()} /> : fill.save ? <SavePanel key={`${fill.requestId} ${fill.session}`} asked={fill} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onSaveNew={sendSaveNew} onUpdateExisting={sendSaveUpdate} onDeny={() => void denyFill()} /> : fill.card ? <CardFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onFill={(card) => void sendCard(card)} onDeny={() => void denyFill()} /> : fill.identity ? <IdentityFillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onFill={(identity) => void sendIdentity(identity)} onDeny={() => void denyFill()} /> : <FillPanel key={`${fill.requestId} ${fill.session}`} asked={fill} generator={generator} showVaultBadges={vaultSlots.length > 1 || (fill.unlockedVaults?.length ?? 0) > 1} onFill={(login, other) => void sendFill(login, other)} onCreateNew={sendNewLogin} onUpdatePassword={sendUpdatedPassword} onDeny={() => void denyFill()} />}</ModalDialog>}
       {notice && <div className={recoveryKey && !locked ? "toast toast-raised" : "toast"} role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={15} aria-hidden="true" />{notice}</div>}
@@ -3136,14 +3160,71 @@ function SshKeyCard({ sshKey, onCopyPublicKey, onRemove }: { sshKey: SshKeySumma
   </div>;
 }
 
-/** Modal panel for generating a fresh SSH key or importing an unencrypted OpenSSH/PKCS#8 key file. */
-function AddSshKeyPanel({ onCancel, onGenerate, onImport }: { onCancel: () => void; onGenerate: (algorithm: SshKeyAlgorithm, comment: string) => Promise<void>; onImport: (comment: string) => Promise<void> }) {
+/** Modal panel for generating a fresh SSH key or importing an OpenSSH (unencrypted or passphrase-protected) / PKCS#8 key file. */
+function AddSshKeyPanel({
+  onCancel,
+  onGenerate,
+  onImport,
+  onCompletePassphrase,
+  onCancelPassphrase,
+}: {
+  onCancel: () => void;
+  onGenerate: (algorithm: SshKeyAlgorithm, comment: string) => Promise<void>;
+  onImport: (comment: string) => Promise<string | null>;
+  onCompletePassphrase: (passphrase: string) => Promise<string | null>;
+  onCancelPassphrase: () => void;
+}) {
   const { t } = useI18n();
   const [algorithm, setAlgorithm] = useState<SshKeyAlgorithm>("ed25519");
   const [comment, setComment] = useState("");
-  const [busy, setBusy] = useState<"generate" | "import" | null>(null);
+  const [pendingFile, setPendingFile] = useState<string | null>(null);
+  const [passphrase, setPassphrase] = useState("");
+  const [passphraseError, setPassphraseError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"generate" | "import" | "decrypt" | null>(null);
+
+  async function startImport() {
+    setBusy("import");
+    try {
+      const fileName = await onImport(comment);
+      if (fileName) {
+        setPendingFile(fileName);
+        setPassphrase("");
+        setPassphraseError(null);
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitPassphrase() {
+    if (!passphrase || busy !== null) return;
+    const submitted = passphrase;
+    setPassphrase("");
+    setPassphraseError(null);
+    setBusy("decrypt");
+    try {
+      const error = await onCompletePassphrase(submitted);
+      if (error) setPassphraseError(error);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (pendingFile) {
+    return <div className="entry-form" data-testid="ssh-passphrase-form">
+      <p className="review-hint">{t("Enter the passphrase for {file}. It is sent directly to native code to decrypt the key into this vault and is never stored.", { file: pendingFile })}</p>
+      <label>{t("SSH key passphrase")}<input aria-label={t("SSH key passphrase")} type="password" autoComplete="off" autoFocus placeholder={t("Key file passphrase")} value={passphrase} disabled={busy !== null} onChange={(event) => { setPassphrase(event.target.value); if (passphraseError) setPassphraseError(null); }} onKeyDown={(event) => { if (event.key === "Enter" && passphrase) void submitPassphrase(); }} /></label>
+      {passphraseError && <p className="field-hint" role="alert">{passphraseError}</p>}
+      <div className="form-actions">
+        <button type="button" className="secondary" disabled={busy !== null} onClick={() => { setPassphrase(""); setPassphraseError(null); setPendingFile(null); onCancelPassphrase(); }}>{t("Back")}</button>
+        <button type="button" className="secondary" disabled={busy !== null} onClick={() => { setPassphrase(""); setPassphraseError(null); onCancel(); }}>{t("Cancel")}</button>
+        <button type="button" className="generate-button" disabled={busy !== null || !passphrase} onClick={() => void submitPassphrase()}>{busy === "decrypt" ? t("Decrypting…") : t("Unlock & import")}</button>
+      </div>
+    </div>;
+  }
+
   return <div className="entry-form">
-    <p className="review-hint">{t("Private keys stay encrypted inside this vault and never cross to the interface. To import an existing key protected by a passphrase, remove the passphrase locally first or generate a fresh key here.")}</p>
+    <p className="review-hint">{t("Private keys stay encrypted inside this vault and never cross to the interface. Import an OpenSSH private key (unencrypted or passphrase-protected) or generate a fresh key here.")}</p>
     <label>{t("Algorithm")}<select aria-label={t("Algorithm")} value={algorithm} disabled={busy !== null} onChange={(event) => setAlgorithm(event.target.value as SshKeyAlgorithm)}>
       <option value="ed25519">{t("Ed25519 (recommended)")}</option>
       <option value="ecdsa_p256">{t("ECDSA P-256")}</option>
@@ -3151,7 +3232,7 @@ function AddSshKeyPanel({ onCancel, onGenerate, onImport }: { onCancel: () => vo
     <label>{t("Comment (optional)")}<input type="text" placeholder={t("e.g. dev@workstation")} value={comment} disabled={busy !== null} onChange={(event) => setComment(event.target.value)} /></label>
     <div className="form-actions">
       <button type="button" className="secondary" disabled={busy !== null} onClick={onCancel}>{t("Cancel")}</button>
-      <button type="button" className="secondary" disabled={busy !== null} onClick={() => { setBusy("import"); void onImport(comment).finally(() => setBusy(null)); }}>{busy === "import" ? t("Importing…") : t("Import OpenSSH key…")}</button>
+      <button type="button" className="secondary" disabled={busy !== null} onClick={() => void startImport()}>{busy === "import" ? t("Importing…") : t("Import OpenSSH key…")}</button>
       <button type="button" className="generate-button" disabled={busy !== null} onClick={() => { setBusy("generate"); void onGenerate(algorithm, comment).finally(() => setBusy(null)); }}>{busy === "generate" ? t("Generating…") : t("Generate SSH key")}</button>
     </div>
   </div>;

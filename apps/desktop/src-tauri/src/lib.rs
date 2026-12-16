@@ -2418,6 +2418,8 @@ pub fn run() {
             ssh_agent::copy_ssh_public_key,
             ssh_agent::generate_ssh_key,
             ssh_agent::import_ssh_key,
+            ssh_agent::complete_ssh_key_import,
+            ssh_agent::cancel_ssh_key_import,
             ssh_agent::remove_ssh_key
         ])
         .build(context)

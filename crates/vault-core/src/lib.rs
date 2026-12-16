@@ -18,6 +18,8 @@ pub mod passkey;
 pub mod registry;
 mod shared;
 pub mod ssh;
+mod ssh_kdf;
+mod ssh_kdf_tables;
 pub mod standalone;
 #[cfg(feature = "sqlite")]
 mod storage;

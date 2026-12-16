@@ -18,7 +18,14 @@ fuzz_target!(|data: &[u8]| {
         }
         2 => {
             if let Ok(text) = std::str::from_utf8(rest) {
+                let _ = SshKey::private_key_pem_needs_passphrase(text);
                 let _ = SshKey::import_private_key_pem(text, None, 0);
+                let _ = SshKey::import_private_key_pem_with_passphrase(
+                    text,
+                    Some("fuzz-passphrase"),
+                    None,
+                    0,
+                );
             }
         }
         _ => {

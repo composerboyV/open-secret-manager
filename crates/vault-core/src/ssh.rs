@@ -32,6 +32,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     model::{other_fields, zeroize_value},
+    ssh_kdf::{decrypt_openssh_private_block, parse_bcrypt_options, OpenSshCipher},
     Error, Result,
 };
 
@@ -233,6 +234,19 @@ impl SshKey {
         comment_override: Option<&str>,
         created_at: u64,
     ) -> Result<Self> {
+        Self::import_private_key_pem_with_passphrase(pem, None, comment_override, created_at)
+    }
+
+    /// Imports an OpenSSH private key PEM (`openssh-key-v1`, unencrypted or
+    /// passphrase-protected with `bcrypt` + `aes256-ctr` /
+    /// `aes256-gcm@openssh.com` / `chacha20-poly1305@openssh.com`) or an
+    /// unencrypted PKCS#8 PEM (`Ed25519` or `P-256`).
+    pub fn import_private_key_pem_with_passphrase(
+        pem: &str,
+        passphrase: Option<&str>,
+        comment_override: Option<&str>,
+        created_at: u64,
+    ) -> Result<Self> {
         if pem.len() > MAX_SSH_KEY_PEM_BYTES {
             return Err(Error::InvalidItem(
                 "SSH private key file exceeds the 64 KiB limit".into(),
@@ -241,7 +255,7 @@ impl SshKey {
         let trimmed = pem.trim();
         if let Some(body) = extract_pem_block(trimmed, "OPENSSH PRIVATE KEY") {
             let der = decode_pem_base64(body)?;
-            return parse_openssh_v1_private_key(&der, comment_override, created_at);
+            return parse_openssh_v1_private_key(&der, passphrase, comment_override, created_at);
         }
         if let Some(body) = extract_pem_block(trimmed, "PRIVATE KEY") {
             let der = decode_pem_base64(body)?;
@@ -249,11 +263,74 @@ impl SshKey {
         }
         if trimmed.contains("ENCRYPTED PRIVATE KEY") {
             return Err(Error::InvalidItem(
-                "this SSH private key is encrypted with a passphrase; remove the passphrase first or generate a new key inside Open Secret Manager".into(),
+                "passphrase-encrypted PKCS#8 PEM keys are not supported; convert to OpenSSH format (`ssh-keygen -p -o`) or generate a new key inside Open Secret Manager".into(),
             ));
         }
         Err(Error::InvalidItem(
-            "expected an unencrypted OpenSSH (OPENSSH PRIVATE KEY) or PKCS#8 (PRIVATE KEY) private key".into(),
+            "expected an OpenSSH (OPENSSH PRIVATE KEY) or unencrypted PKCS#8 (PRIVATE KEY) private key".into(),
+        ))
+    }
+
+    /// Inspects a PEM private key header without decrypting it and returns
+    /// `true` when it is a supported passphrase-protected `openssh-key-v1` key.
+    pub fn private_key_pem_needs_passphrase(pem: &str) -> Result<bool> {
+        if pem.len() > MAX_SSH_KEY_PEM_BYTES {
+            return Err(Error::InvalidItem(
+                "SSH private key file exceeds the 64 KiB limit".into(),
+            ));
+        }
+        let trimmed = pem.trim();
+        if let Some(body) = extract_pem_block(trimmed, "OPENSSH PRIVATE KEY") {
+            let der = decode_pem_base64(body)?;
+            let Some(rest) = der.strip_prefix(OPENSSH_KEY_V1_MAGIC) else {
+                return Err(Error::InvalidItem(
+                    "invalid OpenSSH private key header".into(),
+                ));
+            };
+            let mut r = WireReader::new(rest);
+            let cipher = r.read_string()?;
+            let kdf = r.read_string()?;
+            let kdf_options = r.read_string()?;
+            let num_keys = r.read_u32()?;
+            if num_keys != 1 {
+                return Err(Error::InvalidItem(
+                    "OpenSSH key file must contain exactly one key".into(),
+                ));
+            }
+            let _outer_pub_blob = r.read_string()?;
+            let _priv_block = r.read_string()?;
+            if cipher == b"none" && kdf == b"none" {
+                if !r.is_empty() {
+                    return Err(Error::InvalidItem(
+                        "unexpected trailing data in OpenSSH private key".into(),
+                    ));
+                }
+                return Ok(false);
+            }
+            if kdf != b"bcrypt" {
+                return Err(Error::InvalidItem(
+                    "unsupported OpenSSH key KDF; only bcrypt is supported".into(),
+                ));
+            }
+            let parsed_cipher = OpenSshCipher::parse(cipher)?;
+            let _ = parse_bcrypt_options(kdf_options)?;
+            if r.remaining().len() != parsed_cipher.auth_tag_len() {
+                return Err(Error::InvalidItem(
+                    "unexpected trailing data in OpenSSH private key".into(),
+                ));
+            }
+            return Ok(true);
+        }
+        if extract_pem_block(trimmed, "PRIVATE KEY").is_some() {
+            return Ok(false);
+        }
+        if trimmed.contains("ENCRYPTED PRIVATE KEY") {
+            return Err(Error::InvalidItem(
+                "passphrase-encrypted PKCS#8 PEM keys are not supported; convert to OpenSSH format (`ssh-keygen -p -o`) or generate a new key inside Open Secret Manager".into(),
+            ));
+        }
+        Err(Error::InvalidItem(
+            "expected an OpenSSH (OPENSSH PRIVATE KEY) or unencrypted PKCS#8 (PRIVATE KEY) private key".into(),
         ))
     }
 
@@ -669,6 +746,7 @@ fn decode_pem_base64(body: &str) -> Result<Zeroizing<Vec<u8>>> {
 
 fn parse_openssh_v1_private_key(
     bytes: &[u8],
+    passphrase: Option<&str>,
     comment_override: Option<&str>,
     created_at: u64,
 ) -> Result<SshKey> {
@@ -680,33 +758,63 @@ fn parse_openssh_v1_private_key(
     let mut r = WireReader::new(rest);
     let cipher = r.read_string()?;
     let kdf = r.read_string()?;
-    let _kdf_options = r.read_string()?;
+    let kdf_options = r.read_string()?;
     let num_keys = r.read_u32()?;
-    if cipher != b"none" || kdf != b"none" {
-        return Err(Error::InvalidItem(
-            "this SSH private key is protected by a passphrase; remove the passphrase locally first (`ssh-keygen -p`) or generate a new key inside Open Secret Manager".into(),
-        ));
-    }
     if num_keys != 1 {
         return Err(Error::InvalidItem(
             "OpenSSH key file must contain exactly one key".into(),
         ));
     }
     let outer_pub_blob = r.read_string()?;
-    let priv_block = r.read_string()?;
-    if !r.is_empty() {
-        return Err(Error::InvalidItem(
-            "unexpected trailing data in OpenSSH private key".into(),
-        ));
-    }
+    let raw_priv_block = r.read_string()?;
+
+    let encrypted = cipher != b"none" || kdf != b"none";
+    let decrypted_buf: Option<Zeroizing<Vec<u8>>> = if !encrypted {
+        if !r.is_empty() {
+            return Err(Error::InvalidItem(
+                "unexpected trailing data in OpenSSH private key".into(),
+            ));
+        }
+        None
+    } else {
+        if kdf != b"bcrypt" {
+            return Err(Error::InvalidItem(
+                "unsupported OpenSSH key KDF; only bcrypt is supported".into(),
+            ));
+        }
+        let parsed_cipher = OpenSshCipher::parse(cipher)?;
+        let (salt, rounds) = parse_bcrypt_options(kdf_options)?;
+        let tail_tag = r.remaining();
+        if tail_tag.len() != parsed_cipher.auth_tag_len() {
+            return Err(Error::InvalidItem(
+                "unexpected trailing data in OpenSSH private key".into(),
+            ));
+        }
+        let pass = passphrase.filter(|p| !p.is_empty()).ok_or_else(|| {
+            Error::InvalidItem("this SSH private key requires a passphrase".into())
+        })?;
+        Some(decrypt_openssh_private_block(
+            parsed_cipher,
+            salt,
+            rounds,
+            raw_priv_block,
+            tail_tag,
+            pass.as_bytes(),
+        )?)
+    };
+    let priv_block: &[u8] = decrypted_buf
+        .as_deref()
+        .map_or(raw_priv_block, Vec::as_slice);
 
     let mut pr = WireReader::new(priv_block);
     let check1 = pr.read_u32()?;
     let check2 = pr.read_u32()?;
     if check1 != check2 {
-        return Err(Error::InvalidItem(
-            "OpenSSH private key check bytes did not match".into(),
-        ));
+        return Err(Error::InvalidItem(if encrypted {
+            "could not decrypt SSH private key; check the passphrase and try again".into()
+        } else {
+            "OpenSSH private key check bytes did not match".into()
+        }));
     }
     let key_type = pr.read_string()?;
     let key = match key_type {
@@ -983,14 +1091,17 @@ mod tests {
         assert_eq!(imported_pkcs8.fingerprint, imported.fingerprint);
         assert_eq!(imported_pkcs8.comment, "pkcs8");
 
-        // Passphrase-encrypted OpenSSH key refused with clear error.
+        // Passphrase-encrypted OpenSSH key without a passphrase is refused with clear error.
+        let mut kdf_opts = Vec::new();
+        write_ssh_string(&mut kdf_opts, &[0x22u8; 16]);
+        kdf_opts.extend_from_slice(&4u32.to_be_bytes());
         let mut enc = Vec::from(OPENSSH_KEY_V1_MAGIC);
         write_ssh_string(&mut enc, b"aes256-ctr");
         write_ssh_string(&mut enc, b"bcrypt");
-        write_ssh_string(&mut enc, b"");
+        write_ssh_string(&mut enc, &kdf_opts);
         enc.extend_from_slice(&1u32.to_be_bytes());
         write_ssh_string(&mut enc, b"");
-        write_ssh_string(&mut enc, b"");
+        write_ssh_string(&mut enc, &[0u8; 16]);
         let enc_pem = format!(
             "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
             Base64::encode_string(&enc)
@@ -1616,5 +1727,164 @@ mod tests {
         assert_eq!(id_frame[4], SSH_AGENT_IDENTITIES_ANSWER);
         let sig_frame = encode_agent_frame(&SshAgentResponse::SignResponse(b"sigbytes".to_vec()));
         assert_eq!(sig_frame[4], SSH_AGENT_SIGN_RESPONSE);
+    }
+
+    #[test]
+    fn imports_real_openssh_passphrase_protected_keys_across_all_three_ciphers() {
+        const PASS: &str = "correct-horse-battery";
+        const VECTORS: &[(&str, SshKeyAlgorithm, &str, &str)] = &[
+            (
+                "ed25519-aes256-ctr@osm",
+                SshKeyAlgorithm::Ed25519,
+                "SHA256:wV5N1PkSTTyIINulS5/1LjVA+WUhjrxVTC6olK1yVg4",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABDAxHknyP\n\
+bGo6G8ywG2fQfXAAAABAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIIOeglcQyVWZmyNm\n\
+eikHZWKch4iCXaQaNnNWTqNZ0FNwAAAAoLj7OXXVrwgrGCPuVjmC00BYl6EkarhGIAw9O0\n\
+YFqJe4RVO0yKw1X8es0qoSJuQwQnYJ9j9RGhBHeROoX/ED/Yk+xR6fkuqCC+JtsXAe7znN\n\
+KdQUsq0BIszjkf2YVvoALs+pwL/DoWyf7cj5hPRdyZpBZYawlBJO+z+KD3YTI2GMo6uE+q\n\
+tmsawgbs/8tHmr6PriUf6el7yN3tBUvQKCHVE=\n\
+-----END OPENSSH PRIVATE KEY-----\n",
+            ),
+            (
+                "ed25519-aes256-gcm@openssh.com@osm",
+                SshKeyAlgorithm::Ed25519,
+                "SHA256:Stt/ehQdtDOYsUH4dhRpc2Ihxr3E/K5oc3hEONy0+FM",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAAFmFlczI1Ni1nY21Ab3BlbnNzaC5jb20AAAAGYmNyeXB0AA\n\
+AAGAAAABDdn0k4xzuQOru+mecqvkrLAAAABAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAA\n\
+IFnKfXAGhMLAh4fw8Zau5ZEkDzdhKrUniRenEpTqsgSPAAAAsByFU1zSon1UaUG4iMyD8u\n\
+uOm5sc2pAmqclwo1qypjgf+cJ1qDerAA0IRmp6pEpKrXyjzy7jtzLiPZeLEgLFsgnfZ2Hn\n\
+PdhEJL65JI2ltRAeY5l44n7OdtBGU2du0iORNMwohWyzxlPINeW+fwR9y5jmzKmoFehXf5\n\
+L/z/luGoN16rB5FxvW0v1Npz4Omspu8W95sTkBS3qZfnjgi08tzw7ZYFtdqTr3bElZGZj1\n\
+RyRlFHX/D8SzPpM/KSVFyZ2Iog==\n\
+-----END OPENSSH PRIVATE KEY-----\n",
+            ),
+            (
+                "ed25519-chacha20-poly1305@openssh.com@osm",
+                SshKeyAlgorithm::Ed25519,
+                "SHA256:rg1r5AmpnZh+3LuSAE0LPPxwYT6bTmTo8ik4+wY4dEs",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAAHWNoYWNoYTIwLXBvbHkxMzA1QG9wZW5zc2guY29tAAAABm\n\
+JjcnlwdAAAABgAAAAQIV4xjAhdOgAAqTd6JmhofgAAAAQAAAABAAAAMwAAAAtzc2gtZWQy\n\
+NTUxOQAAACD48kINd1/tyes0Ka1LJaymON3oYqRt7Bt/qNebq1HP4gAAALBum8GDa6ip2F\n\
+mXL6bi/hzSGHkeRBS0d/ShRDqlF43gSGpmLDeX/Mf/mq1YMU0xXqFn2Q6CzZ3ODQ039549\n\
+FJP6zrMMLk3YYvVm6RzlUiC9dNW1nhLgMaIbxNg8ZGpzuVOyDJd82A3BgVx5ABVEtDh+I6\n\
+rB3zMkNhQqGzP+GQHKxx8pgpjkvUydev9oYEriyRQzQsrLoF0E7XAYfpOLlkjTXLIoOeYq\n\
+lL+6AiSve2pp4ki2dhsp6EsC7tGGhgwtb90=\n\
+-----END OPENSSH PRIVATE KEY-----\n",
+            ),
+            (
+                "ecdsa-aes256-ctr@osm",
+                SshKeyAlgorithm::EcdsaP256,
+                "SHA256:c0RAZLxPUerM9aovAsCyjpSrwRXzOlpdYlNRmULZ1hc",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABDuwvYSp3\n\
+3TaK4skMERckxJAAAABAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlz\n\
+dHAyNTYAAABBBJgBzx9WhTUML0cCUFoXHL5swh4+A0jYaML5yoQfOVQl39xyu3pXUgwwIB\n\
+nCs0LI7jjd7CfZ16gfrC5Sxxa2qnEAAACwzeAa6a138I1cFb5G8zVlkXkjkPQKGoYRJIAg\n\
+Q8B/S6kjxT6hPTeiuWIIjkBJQpCeEhR7TaeobvifSpTlM8HKNWGch58l9BLtg3cukFzPuD\n\
+JiDcg5cank3PETlAa1WCSMOe0qmbGeXGyBuei9nXhIT2kRH0DKUynyhIaQPdc4RBm/C5yR\n\
+0zqs1xhXN6FcTVxMKXNXX8e87v0Zmv8kunoW8GJ+n0G01M5VtikMwv8VtvA=\n\
+-----END OPENSSH PRIVATE KEY-----\n",
+            ),
+            (
+                "ecdsa-aes256-gcm@openssh.com@osm",
+                SshKeyAlgorithm::EcdsaP256,
+                "SHA256:7vibSf6eA/YqGGeg1twPxLeeN2YeIcm7mYBlecuarns",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAAFmFlczI1Ni1nY21Ab3BlbnNzaC5jb20AAAAGYmNyeXB0AA\n\
+AAGAAAABD4s+9wTZqlhS9GB8XbTWXuAAAABAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlz\n\
+dHAyNTYAAAAIbmlzdHAyNTYAAABBBPdVt7NOZadx2wuNzzFvSZB2G77gJY9BIa3LAYHeFD\n\
+Jig5rKLPUpl69Q6//KOGngSK3cgakroTDvl1ekpTcelTgAAADARIbmVVFgXnmj3Lo+wArP\n\
+JmwxMIp5Fet6ODi2NfpbskG//Zon1XHM+D/H5KDalGrFrdICrUOdhnR53xT8XevnXJbOQ6\n\
+s7rDloayfrqTO9uVtAT6DE6IgFfMtyKZQdo5irkgbP+tS8bL3ZRjNuFYK0FRCYgLJ9Mlql\n\
+hOzcfw7+A4R31vjGR+zsZu36S5z9OtYz+SdZeTqPZc1iPETxwnyb/oZ4gcm8hUH6DwauIe\n\
+X0fUL5dBYKeGSKWZCYOJ2QKLzZDzLkd4xpkw1mn+dtMYluYg==\n\
+-----END OPENSSH PRIVATE KEY-----\n",
+            ),
+            (
+                "ecdsa-chacha20-poly1305@openssh.com@osm",
+                SshKeyAlgorithm::EcdsaP256,
+                "SHA256:1d1rHCtVjgBgD4YXEuXXUQVu1gqDMgnUuad5WDzCX6E",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAAHWNoYWNoYTIwLXBvbHkxMzA1QG9wZW5zc2guY29tAAAABm\n\
+JjcnlwdAAAABgAAAAQkGYD5XuW8/6J9IBJhLML+AAAAAQAAAABAAAAaAAAABNlY2RzYS1z\n\
+aGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQTA1som6KoBRzZYoV/Qk7Zl2NpK5COoUU\n\
+EJIJhpgB4kvt1WMiegRuTsl+YgD4UNTm4yci271GWszs7oiSnu0FZ3AAAAwKS4c9lSasx7\n\
+msomPGVxKQSUc8hRKbzokDpMIBsR/IVVvYNlO71cV7t+RFHPqO96w1jiRN7uH61900Ja4h\n\
+EpqF8SlHkTNc9tbQ6dT46y/rthXssfHZWRhZez+Icht8c5s8mV3PjsgGQw3amS1JtjmanT\n\
+B777yg685RfT8jrCwxuDR/CY8zKC4Q3EGm2UVrfAwUGEa7rlpogEPWWQ/20hQwUKICEl1/\n\
+BUNuMugnlbbvbQJhhyoY8Ma08WnH+S88GxchPFQqmRniV3P0bqdHFYFuc=\n\
+-----END OPENSSH PRIVATE KEY-----\n",
+            ),
+        ];
+
+        for &(expected_comment, expected_alg, expected_fp, pem) in VECTORS {
+            assert!(SshKey::private_key_pem_needs_passphrase(pem).unwrap());
+            // Missing or wrong passphrase must fail closed without leaking secrets.
+            let missing_err = SshKey::import_private_key_pem(pem, None, 100).unwrap_err();
+            assert!(missing_err.to_string().contains("passphrase"));
+            let wrong_err = SshKey::import_private_key_pem_with_passphrase(
+                pem,
+                Some("wrong-passphrase"),
+                None,
+                100,
+            )
+            .unwrap_err();
+            assert!(wrong_err.to_string().contains("decrypt"));
+            assert!(!wrong_err.to_string().contains("wrong-passphrase"));
+
+            // Correct passphrase imports exact key matching ssh-keygen -lf fingerprint.
+            let imported =
+                SshKey::import_private_key_pem_with_passphrase(pem, Some(PASS), None, 555)
+                    .expect(expected_comment);
+            imported.validate().unwrap();
+            assert_eq!(imported.algorithm, expected_alg);
+            assert_eq!(imported.fingerprint, expected_fp);
+            assert_eq!(imported.comment, expected_comment);
+            let sig = imported.sign_ssh_wire(b"openssh-test-payload", 0).unwrap();
+            assert!(imported.verify_ssh_wire(b"openssh-test-payload", &sig));
+
+            // Flipping the last byte of decoded DER (ciphertext or AEAD tag) must fail closed.
+            let body = extract_pem_block(pem.trim(), "OPENSSH PRIVATE KEY").unwrap();
+            let mut tampered = decode_pem_base64(body).unwrap().to_vec();
+            let last = tampered.last_mut().unwrap();
+            *last ^= 0x01;
+            let tampered_pem = format!(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+                Base64::encode_string(&tampered)
+            );
+            assert!(
+                SshKey::import_private_key_pem_with_passphrase(
+                    &tampered_pem,
+                    Some(PASS),
+                    None,
+                    555
+                )
+                .is_err(),
+                "tampered key must fail closed: {expected_comment}"
+            );
+        }
+
+        // Excessive bcrypt rounds (> MAX_BCRYPT_ROUNDS) must be rejected fail-closed before KDF.
+        let mut dos_kdf = Vec::new();
+        write_ssh_string(&mut dos_kdf, &[0x44u8; 16]);
+        dos_kdf.extend_from_slice(&(crate::ssh_kdf::MAX_BCRYPT_ROUNDS + 1).to_be_bytes());
+        let mut dos_blob = Vec::from(OPENSSH_KEY_V1_MAGIC);
+        write_ssh_string(&mut dos_blob, b"aes256-ctr");
+        write_ssh_string(&mut dos_blob, b"bcrypt");
+        write_ssh_string(&mut dos_blob, &dos_kdf);
+        dos_blob.extend_from_slice(&1u32.to_be_bytes());
+        write_ssh_string(&mut dos_blob, &[0x11u8; 51]);
+        write_ssh_string(&mut dos_blob, &[0x22u8; 144]);
+        let dos_pem = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            Base64::encode_string(&dos_blob)
+        );
+        assert!(SshKey::private_key_pem_needs_passphrase(&dos_pem).is_err());
+        assert!(
+            SshKey::import_private_key_pem_with_passphrase(&dos_pem, Some(PASS), None, 0).is_err()
+        );
     }
 }

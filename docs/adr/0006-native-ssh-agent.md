@@ -51,7 +51,7 @@ Supporting SSH keys and a native SSH Agent directly inside Open Secret Manager D
 ## What it does not give
 
 - **RSA (`ssh-rsa`, `rsa-sha2-256/512`) or SK hardware-token keys (`sk-ssh-ed25519`).** Deliberately omitted to avoid new external crypto dependencies and legacy RSA surfaces.
-- **Importing passphrase-encrypted OpenSSH private keys directly.** Avoids implementing or depending on `bcrypt-pbkdf` / Blowfish.
+- **Importing passphrase-encrypted OpenSSH private keys directly.** ~~Avoids implementing or depending on `bcrypt-pbkdf` / Blowfish.~~ *(Amended 2026-12-16, Issue #55: added pure-Rust `#![forbid(unsafe_code)]` OpenBSD `bcrypt_pbkdf` in `crates/vault-core/src/ssh_kdf.rs` with zero new external Cargo dependencies, reusing already-pinned `aes`, `ctr`, `aes-gcm`, `chacha20`, `poly1305`, and `sha2` to decrypt `aes256-ctr`, `aes256-gcm@openssh.com`, and `chacha20-poly1305@openssh.com` OpenSSH private keys with bounded rounds `<= 4096` and write-only Desktop passphrase prompts.)*
 - **Agent forwarding isolation (`session-bind@openssh.com`).** Forwarding the local OSM agent socket to an untrusted remote host is discouraged; OSM's per-request approval modal warns on every remote signing attempt, but does not parse OpenSSH hostbound `session-bind` extensions in v1.
 - **Protection against compromised processes during an active 10-minute grace window.** Choosing "Approve once" (the default) avoids any silent signing window; choosing the optional 10-minute grace window trades per-sign prompts for convenience for that single key until expiry or lock.
 

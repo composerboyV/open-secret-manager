@@ -89,6 +89,15 @@ struct PendingSign {
     responder: Option<oneshot::Sender<SignDecision>>,
 }
 
+#[derive(Clone)]
+struct PendingSshImport {
+    slot_id: String,
+    item_id: String,
+    expected_revision: String,
+    comment: Option<String>,
+    pem: Zeroizing<String>,
+}
+
 #[derive(Default)]
 struct AgentInner {
     running: bool,
@@ -96,6 +105,7 @@ struct AgentInner {
     stop_tx: Option<watch::Sender<bool>>,
     listener_task: Option<tauri::async_runtime::JoinHandle<()>>,
     pending: Option<PendingSign>,
+    pending_import: Option<PendingSshImport>,
     grants: HashMap<GraceKey, Instant>,
     next_request_seq: u64,
 }
@@ -146,6 +156,20 @@ pub struct SshKeyUpdateResult {
     pub revision: String,
 }
 
+/// Returned by [`import_ssh_key`]: either saved directly (unencrypted key) or
+/// staged in Rust RAM awaiting a write-only passphrase from the owner.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum SshKeyImportResult {
+    #[serde(rename_all = "camelCase")]
+    Imported {
+        ssh_key: SshKeySummary,
+        revision: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    NeedsPassphrase { file_name: String },
+}
+
 fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -185,11 +209,13 @@ impl SshAgent {
         }
     }
 
-    /// Immediately clears all 10-minute grace grants and denies any pending
-    /// sign request. Called on lock-all, idle lock, sleep/away, and exit.
+    /// Immediately clears all 10-minute grace grants, pending encrypted SSH
+    /// key imports, and denies any pending sign request. Called on lock-all,
+    /// idle lock, sleep/away, and exit.
     pub fn clear_all(&self) {
         let mut inner = lock(&self.inner);
         inner.grants.clear();
+        inner.pending_import = None;
         if let Some(mut pending) = inner.pending.take() {
             if let Some(tx) = pending.responder.take() {
                 let _ = tx.send(SignDecision::Deny);
@@ -197,11 +223,18 @@ impl SshAgent {
         }
     }
 
-    /// Immediately clears grace grants and denies any pending sign request
-    /// belonging to `slot_id`.
+    /// Immediately clears grace grants, pending encrypted SSH key imports, and
+    /// denies any pending sign request belonging to `slot_id`.
     pub fn clear_slot(&self, slot_id: &str) {
         let mut inner = lock(&self.inner);
         inner.grants.retain(|key, _| key.slot_id != slot_id);
+        if inner
+            .pending_import
+            .as_ref()
+            .is_some_and(|pending| pending.slot_id == slot_id)
+        {
+            inner.pending_import = None;
+        }
         let matches_slot = inner
             .pending
             .as_ref()
@@ -215,14 +248,20 @@ impl SshAgent {
         }
     }
 
-    /// Immediately clears grace grants and denies any pending sign request for
-    /// one `(slot_id, item_id)` pair (e.g. when the item's SSH key is removed
-    /// or replaced).
+    /// Immediately clears grace grants, pending encrypted SSH key imports, and
+    /// denies any pending sign request for one `(slot_id, item_id)` pair.
     pub fn clear_item(&self, slot_id: &str, item_id: &str) {
         let mut inner = lock(&self.inner);
         inner
             .grants
             .retain(|key, _| !(key.slot_id == slot_id && key.item_id == item_id));
+        if inner
+            .pending_import
+            .as_ref()
+            .is_some_and(|pending| pending.slot_id == slot_id && pending.item_id == item_id)
+        {
+            inner.pending_import = None;
+        }
         let matches_item = inner
             .pending
             .as_ref()
@@ -236,6 +275,18 @@ impl SshAgent {
         }
     }
 
+    fn set_pending_import(&self, pending: PendingSshImport) {
+        lock(&self.inner).pending_import = Some(pending);
+    }
+
+    fn peek_pending_import(&self) -> Option<PendingSshImport> {
+        lock(&self.inner).pending_import.clone()
+    }
+
+    fn clear_pending_import(&self) {
+        lock(&self.inner).pending_import = None;
+    }
+
     /// Stops the listener task, clears all grants/pending requests, and removes
     /// the Unix socket if present.
     pub fn stop(&self) {
@@ -244,6 +295,7 @@ impl SshAgent {
             inner.running = false;
             inner.last_error = None;
             inner.grants.clear();
+            inner.pending_import = None;
             if let Some(mut pending) = inner.pending.take() {
                 if let Some(tx) = pending.responder.take() {
                     let _ = tx.send(SignDecision::Deny);
@@ -1079,9 +1131,10 @@ pub async fn generate_ssh_key<R: Runtime>(
     save_ssh_key_to_item(&state, &app, &id, &expected_revision, key).await
 }
 
-/// Opens a native file picker in Rust to import an unencrypted OpenSSH or
-/// PKCS#8 private key onto item `id` at `expected_revision`. File paths and
-/// private key bytes never cross to the WebView.
+/// Opens a native file picker in Rust to import an OpenSSH (unencrypted or
+/// passphrase-protected `bcrypt`) or unencrypted PKCS#8 private key onto item
+/// `id` at `expected_revision`. File paths and private key bytes never cross to
+/// the WebView.
 #[tauri::command]
 pub async fn import_ssh_key<R: Runtime>(
     id: String,
@@ -1089,7 +1142,7 @@ pub async fn import_ssh_key<R: Runtime>(
     comment: Option<String>,
     state: tauri::State<'_, AppState>,
     app: AppHandle<R>,
-) -> Result<Option<SshKeyUpdateResult>, CommandError> {
+) -> Result<Option<SshKeyImportResult>, CommandError> {
     // Verify active vault is unlocked before opening the file picker.
     {
         let slot = state.active_slot();
@@ -1125,6 +1178,63 @@ pub async fn import_ssh_key<R: Runtime>(
     Ok(Some(result))
 }
 
+/// Decrypts the staged passphrase-protected OpenSSH private key in Rust RAM
+/// using the write-only `passphrase` and saves it onto its target vault item.
+#[tauri::command]
+pub async fn complete_ssh_key_import<R: Runtime>(
+    passphrase: String,
+    state: tauri::State<'_, AppState>,
+    app: AppHandle<R>,
+) -> Result<SshKeyUpdateResult, CommandError> {
+    let passphrase = Zeroizing::new(passphrase);
+    let Some(pending) = state.ssh_agent.peek_pending_import() else {
+        return Err(CommandError {
+            code: "not_found",
+            message: "no encrypted SSH key is waiting for a passphrase".into(),
+        });
+    };
+    let active_slot = state.active_slot();
+    if active_slot.slot_id != pending.slot_id {
+        state.ssh_agent.clear_pending_import();
+        return Err(CommandError {
+            code: "locked",
+            message: "the active vault changed; pick the key file again".into(),
+        });
+    }
+    let pem = pending.pem.clone();
+    let comment = pending.comment.clone();
+    let now = unix_now();
+    let key = tokio::task::spawn_blocking(move || {
+        SshKey::import_private_key_pem_with_passphrase(
+            &pem,
+            Some(passphrase.as_str()),
+            comment.as_deref(),
+            now,
+        )
+    })
+    .await
+    .map_err(|_| CommandError {
+        code: "vault_error",
+        message: "SSH key decryption task did not finish".into(),
+    })??;
+    let saved = save_ssh_key_to_item(
+        &state,
+        &app,
+        &pending.item_id,
+        &pending.expected_revision,
+        key,
+    )
+    .await?;
+    state.ssh_agent.clear_pending_import();
+    Ok(saved)
+}
+
+/// Drops and zeroizes any staged passphrase-protected SSH key import.
+#[tauri::command]
+pub fn cancel_ssh_key_import(state: tauri::State<'_, AppState>) {
+    state.ssh_agent.clear_pending_import();
+}
+
 async fn import_ssh_key_from_path<R: Runtime>(
     state: &AppState,
     app: &AppHandle<R>,
@@ -1132,7 +1242,7 @@ async fn import_ssh_key_from_path<R: Runtime>(
     expected_revision: &str,
     path: &Path,
     comment_override: Option<&str>,
-) -> Result<SshKeyUpdateResult, CommandError> {
+) -> Result<SshKeyImportResult, CommandError> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| CommandError {
         code: "invalid_item",
         message: "could not read that key file".into(),
@@ -1153,15 +1263,43 @@ async fn import_ssh_key_from_path<R: Runtime>(
         code: "invalid_item",
         message: "could not read that key file".into(),
     })?);
-    let pem = Zeroizing::new(String::from_utf8(raw.to_vec()).map_err(|_| CommandError {
-        code: "invalid_item",
-        message: "SSH private key file must be UTF-8 PEM text".into(),
-    })?);
+    let pem = Zeroizing::new(
+        std::str::from_utf8(&raw)
+            .map_err(|_| CommandError {
+                code: "invalid_item",
+                message: "SSH private key file must be UTF-8 PEM text".into(),
+            })?
+            .to_owned(),
+    );
     let comment_trimmed = comment_override
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    if SshKey::private_key_pem_needs_passphrase(&pem)? {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("SSH key")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect::<String>();
+        let slot_id = state.active_slot().slot_id.clone();
+        state.ssh_agent.set_pending_import(PendingSshImport {
+            slot_id,
+            item_id: id.to_owned(),
+            expected_revision: expected_revision.to_owned(),
+            comment: comment_trimmed.map(str::to_owned),
+            pem,
+        });
+        return Ok(SshKeyImportResult::NeedsPassphrase { file_name });
+    }
+    state.ssh_agent.clear_pending_import();
     let key = SshKey::import_private_key_pem(&pem, comment_trimmed, unix_now())?;
-    save_ssh_key_to_item(state, app, id, expected_revision, key).await
+    let saved = save_ssh_key_to_item(state, app, id, expected_revision, key).await?;
+    Ok(SshKeyImportResult::Imported {
+        ssh_key: saved.ssh_key,
+        revision: saved.revision,
+    })
 }
 
 async fn save_ssh_key_to_item<R: Runtime>(
@@ -1386,5 +1524,89 @@ mod tests {
         // Clean shutdown removes socket.
         stop_listener(&handle);
         assert!(!handle.state::<AppState>().ssh_agent.socket_path().exists());
+    }
+
+    #[tokio::test]
+    async fn passphrase_protected_openssh_import_stages_retries_completes_and_clears() {
+        const ENCRYPTED_ED25519: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAAHWNoYWNoYTIwLXBvbHkxMzA1QG9wZW5zc2guY29tAAAABm\n\
+JjcnlwdAAAABgAAAAQIV4xjAhdOgAAqTd6JmhofgAAAAQAAAABAAAAMwAAAAtzc2gtZWQy\n\
+NTUxOQAAACD48kINd1/tyes0Ka1LJaymON3oYqRt7Bt/qNebq1HP4gAAALBum8GDa6ip2F\n\
+mXL6bi/hzSGHkeRBS0d/ShRDqlF43gSGpmLDeX/Mf/mq1YMU0xXqFn2Q6CzZ3ODQ039549\n\
+FJP6zrMMLk3YYvVm6RzlUiC9dNW1nhLgMaIbxNg8ZGpzuVOyDJd82A3BgVx5ABVEtDh+I6\n\
+rB3zMkNhQqGzP+GQHKxx8pgpjkvUydev9oYEriyRQzQsrLoF0E7XAYfpOLlkjTXLIoOeYq\n\
+lL+6AiSve2pp4ki2dhsp6EsC7tGGhgwtb90=\n\
+-----END OPENSSH PRIVATE KEY-----\n";
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.sqlite3");
+        let (mut vault, _) = Vault::create(&vault_path, "pass-import-test").unwrap();
+        let mut item = Item::new("Deploy Key");
+        item.kind = ItemKind::SecureNote;
+        let saved_item = vault.put(item).unwrap();
+
+        let key_file = dir.path().join("id_ed25519_enc");
+        std::fs::write(&key_file, ENCRYPTED_ED25519).unwrap();
+
+        let state = AppState::for_single_slot_test(
+            Some(vault),
+            vault_path.clone(),
+            network::Network::open(&vault_path, Arc::new(osm_vault_peer::NoKeystore)).unwrap(),
+            crate::browser::Browser::open(&vault_path),
+            crate::rows_seen::Checkpoint::new(
+                Arc::new(crate::rows_seen::MemoryRowsSeen::default()),
+            ),
+            crate::biometric::BiometricUnlock::disabled_for_tests(),
+        );
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle().clone();
+
+        // 1) Importing encrypted key stages PEM in Rust RAM and asks for passphrase.
+        let outcome = import_ssh_key_from_path(
+            &handle.state::<AppState>(),
+            &handle,
+            &saved_item.item_id,
+            &saved_item.revision,
+            &key_file,
+            None,
+        )
+        .await
+        .unwrap();
+        match outcome {
+            SshKeyImportResult::NeedsPassphrase { file_name } => {
+                assert_eq!(file_name, "id_ed25519_enc");
+            }
+            SshKeyImportResult::Imported { .. } => panic!("expected passphrase prompt"),
+        }
+
+        // 2) Wrong passphrase fails closed and keeps staged import for retry.
+        assert!(
+            complete_ssh_key_import("wrong-pass".into(), handle.state(), handle.clone())
+                .await
+                .is_err()
+        );
+
+        // 3) Correct passphrase decrypts, saves SSH key, and wipes staged PEM.
+        let imported = complete_ssh_key_import(
+            "correct-horse-battery".into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            imported.ssh_key.fingerprint,
+            "SHA256:rg1r5AmpnZh+3LuSAE0LPPxwYT6bTmTo8ik4+wY4dEs"
+        );
+        assert!(complete_ssh_key_import(
+            "correct-horse-battery".into(),
+            handle.state(),
+            handle.clone(),
+        )
+        .await
+        .is_err());
     }
 }

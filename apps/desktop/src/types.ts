@@ -60,6 +60,11 @@ export type SshKeyUpdateResult = {
   revision: string;
 };
 
+/** Returned by `importSshKey`: either saved immediately or staged in Rust RAM awaiting a passphrase. */
+export type SshKeyImportResult =
+  | ({ status: "imported" } & SshKeyUpdateResult)
+  | { status: "needsPassphrase"; fileName: string };
+
 /** Opt-in Desktop SSH Agent status for Settings (ADR-0006). */
 export type SshAgentStatus = {
   enabled: boolean;
@@ -1003,7 +1008,9 @@ export type DesktopBridge = {
   copySshAgentConfig: () => Promise<void>;
   copySshPublicKey: (id: string) => Promise<void>;
   generateSshKey: (id: string, expectedRevision: string, algorithm: SshKeyAlgorithm, comment: string) => Promise<SshKeyUpdateResult>;
-  importSshKey: (id: string, expectedRevision: string, comment?: string) => Promise<SshKeyUpdateResult | null>;
+  importSshKey: (id: string, expectedRevision: string, comment?: string) => Promise<SshKeyImportResult | null>;
+  completeSshKeyImport: (passphrase: string) => Promise<SshKeyUpdateResult>;
+  cancelSshKeyImport: () => Promise<void>;
   removeSshKey: (id: string, expectedRevision: string) => Promise<string>;
   /** Subscribes to a shell event; resolves to an unsubscribe function. */
   listen: <T>(event: string, handler: (payload: T) => void) => Promise<() => void>;

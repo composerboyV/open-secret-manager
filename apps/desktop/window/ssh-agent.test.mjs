@@ -72,4 +72,41 @@ describe("opt-in Desktop SSH Agent and SSH keys", () => {
     assert.deepEqual(sign.errors, []);
     await sign.page.close();
   });
+
+  it("prompts for a passphrase on encrypted OpenSSH key import, handles retries, and imports on success", async () => {
+    const { page, errors } = await app.open("?ssh-passphrase");
+    await page.setViewportSize(SMALLEST_SIZE);
+    await page.locator(".entry-row", { hasText: "Recovery codes" }).click();
+
+    await page.getByRole("button", { name: "Add SSH key" }).click();
+    const keyDialog = page.getByRole("dialog", { name: "Add an SSH key" });
+    await keyDialog.waitFor();
+    await keyDialog.getByPlaceholder("e.g. dev@workstation").fill("ops@prod");
+    await keyDialog.getByRole("button", { name: "Import OpenSSH key…" }).click();
+
+    const passphraseForm = keyDialog.getByTestId("ssh-passphrase-form");
+    await passphraseForm.waitFor();
+    assert.match(await passphraseForm.innerText(), /id_ed25519_encrypted/);
+    assert.equal(await scrollsSideways(page), false);
+
+    // Wrong passphrase shows inline error and allows retrying without re-picking the file.
+    const input = passphraseForm.getByLabel("SSH key passphrase");
+    await input.fill("wrong-pass");
+    await passphraseForm.getByRole("button", { name: "Unlock & import" }).click();
+    const alert = passphraseForm.getByRole("alert");
+    await alert.waitFor();
+    assert.match(await alert.innerText(), /invalid SSH key passphrase/i);
+    assert.equal(await input.inputValue(), "");
+
+    // Correct passphrase completes import and closes the modal.
+    await input.fill("test-pass");
+    await passphraseForm.getByRole("button", { name: "Unlock & import" }).click();
+    await page.getByText("SSH key imported and saved").waitFor();
+    const card = page.getByTestId("ssh-key-card");
+    await card.waitFor();
+    assert.match(await card.innerText(), /ops@prod/);
+    assert.equal(await scrollsSideways(page), false);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
 });

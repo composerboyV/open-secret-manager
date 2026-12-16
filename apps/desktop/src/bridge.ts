@@ -3,7 +3,7 @@
 import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeySummary, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeySummary, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
 
 type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
 type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
@@ -564,6 +564,7 @@ let previewSshSign: SshSignAsked | null = previewAsks("ssh-sign") ? {
 let previewAttachCounter = 0;
 let previewPendingCounter = 0;
 const previewPendingAttachments = new Map<string, PendingAttachment>();
+let previewPendingSshImport: { id: string; expectedRevision: string; comment?: string; fileName: string } | null = null;
 
 function previewDetail(entry: VaultEntry): EntryDetail {
   const details = activePreviewSlot().details;
@@ -705,6 +706,7 @@ export const bridge: DesktopBridge = {
   async lock() {
     const invoke = native();
     if (invoke) { await invoke("lock_vault"); return; }
+    previewPendingSshImport = null;
     for (const slot of previewSlots) {
       if (slot.status === "unlocked") slot.status = "locked";
     }
@@ -1628,8 +1630,32 @@ export const bridge: DesktopBridge = {
   },
   async importSshKey(id, expectedRevision, comment) {
     const invoke = native();
-    if (invoke) return (await invoke("import_ssh_key", { id, expectedRevision, comment })) as SshKeyUpdateResult | null;
-    return this.generateSshKey(id, expectedRevision, "ed25519", comment?.trim() || "imported@preview");
+    if (invoke) return (await invoke("import_ssh_key", { id, expectedRevision, comment })) as SshKeyImportResult | null;
+    if (previewAsks("ssh-passphrase")) {
+      const fileName = "id_ed25519_encrypted";
+      previewPendingSshImport = { id, expectedRevision, comment, fileName };
+      return { status: "needsPassphrase", fileName };
+    }
+    const updated = await this.generateSshKey(id, expectedRevision, "ed25519", comment?.trim() || "imported@preview");
+    return { status: "imported", ...updated };
+  },
+  async completeSshKeyImport(passphrase) {
+    const invoke = native();
+    if (invoke) return (await invoke("complete_ssh_key_import", { passphrase })) as SshKeyUpdateResult;
+    if (!previewPendingSshImport) {
+      throw { code: "not_found", message: "no encrypted SSH key is waiting for a passphrase" };
+    }
+    if (passphrase !== "test-pass") {
+      throw { code: "invalid_item", message: "invalid SSH key passphrase or corrupted encrypted OpenSSH key" };
+    }
+    const staged = previewPendingSshImport;
+    previewPendingSshImport = null;
+    return this.generateSshKey(staged.id, staged.expectedRevision, "ed25519", staged.comment?.trim() || "imported@preview");
+  },
+  async cancelSshKeyImport() {
+    const invoke = native();
+    if (invoke) { await invoke("cancel_ssh_key_import"); return; }
+    previewPendingSshImport = null;
   },
   async removeSshKey(id, expectedRevision) {
     const invoke = native();
