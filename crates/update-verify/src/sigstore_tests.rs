@@ -513,7 +513,7 @@ fn rejects_bundle_size_envelope_media_type_counts_and_base64_errors() {
         Err(VerifyError::InvalidSigstore("unexpected DSSE payloadType"))
     );
 
-    // Empty signatures & > MAX_DSSE_SIGNATURES.
+    // Empty signatures & multiple (> 1) DSSE signatures.
     let empty_sigs = mutate(&|v| v["dsseEnvelope"]["signatures"] = json!([]));
     assert_eq!(
         verify_sigstore_bundle(&empty_sigs, &expected, &policy),
@@ -523,7 +523,7 @@ fn rejects_bundle_size_envelope_media_type_counts_and_base64_errors() {
     );
     let too_many_sigs = mutate(&|v| {
         let one = v["dsseEnvelope"]["signatures"][0].clone();
-        v["dsseEnvelope"]["signatures"] = json!(vec![one; MAX_DSSE_SIGNATURES + 1]);
+        v["dsseEnvelope"]["signatures"] = json!([one.clone(), one]);
     });
     assert_eq!(
         verify_sigstore_bundle(&too_many_sigs, &expected, &policy),

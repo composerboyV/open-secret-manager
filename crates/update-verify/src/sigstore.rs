@@ -33,7 +33,6 @@ use crate::VerifyError;
 pub const MAX_SIGSTORE_BUNDLE_BYTES: usize = 256 * 1024;
 const MAX_TLOG_ENTRIES: usize = 8;
 const MAX_MERKLE_HASHES: usize = 64;
-const MAX_DSSE_SIGNATURES: usize = 4;
 
 const SIGSTORE_BUNDLE_V03: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 const IN_TOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
@@ -247,9 +246,7 @@ pub fn verify_sigstore_bundle(
     if bundle.dsse_envelope.payload_type != IN_TOTO_PAYLOAD_TYPE {
         return Err(VerifyError::InvalidSigstore("unexpected DSSE payloadType"));
     }
-    if bundle.dsse_envelope.signatures.is_empty()
-        || bundle.dsse_envelope.signatures.len() > MAX_DSSE_SIGNATURES
-    {
+    if bundle.dsse_envelope.signatures.len() != 1 {
         return Err(VerifyError::InvalidSigstore(
             "unexpected DSSE signatures count",
         ));
