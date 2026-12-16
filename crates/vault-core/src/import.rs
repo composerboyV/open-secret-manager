@@ -600,7 +600,14 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
     let indices: HashMap<String, usize> = headers
         .iter()
         .enumerate()
-        .map(|(index, name)| (name.trim().to_ascii_lowercase(), index))
+        .map(|(index, name)| {
+            (
+                name.trim_start_matches('\u{feff}')
+                    .trim()
+                    .to_ascii_lowercase(),
+                index,
+            )
+        })
         .collect();
     let url_key = match flavor {
         CsvFlavor::OnePassword
@@ -618,6 +625,9 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
     for (offset, record) in reader.records().enumerate() {
         let row = offset + 2;
         let record = record?;
+        if record.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
         if items.len() >= MAX_IMPORT_ITEMS {
             return Err(too_many());
         }
@@ -711,7 +721,7 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
             }
             _ => false,
         };
-        let mut tags = Vec::new();
+        let mut raw_tags = Vec::new();
         match flavor {
             CsvFlavor::KeePassXc => {
                 let raw_group = field(&record, &indices, "group");
@@ -721,20 +731,18 @@ fn parse_csv(bytes: &[u8], flavor: CsvFlavor) -> Result<(Vec<Item>, Vec<ImportWa
                     .or_else(|| trimmed.strip_prefix("root/"))
                     .unwrap_or(trimmed);
                 if !stripped.is_empty() && !stripped.eq_ignore_ascii_case("root") {
-                    tags.push(stripped.to_owned());
+                    raw_tags.push(stripped.to_owned());
                 }
             }
             CsvFlavor::OnePassword => {
-                let raw_tags = field(&record, &indices, "tags");
-                for part in raw_tags.split([';', ',']) {
-                    let tag = part.trim();
-                    if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
-                        tags.push(tag.to_owned());
-                    }
+                let tags_cell = field(&record, &indices, "tags");
+                for part in tags_cell.split([';', ',']) {
+                    raw_tags.push(part.to_owned());
                 }
             }
             CsvFlavor::Chrome | CsvFlavor::Firefox => {}
         }
+        let tags = crate::normalize_tags(raw_tags);
         items.push(Item {
             id: crate::crypto::new_uuid_v4(),
             title,
@@ -3753,6 +3761,9 @@ fn parse_proton_pass_csv(bytes: &[u8]) -> Result<(Vec<Item>, Vec<ImportWarning>)
     for (offset, record) in reader.records().enumerate() {
         let row = offset + 2;
         let record = record?;
+        if record.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
         if items.len() >= MAX_IMPORT_ITEMS {
             return Err(too_many());
         }

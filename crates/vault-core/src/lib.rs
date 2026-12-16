@@ -118,6 +118,8 @@ mod fixture_tests;
 mod hostile_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod hygiene_tests;
+#[cfg(test)]
+mod import_edge_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod ingress_batch_tests;
 #[cfg(test)]
