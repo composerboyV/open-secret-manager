@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { SMALLEST_SIZE, scrollsSideways, start } from "./harness.mjs";
+import { edges, SMALLEST_SIZE, scrollsSideways, start, titles } from "./harness.mjs";
 
 describe("opt-in Desktop SSH Agent and SSH keys", () => {
   let app;
@@ -108,5 +108,43 @@ describe("opt-in Desktop SSH Agent and SSH keys", () => {
     assert.equal(await scrollsSideways(page), false);
     assert.deepEqual(errors, []);
     await page.close();
+  });
+
+  it("filters items with the SSH keys sidebar chip and preserves layout at 960×680", async () => {
+    const { page, errors } = await app.open("?ssh", SMALLEST_SIZE);
+    const nav = page.getByRole("navigation", { name: "Vault filters" });
+    const sshFilter = nav.getByRole("button", { name: /SSH keys/ });
+    assert.equal(await sshFilter.locator(".nav-count").textContent(), "1");
+
+    await sshFilter.click();
+    assert.equal(await sshFilter.getAttribute("aria-current"), "page");
+    assert.deepEqual(await titles(page), ["Recovery codes"]);
+    assert.equal(await scrollsSideways(page), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight), false);
+    const deviceCard = await edges(page.locator(".device-card"));
+    assert.ok(deviceCard.top >= 0 && deviceCard.bottom <= SMALLEST_SIZE.height, `device card outside 960×680 (${deviceCard.top} to ${deviceCard.bottom})`);
+
+    // Removing the only SSH key updates the count and shows the empty list state.
+    await page.locator(".entry-row", { hasText: "Recovery codes" }).click();
+    const card = page.getByTestId("ssh-key-card");
+    await card.waitFor();
+    await card.getByRole("button", { name: "Remove SSH key" }).click();
+    await card.getByRole("button", { name: "Remove SSH key" }).click();
+    await page.getByText("SSH key removed").waitFor();
+    assert.equal(await sshFilter.locator(".nav-count").textContent(), "0");
+    assert.deepEqual(await titles(page), []);
+    await page.getByText("No matching items").waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // Korean locale renders the localized SSH keys sidebar filter cleanly.
+    const ko = await app.open("?lang=ko&ssh", SMALLEST_SIZE);
+    const koSshFilter = ko.page.getByRole("navigation", { name: "볼트 필터" }).getByRole("button", { name: /SSH 키/ });
+    assert.equal(await koSshFilter.locator(".nav-count").textContent(), "1");
+    await koSshFilter.click();
+    assert.deepEqual(await titles(ko.page), ["Recovery codes"]);
+    assert.equal(await scrollsSideways(ko.page), false);
+    assert.deepEqual(ko.errors, []);
+    await ko.page.close();
   });
 });

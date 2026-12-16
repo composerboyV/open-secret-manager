@@ -780,6 +780,9 @@ button {
 
 .nav-icon {
   width: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--muted-fg);
   font-size: 15px;
   line-height: 1;

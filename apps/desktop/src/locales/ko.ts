@@ -11,6 +11,7 @@ export const KO_MESSAGES = {
   "Logins": "로그인",
   "Cards": "카드",
   "Secure notes": "보안 메모",
+  "SSH keys": "SSH 키",
   "Needs attention": "주의 필요",
   "Personal vault": "개인 볼트",
   "Development preview · local only": "개발 미리보기 · 로컬 전용",
