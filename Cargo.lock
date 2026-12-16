@@ -1768,6 +1768,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "osm-cli"
+version = "0.1.0"
+dependencies = [
+ "osm-vault-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "osm-mobile"
 version = "0.1.0"
 dependencies = [

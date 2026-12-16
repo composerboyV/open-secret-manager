@@ -9,6 +9,7 @@ members = [
     "crates/wasm-bridge",
     "crates/wasm-vault",
     "crates/vault-core",
+    "crates/osm-cli",
     "crates/vault-browser",
     "crates/vault-sync",
     "crates/vault-peer",
