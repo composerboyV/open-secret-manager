@@ -92,9 +92,9 @@ impl Keystore for SystemKeystore {
         let name = random::<NAME>()?;
         let wrapping = Zeroizing::new(random::<32>()?);
         let nonce = random::<NONCE>()?;
-        let sealed = XChaCha20Poly1305::new(wrapping.as_ref().into())
+        let sealed = XChaCha20Poly1305::new((&*wrapping).into())
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: key,
                     aad: &bound(&name),
@@ -121,9 +121,11 @@ impl Keystore for SystemKeystore {
         if wrapping.len() != 32 {
             return Err(KeystoreError::Lost);
         }
-        XChaCha20Poly1305::new(wrapping.as_slice().into())
+        let nonce: [u8; NONCE] = nonce.try_into().map_err(|_| KeystoreError::Lost)?;
+        XChaCha20Poly1305::new_from_slice(wrapping.as_slice())
+            .map_err(|_| KeystoreError::Lost)?
             .decrypt(
-                XNonce::from_slice(nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: sealed,
                     aad: &bound(name),

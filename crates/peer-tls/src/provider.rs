@@ -16,13 +16,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use aes_gcm::{
-    aead::{inout::InOutBuf, AeadInOut, KeyInit as AesKeyInit},
+    aead::{inout::InOutBuf, AeadInOut, KeyInit},
     Aes256Gcm, Nonce as AesNonce, Tag as AesTag,
 };
-use chacha20poly1305::{
-    aead::{AeadInPlace, KeyInit as ChaChaKeyInit},
-    ChaCha20Poly1305, Nonce as ChaChaNonce, Tag as ChaChaTag,
-};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce as ChaChaNonce, Tag as ChaChaTag};
 use ed25519_dalek::{
     Signature as Ed25519Signature, Signer as _, SigningKey as DalekSigningKey, VerifyingKey,
 };
@@ -268,7 +265,7 @@ struct HmacSha256Key(Zeroizing<Vec<u8>>);
 
 impl rustls_hmac::Key for HmacSha256Key {
     fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> rustls_hmac::Tag {
-        let mut mac = <HmacCore<Sha256> as Mac>::new_from_slice(&self.0)
+        let mut mac = <HmacCore<Sha256> as KeyInit>::new_from_slice(&self.0)
             .expect("HMAC accepts keys of any length");
         mac.update(first);
         for part in middle {
@@ -300,7 +297,7 @@ struct HmacSha384Key(Zeroizing<Vec<u8>>);
 
 impl rustls_hmac::Key for HmacSha384Key {
     fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> rustls_hmac::Tag {
-        let mut mac = <HmacCore<Sha384> as Mac>::new_from_slice(&self.0)
+        let mut mac = <HmacCore<Sha384> as KeyInit>::new_from_slice(&self.0)
             .expect("HMAC accepts keys of any length");
         mac.update(first);
         for part in middle {
@@ -368,7 +365,7 @@ impl MessageEncrypter for ChaCha20Poly1305Codec {
         let aad = make_tls13_aad(total_len);
         let tag = self
             .cipher
-            .encrypt_in_place_detached(&nonce, &aad, payload.as_mut())
+            .encrypt_inout_detached(&nonce, &aad, InOutBuf::from(payload.as_mut()))
             .map_err(|_| Error::EncryptError)?;
         payload.extend_from_slice(tag.as_slice());
 
@@ -398,10 +395,12 @@ impl MessageDecrypter for ChaCha20Poly1305Codec {
         let nonce = ChaChaNonce::from(Nonce::new(&self.iv, seq).0);
         let plain_len = payload.len() - AEAD_TAG_LEN;
         let (ciphertext, tag_slice) = payload.split_at_mut(plain_len);
-        let tag = ChaChaTag::from_slice(tag_slice);
+        let tag_arr: [u8; AEAD_TAG_LEN] =
+            (&*tag_slice).try_into().map_err(|_| Error::DecryptError)?;
+        let tag = ChaChaTag::from(tag_arr);
 
         self.cipher
-            .decrypt_in_place_detached(&nonce, &aad, ciphertext, tag)
+            .decrypt_inout_detached(&nonce, &aad, InOutBuf::from(ciphertext), &tag)
             .map_err(|_| Error::DecryptError)?;
         payload.truncate(plain_len);
         msg.into_tls13_unpadded_message()

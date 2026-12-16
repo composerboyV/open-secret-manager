@@ -1686,31 +1686,27 @@ fn walk_entry(
                     _ => {}
                 }
             }
-            "Tags" => {
-                if !in_recycle_bin {
-                    for part in child.text.split([';', ',']) {
-                        let tag = part.trim();
-                        if !tag.is_empty() {
-                            raw_tags.push(tag.to_owned());
-                        }
+            "Tags" if !in_recycle_bin => {
+                for part in child.text.split([';', ',']) {
+                    let tag = part.trim();
+                    if !tag.is_empty() {
+                        raw_tags.push(tag.to_owned());
                     }
                 }
             }
-            "Binary" => {
-                if !in_recycle_bin {
-                    let filename = child.child_text("Key").unwrap_or("").trim();
-                    if let Some(val_node) = child.child("Value") {
-                        if let Some(ref_id) = val_node.attr("Ref") {
-                            if let Some(bytes) = ctx.binaries.get(ref_id.trim()) {
-                                entry_binaries
-                                    .push((filename.to_owned(), Zeroizing::new(bytes.to_vec())));
-                            }
-                        } else {
-                            let cleaned = strip_ascii_ws(&val_node.text);
-                            if !cleaned.is_empty() {
-                                if let Ok(raw) = Base64::decode_vec(&cleaned) {
-                                    entry_binaries.push((filename.to_owned(), Zeroizing::new(raw)));
-                                }
+            "Binary" if !in_recycle_bin => {
+                let filename = child.child_text("Key").unwrap_or("").trim();
+                if let Some(val_node) = child.child("Value") {
+                    if let Some(ref_id) = val_node.attr("Ref") {
+                        if let Some(bytes) = ctx.binaries.get(ref_id.trim()) {
+                            entry_binaries
+                                .push((filename.to_owned(), Zeroizing::new(bytes.to_vec())));
+                        }
+                    } else {
+                        let cleaned = strip_ascii_ws(&val_node.text);
+                        if !cleaned.is_empty() {
+                            if let Ok(raw) = Base64::decode_vec(&cleaned) {
+                                entry_binaries.push((filename.to_owned(), Zeroizing::new(raw)));
                             }
                         }
                     }

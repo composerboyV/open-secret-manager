@@ -192,10 +192,10 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
         ARGON2_T_COST,
         ARGON2_P_COST,
     )?;
-    let cipher = XChaCha20Poly1305::new(wrap_key.as_ref().into());
+    let cipher = XChaCha20Poly1305::new((&*wrap_key).into());
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce_bytes),
+            &XNonce::from(nonce_bytes),
             Payload {
                 msg: combined_seeds.as_ref(),
                 aad: KEY_WRAP_AAD,
@@ -270,11 +270,11 @@ fn load_signing_key(path: &Path) -> Result<HybridSigningKey, String> {
         key_file.argon2_t,
         key_file.argon2_p,
     )?;
-    let cipher = XChaCha20Poly1305::new(wrap_key.as_ref().into());
+    let cipher = XChaCha20Poly1305::new((&*wrap_key).into());
     let plain = Zeroizing::new(
         cipher
             .decrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: &ct,
                     aad: KEY_WRAP_AAD,

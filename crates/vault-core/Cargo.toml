@@ -11,27 +11,27 @@ sqlite = ["dep:rusqlite"]
 [dependencies]
 aes = { version = "0.9.3", default-features = false }
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
-argon2 = { version = "0.5.3", features = ["zeroize"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 base64ct = { version = "1.8.3", features = ["alloc"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["cipher"] }
-chacha20poly1305 = { version = "0.10.1", features = ["std"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 csv = "1.4.0"
 ctr = { version = "0.10.1", default-features = false }
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "signature", "zeroize"] }
 getrandom = "0.3.4"
-hmac = "0.12.1"
+hmac = "0.13.0"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 osm-origin = { path = "../origin" }
 # Passkeys: ES256 keys and signatures, and the public suffix list for the
 # sites a passkey may be for.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
-poly1305 = { version = "0.8.0", default-features = false }
+poly1305 = { version = "0.9.1", default-features = false }
 psl = "2.1.244"
-rusqlite = { version = "0.41.1", default-features = false, optional = true }
+rusqlite = { version = "0.44.0", default-features = false, optional = true }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-sha1 = "0.10.6"
-sha2 = "0.10.9"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
 thiserror = "2.0.17"
 uuid = { version = "1.20.0", features = ["serde"] }
 url = "2.5.9"
@@ -46,7 +46,7 @@ getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"
 # it (`-lsqlite3`), so that its calls need no privacy declaration (see
 # docs/release.md).
 [target.'cfg(all(not(target_os = "ios"), not(target_arch = "wasm32")))'.dependencies]
-rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"], optional = true }
 
 [dev-dependencies]
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }

@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -131,7 +131,7 @@ fn derive_frame_key(
     vault_id: &[u8; 32],
     backup_salt: &[u8; 32],
 ) -> Result<SecretKey> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
     mac.update(FRAME_KEY_DOMAIN);
     mac.update(vault_id);
     mac.update(backup_salt);
@@ -144,7 +144,7 @@ fn derive_frame_nonce(
     backup_salt: &[u8; 32],
     frame_index: u64,
 ) -> Result<[u8; NONCE_LEN]> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
     mac.update(FRAME_NONCE_DOMAIN);
     mac.update(vault_id);
     mac.update(backup_salt);

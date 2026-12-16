@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "signature", "zeroize"] }
 getrandom = "0.3.4"
 js-sys = "0.3.105"
 osm-peer-tls = { path = "../peer-tls" }
@@ -26,7 +26,7 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 rustls-pki-types = { version = "1.15.1", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 wasm-bindgen = "0.2.128"
 zeroize = { version = "1.8.2", features = ["derive"] }
 

@@ -217,9 +217,9 @@ impl BiometricUnlock {
             domain_state,
         );
 
-        let ciphertext = XChaCha20Poly1305::new(wrapping_key.as_ref().into())
+        let ciphertext = XChaCha20Poly1305::new((&*wrapping_key).into())
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: password.as_bytes(),
                     aad: &aad,
@@ -312,7 +312,8 @@ impl BiometricUnlock {
             });
         }
 
-        let Some(nonce) = hex_decode(&record.nonce).filter(|bytes| bytes.len() == NONCE_BYTES)
+        let Some(nonce): Option<[u8; NONCE_BYTES]> =
+            hex_decode(&record.nonce).and_then(|bytes| bytes.try_into().ok())
         else {
             self.disable(vault_path);
             return Err(CommandError {
@@ -340,8 +341,17 @@ impl BiometricUnlock {
             record.binds_domain_state,
             domain_state,
         );
-        let Ok(plaintext) = XChaCha20Poly1305::new(wrapping_key.as_slice().into()).decrypt(
-            XNonce::from_slice(&nonce),
+        let Ok(cipher) = XChaCha20Poly1305::new_from_slice(wrapping_key.as_slice()) else {
+            self.disable(vault_path);
+            return Err(CommandError {
+                code: "biometric_invalidated",
+                message: format!(
+                    "saved {label} unlock is no longer valid · unlock with your vault password"
+                ),
+            });
+        };
+        let Ok(plaintext) = cipher.decrypt(
+            &XNonce::from(nonce),
             Payload {
                 msg: &ciphertext,
                 aad: &aad,

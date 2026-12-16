@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use url::{Host, Url};
@@ -132,7 +132,7 @@ impl Check {
                 reasons,
             });
         }
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.key.as_ref())
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.key.as_ref())
             .expect("HMAC-SHA256 accepts a 32-byte key");
         mac.update(item.password.as_bytes());
         let password_digest: [u8; 32] = mac.finalize().into_bytes().into();

@@ -29,7 +29,7 @@ use std::{
 };
 
 use base64ct::{Base64UrlUnpadded, Encoding};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -699,7 +699,7 @@ pub fn derive_chunk_key(
     vault_id: &[u8; 32],
     attachment_id: &[u8; ATTACHMENT_ID_LEN],
 ) -> Result<SecretKey> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(k_att).map_err(|_| Error::Crypto)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(k_att).map_err(|_| Error::Crypto)?;
     mac.update(CHUNK_KEY_DOMAIN);
     mac.update(vault_id);
     mac.update(attachment_id);
@@ -714,7 +714,7 @@ pub fn derive_chunk_nonce(
     attachment_id: &[u8; ATTACHMENT_ID_LEN],
     chunk_index: u64,
 ) -> Result<[u8; NONCE_LEN]> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(k_att).map_err(|_| Error::Crypto)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(k_att).map_err(|_| Error::Crypto)?;
     mac.update(CHUNK_NONCE_DOMAIN);
     mac.update(vault_id);
     mac.update(attachment_id);

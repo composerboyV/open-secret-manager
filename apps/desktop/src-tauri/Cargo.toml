@@ -26,7 +26,7 @@ osm-vault-membership = { path = "../../../crates/vault-membership" }
 osm-vault-peer = { path = "../../../crates/vault-peer" }
 osm-vault-sync = { path = "../../../crates/vault-sync" }
 osm-update-verify = { path = "../../../crates/update-verify" }
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "sync", "time"] }
 zeroize = "1.8"
 arboard = "3.4"
@@ -36,7 +36,7 @@ qrcodegen = "1.8.0"
 tauri-plugin-dialog = "~2.9.0"
 osm-desktop-session = { path = "session" }
 # The TLS key is sealed under a key the system's keystore keeps.
-chacha20poly1305 = { version = "0.10.1", features = ["std"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = "0.4.3"
 keyring = "3.6.3"
 # Manual update check only (owner-triggered): HTTPS via rustls + ring and the OS trust store.
@@ -63,7 +63,7 @@ winreg = "0.56"
 [dev-dependencies]
 osm-vault-peer = { path = "../../../crates/vault-peer", features = ["test-hooks"] }
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
-rusqlite = { version = "0.41.1", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false }
 tauri = { version = "2.0.0", features = ["test"] }
 tempfile = "3.24.0"
 tokio = { version = "1.53.1", features = ["io-util"] }

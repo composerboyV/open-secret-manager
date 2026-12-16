@@ -18,7 +18,6 @@ use ed25519_dalek::{
 };
 use p256::{
     ecdsa::{
-        signature::{Signer as _, Verifier as _},
         Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
     },
     elliptic_curve::sec1::ToSec1Point,

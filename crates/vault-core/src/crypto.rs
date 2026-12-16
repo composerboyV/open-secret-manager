@@ -79,11 +79,11 @@ pub(crate) fn new_uuid_v4() -> String {
 /// wrapping in Track 2 standalone vaults).
 pub(crate) fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SecretKey> {
     type HmacSha256 = Hmac<Sha256>;
-    let mut extract = <HmacSha256 as Mac>::new_from_slice(salt).map_err(|_| Error::Crypto)?;
+    let mut extract = <HmacSha256 as KeyInit>::new_from_slice(salt).map_err(|_| Error::Crypto)?;
     extract.update(ikm);
     let mut prk = Zeroizing::new([0_u8; KEY_LEN]);
     prk.copy_from_slice(&extract.finalize().into_bytes());
-    let mut expand = <HmacSha256 as Mac>::new_from_slice(&*prk).map_err(|_| Error::Crypto)?;
+    let mut expand = <HmacSha256 as KeyInit>::new_from_slice(&*prk).map_err(|_| Error::Crypto)?;
     expand.update(info);
     expand.update(&[1_u8]);
     let mut out = Zeroizing::new([0_u8; KEY_LEN]);
@@ -139,7 +139,7 @@ pub(crate) fn encrypt(
 ) -> Result<Vec<u8>> {
     XChaCha20Poly1305::new(key.into())
         .encrypt(
-            XNonce::from_slice(nonce),
+            XNonce::from(*nonce).as_ref(),
             Payload {
                 msg: plaintext,
                 aad,
@@ -156,7 +156,7 @@ pub(crate) fn decrypt(
 ) -> Result<Zeroizing<Vec<u8>>> {
     let plaintext = XChaCha20Poly1305::new(key.into())
         .decrypt(
-            XNonce::from_slice(nonce),
+            XNonce::from(*nonce).as_ref(),
             Payload {
                 msg: ciphertext,
                 aad,
@@ -243,7 +243,8 @@ pub(crate) struct RowSets {
 /// of `osm-row-seal-key-v1`.
 #[cfg(feature = "sqlite")]
 pub(crate) fn row_seal_key(root_key: &[u8; KEY_LEN]) -> Result<Zeroizing<[u8; 32]>> {
-    let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
+    let mut derive =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(root_key).map_err(|_| Error::Crypto)?;
     derive.update(b"osm-row-seal-key-v1");
     Ok(Zeroizing::new(derive.finalize().into_bytes().into()))
 }
@@ -254,7 +255,7 @@ pub(crate) fn row_seal_key(root_key: &[u8; KEY_LEN]) -> Result<Zeroizing<[u8; 32
 /// an epoch as 64 bits).
 #[cfg(feature = "sqlite")]
 pub(crate) fn row_mark(seal_key: &[u8; 32], table: &str, key: &[u8]) -> Result<[u8; 32]> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(seal_key).map_err(|_| Error::Crypto)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(seal_key).map_err(|_| Error::Crypto)?;
     mac.update(b"osm-row-mark-v1\0");
     mac.update(table.as_bytes());
     mac.update(&[0]);
@@ -339,11 +340,11 @@ fn device_authorization_mac(
 ) -> Result<Hmac<Sha256>> {
     // Derive a separate subkey so the master key is never used directly as
     // both an AEAD key and a MAC key.
-    let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(key).map_err(|_| Error::Crypto)?;
+    let mut derive = <Hmac<Sha256> as KeyInit>::new_from_slice(key).map_err(|_| Error::Crypto)?;
     derive.update(b"osm-device-authorization-key-v1");
     let subkey = Zeroizing::new(<[u8; 32]>::from(derive.finalize().into_bytes()));
     let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(subkey.as_ref()).map_err(|_| Error::Crypto)?;
+        <Hmac<Sha256> as KeyInit>::new_from_slice(subkey.as_ref()).map_err(|_| Error::Crypto)?;
     mac.update(b"osm-device-authorization-v1\0");
     mac.update(vault_id);
     mac.update(device_id);
@@ -383,7 +384,7 @@ pub(crate) fn verify_recovery_check(
 }
 
 fn recovery_check_mac(recovery: &[u8; KEY_LEN], vault_id: &[u8; 32]) -> Result<Hmac<Sha256>> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(recovery).map_err(|_| Error::Crypto)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(recovery).map_err(|_| Error::Crypto)?;
     mac.update(b"osm-recovery-check-v1\0");
     mac.update(vault_id);
     Ok(mac)
@@ -426,11 +427,11 @@ fn device_revocation_mac(
     vault_id: &[u8; 32],
     device_id: &[u8; DEVICE_ID_LEN],
 ) -> Result<Hmac<Sha256>> {
-    let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(key).map_err(|_| Error::Crypto)?;
+    let mut derive = <Hmac<Sha256> as KeyInit>::new_from_slice(key).map_err(|_| Error::Crypto)?;
     derive.update(b"osm-device-revocation-key-v1");
     let subkey = Zeroizing::new(<[u8; 32]>::from(derive.finalize().into_bytes()));
     let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(subkey.as_ref()).map_err(|_| Error::Crypto)?;
+        <Hmac<Sha256> as KeyInit>::new_from_slice(subkey.as_ref()).map_err(|_| Error::Crypto)?;
     mac.update(b"osm-device-revocation-v1\0");
     mac.update(vault_id);
     mac.update(device_id);
@@ -443,7 +444,8 @@ fn device_revocation_mac(
 /// it received is the one every other member holds. The key has 256 bits of
 /// entropy, so the check reveals nothing useful about it.
 pub fn epoch_key_check(vault_id: &[u8; 32], epoch: u64, key: &[u8; KEY_LEN]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts 32-byte keys");
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts 32-byte keys");
     mac.update(b"osm-epoch-key-check-v1\0");
     mac.update(vault_id);
     mac.update(&epoch.to_be_bytes());

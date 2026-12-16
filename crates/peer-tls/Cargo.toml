@@ -11,17 +11,17 @@ workspace = true
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64ct = { version = "1.8.3", features = ["alloc"] }
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
-ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "signature", "zeroize"] }
 getrandom = "0.3.4"
-hmac = "0.12.1"
+hmac = "0.13.0"
 libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 rcgen = { version = "0.14.12", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["std"] }
 rustls-pki-types = { version = "1.15.1", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.228", features = ["derive"] }
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 thiserror = "2.0.18"
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
 zeroize = { version = "1.8.2", features = ["derive"] }

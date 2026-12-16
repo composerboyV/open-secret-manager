@@ -43,5 +43,5 @@ base64ct = { version = "1.8.3", features = ["alloc"] }
 osm-peer-tls = { path = "../peer-tls" }
 # Checks the signatures of the passkeys made through the interface.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
-rusqlite = { version = "0.41.1", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false }
 tempfile = "3.24.0"

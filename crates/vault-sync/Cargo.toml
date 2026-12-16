@@ -13,12 +13,12 @@ default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "signature", "zeroize"] }
 getrandom = "0.3.4"
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
 libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
-rusqlite = { version = "0.41.1", default-features = false, optional = true }
-sha2 = "0.10.9"
+rusqlite = { version = "0.44.0", default-features = false, optional = true }
+sha2 = "0.11.3"
 thiserror = "2.0.18"
 zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
 
@@ -31,7 +31,7 @@ getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"
 # it (`-lsqlite3`), so that its calls need no privacy declaration (see
 # docs/release.md).
 [target.'cfg(all(not(target_os = "ios"), not(target_arch = "wasm32")))'.dependencies]
-rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"], optional = true }
 
 [dev-dependencies]
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }

@@ -18,7 +18,7 @@ use chacha20::{
     ChaCha20,
 };
 use ctr::Ctr128BE;
-use poly1305::{universal_hash::KeyInit as PolyKeyInit, Poly1305};
+use poly1305::Poly1305;
 use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -379,8 +379,7 @@ pub(crate) fn decrypt_openssh_private_block(
             let mut chacha = ChaCha20::new(k_main.into(), (&nonce).into());
             chacha.apply_keystream(&mut *poly_key);
 
-            let mut expected_tag =
-                Poly1305::new(poly_key.as_slice().into()).compute_unpadded(priv_block);
+            let mut expected_tag = Poly1305::new((&*poly_key).into()).compute_unpadded(priv_block);
             let mut diff = 0u8;
             for (&a, &b) in expected_tag.as_slice().iter().zip(tail_tag.iter()) {
                 diff |= a ^ b;

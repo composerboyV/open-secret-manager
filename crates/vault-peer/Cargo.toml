@@ -20,11 +20,11 @@ osm-vault-membership = { path = "../vault-membership" }
 osm-vault-sync = { path = "../vault-sync" }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "ring", "zeroize"] }
-rusqlite = { version = "0.41.1", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "logging"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 socket2 = "0.6.5"
 thiserror = "2.0.17"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -36,7 +36,7 @@ zeroize = { version = "1.8.2", features = ["derive"] }
 # it (`-lsqlite3`), so that its calls need no privacy declaration (see
 # docs/release.md).
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 
 [features]
 # Hooks other crates' tests use to set up states the app reaches only
@@ -48,7 +48,7 @@ relay-ws = ["dep:tokio-tungstenite", "dep:futures-util"]
 
 [dev-dependencies]
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
-ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "signature", "zeroize"] }
 openraft = { version = "0.9.25", default-features = false, features = ["serde", "storage-v2"] }
 osm-browser-link = { path = "../browser-link" }
 osm-vault-browser = { path = "../vault-browser" }
