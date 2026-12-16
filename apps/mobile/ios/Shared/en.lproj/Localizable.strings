@@ -631,3 +631,35 @@
 "Copy public key" = "Copy public key";
 "Fingerprint" = "Fingerprint";
 "Public key" = "Public key";
+
+/* Encrypted .osmbackup export and offline verification (#58) */
+"Enable backups with your vault recovery key first" = "Enable backups with your vault recovery key first";
+"Back up & verify" = "Back up & verify";
+"Save an encrypted .osmbackup archive or verify an existing backup" = "Save an encrypted .osmbackup archive or verify an existing backup";
+"Enabling backups…" = "Enabling backups…";
+"Encrypted backups enabled on this phone" = "Encrypted backups enabled on this phone";
+"That recovery key was rejected · nothing was changed" = "That recovery key was rejected · nothing was changed";
+"Preparing encrypted backup…" = "Preparing encrypted backup…";
+"Saved encrypted backup (%@)" = "Saved encrypted backup (%@)";
+"Verifying backup…" = "Verifying backup…";
+"That backup file exceeds the 512 MiB limit" = "That backup file exceeds the 512 MiB limit";
+"Backup verified (v%u)" = "Backup verified (v%u)";
+"Encrypted backup (.osmbackup)" = "Encrypted backup (.osmbackup)";
+"Saves every item, full history, held changes, and encrypted file attachments sealed under your vault's recovery key. Your password alone cannot open a backup." = "Saves every item, full history, held changes, and encrypted file attachments sealed under your vault's recovery key. Your password alone cannot open a backup.";
+"Enable backups on this phone" = "Enable backups on this phone";
+"Enter your vault's printed recovery key once (OSM-RK1-…) to allow this phone to create encrypted backups." = "Enter your vault's printed recovery key once (OSM-RK1-…) to allow this phone to create encrypted backups.";
+"Vault recovery key (OSM-RK1-…)" = "Vault recovery key (OSM-RK1-…)";
+"Enable backups" = "Enable backups";
+"Save encrypted backup" = "Save encrypted backup";
+"Save another backup" = "Save another backup";
+"Encrypted backup saved (v%u)" = "Encrypted backup saved (v%u)";
+"%@ · %u revisions · %u attachments" = "%@ · %u revisions · %u attachments";
+"%u held changes" = "%u held changes";
+"Verify an existing backup" = "Verify an existing backup";
+"Checks cryptographic signatures, history, and attachments read-only without changing your vault." = "Checks cryptographic signatures, history, and attachments read-only without changing your vault.";
+"Offline recovery key (optional)" = "Offline recovery key (optional)";
+"Leave blank to verify against this unlocked vault, or enter a printed recovery key (OSM-RK1-…) to test an offline key or another vault's backup." = "Leave blank to verify against this unlocked vault, or enter a printed recovery key (OSM-RK1-…) to test an offline key or another vault's backup.";
+"Choose .osmbackup file to verify" = "Choose .osmbackup file to verify";
+"Verified backup · %@ (v%u)" = "Verified backup · %@ (v%u)";
+"Matches this active vault" = "Matches this active vault";
+"Valid archive for another vault" = "Valid archive for another vault";

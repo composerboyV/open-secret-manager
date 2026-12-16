@@ -183,7 +183,7 @@ fun VaultScreen(
         remember(editor) { EditorFields(editor.detail, editor.draft, editor.generated) }
     }
     val atItems = fields == null && state.screen == Screen.UNLOCKED && state.detail == null && state.history == null &&
-        state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.remoteBrowsers
+        state.deleted == null && !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
     val inSettings = atItems && place.settings
     val inGenerator = atItems && !place.settings && place.generator
     // An item shown on its own, as after restoring one, is closed to the list, not to the settings it came from.
@@ -221,6 +221,7 @@ fun VaultScreen(
                         fields == null && state.passwordChange -> tr("Change password")
                         fields == null && state.cxfImport -> tr("Import FIDO CXF")
                         fields == null && state.cxfExport -> tr("Export as FIDO CXF")
+                        fields == null && state.backupScreen -> tr("Back up & verify")
                         fields == null && state.remoteBrowsers -> tr("Remote browsers")
                         inSettings -> tr("Settings")
                         inGenerator -> tr("Password generator")
@@ -279,7 +280,7 @@ fun VaultScreen(
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
             val showSwitcher = state.slots.size > 1 && fields == null && !inSettings && !inGenerator &&
                 state.detail == null && state.history == null && state.deleted == null &&
-                !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.remoteBrowsers
+                !state.passwordChange && !state.cxfImport && !state.cxfExport && !state.backupScreen && !state.remoteBrowsers
             if (showSwitcher) {
                 VaultSwitcherStrip(
                     slots = state.slots,
@@ -348,6 +349,7 @@ fun VaultScreen(
                         ?: state.passwordChange.takeIf { it }?.let { PasswordChange(state, session) }
                         ?: state.cxfImport.takeIf { it }?.let { CxfImportScreen(state, session) }
                         ?: state.cxfExport.takeIf { it }?.let { CxfExportScreen(state, session) }
+                        ?: state.backupScreen.takeIf { it }?.let { BackupScreen(state, session) }
                         ?: state.remoteBrowsers.takeIf { it }?.let { RemoteBrowsersScreen(state, session) }
                         ?: state.detail?.let { Detail(it, state.attention[it.id].orEmpty(), state.slots, state.activeSlotId, session) }
                         ?: if (place.settings) {
@@ -1107,6 +1109,7 @@ private fun SettingsScreen(
                     ) { Chevron() }
                 },
                 { SettingRow(tr("Recently deleted"), tr("Bring back what any device deleted"), Modifier.clickable(onClick = session::openDeleted).testTag("recently-deleted")) { Chevron() } },
+                { SettingRow(tr("Back up & verify"), tr("Save an encrypted .osmbackup archive or verify an existing backup"), Modifier.clickable(onClick = session::openBackup).testTag("settings-backup")) { Chevron() } },
                 { SettingRow(tr("Import FIDO CXF"), tr("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), Modifier.clickable(onClick = session::openCxfImport).testTag("import-cxf")) { Chevron() } },
                 { SettingRow(tr("Export as FIDO CXF"), tr("Save an unencrypted FIDO CXF 1.0 JSON copy"), Modifier.clickable(onClick = session::openCxfExport).testTag("export-cxf")) { Chevron() } },
                 { SettingRow(tr("Change this phone's password"), null, Modifier.clickable(onClick = session::openPasswordChange).testTag("change-password")) { Chevron() } },
@@ -2449,6 +2452,163 @@ private fun CxfExportScreen(state: UiState, session: VaultSession) {
             enabled = password.isNotEmpty() && state.busy == null,
             modifier = Modifier.fillMaxWidth().testTag("start-cxf-export"),
         ) { Text(if (state.lastExport != null) tr("Export another copy") else tr("Choose where to export")) }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun BackupScreen(state: UiState, session: VaultSession) {
+    BackHandler { session.closeBackup() }
+    var enableKey by remember { mutableStateOf("") }
+    var verifyKey by remember { mutableStateOf("") }
+    val backupSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        session.finishBackupExport(uri)
+    }
+    val backupVerifier = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val entered = verifyKey
+        verifyKey = ""
+        if (uri != null) {
+            session.verifyBackupUri(uri, entered)
+        } else {
+            session.endFilePicker()
+        }
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TextButton(onClick = session::closeBackup, modifier = Modifier.testTag("back")) { Text(tr("‹ Settings")) }
+        SectionLabel(tr("Encrypted backup (.osmbackup)"))
+        Text(
+            tr("Saves every item, full history, held changes, and encrypted file attachments sealed under your vault's recovery key. Your password alone cannot open a backup."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!state.recoveryEnabled) {
+            Card(Modifier.fillMaxWidth().testTag("backup-enable-card")) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(tr("Enable backups on this phone"), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        tr("Enter your vault's printed recovery key once (OSM-RK1-…) to allow this phone to create encrypted backups."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = enableKey,
+                        onValueChange = { enableKey = it },
+                        label = { Text(tr("Vault recovery key (OSM-RK1-…)")) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        enabled = state.busy == null,
+                        modifier = Modifier.fillMaxWidth().testTag("backup-enable-recovery-key"),
+                    )
+                    Button(
+                        onClick = {
+                            val entered = enableKey
+                            session.enableBackupRecovery(entered) { enableKey = "" }
+                        },
+                        enabled = enableKey.isNotBlank() && state.busy == null,
+                        modifier = Modifier.fillMaxWidth().testTag("backup-enable-submit"),
+                    ) { Text(tr("Enable backups")) }
+                }
+            }
+        } else {
+            state.lastBackupExport?.let { exported ->
+                val itemsLabel = if (exported.items == 1u) tr("{count} item", "count" to exported.items) else tr("{count} items", "count" to exported.items)
+                val counts = tr(
+                    "{items} · {revisions} revisions · {attachments} attachments",
+                    "items" to itemsLabel,
+                    "revisions" to exported.revisions,
+                    "attachments" to exported.attachments,
+                )
+                val heldNote = if (exported.held > 0u) " · " + tr("{held} held changes", "held" to exported.held) else ""
+                Card(Modifier.fillMaxWidth().testTag("osm-backup-export-summary")) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            tr("Encrypted backup saved (v{version})", "version" to exported.formatVersion),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.osm.good,
+                        )
+                        Text(
+                            counts + heldNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Button(
+                onClick = {
+                    session.prepareBackupExport { suggestedName ->
+                        backupSaver.launch(suggestedName)
+                    }
+                },
+                enabled = state.busy == null,
+                modifier = Modifier.fillMaxWidth().testTag("start-osm-backup"),
+            ) { Text(if (state.lastBackupExport != null) tr("Save another backup") else tr("Save encrypted backup")) }
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        SectionLabel(tr("Verify an existing backup"))
+        Text(
+            tr("Checks cryptographic signatures, history, and attachments read-only without changing your vault."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = verifyKey,
+            onValueChange = { verifyKey = it },
+            label = { Text(tr("Offline recovery key (optional)")) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            enabled = state.busy == null,
+            modifier = Modifier.fillMaxWidth().testTag("verify-backup-recovery-key"),
+        )
+        Text(
+            tr("Leave blank to verify against this unlocked vault, or enter a printed recovery key (OSM-RK1-…) to test an offline key or another vault's backup."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        state.lastBackupVerify?.let { verified ->
+            val itemsLabel = if (verified.items == 1u) tr("{count} item", "count" to verified.items) else tr("{count} items", "count" to verified.items)
+            val counts = tr(
+                "{items} · {revisions} revisions · {attachments} attachments",
+                "items" to itemsLabel,
+                "revisions" to verified.revisions,
+                "attachments" to verified.attachments,
+            )
+            val heldNote = if (verified.held > 0u) " · " + tr("{held} held changes", "held" to verified.held) else ""
+            val scopeLine = if (verified.matchesActiveVault) tr("Matches this active vault") else tr("Valid archive for another vault")
+            Card(Modifier.fillMaxWidth().testTag("osm-backup-verify-summary")) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        tr("Verified backup · {file} (v{version})", "file" to verified.fileName, "version" to verified.formatVersion),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.osm.good,
+                    )
+                    Text(
+                        counts + heldNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        scopeLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                session.beginFilePicker()
+                backupVerifier.launch(arrayOf("*/*"))
+            },
+            enabled = state.busy == null && (state.recoveryEnabled || verifyKey.isNotBlank()),
+            modifier = Modifier.fillMaxWidth().testTag("choose-verify-backup"),
+        ) { Text(tr("Choose .osmbackup file to verify")) }
         Spacer(Modifier.height(24.dp))
     }
 }

@@ -15,13 +15,14 @@ struct RootView: View {
 
     /// Where in the unlocked app the owner is. Each is a state of the model,
     /// not a pushed screen, so that locking drops them all at once.
-    private enum Route { case items, settings, generator, detail, history, deleted, password, cxfImport, cxfExport, remoteBrowsers, editor }
+    private enum Route { case items, settings, generator, detail, history, deleted, password, backup, cxfImport, cxfExport, remoteBrowsers, editor }
 
     private var route: Route {
         if model.editor != nil { return .editor }
         if model.history != nil { return .history }
         if model.deleted != nil { return .deleted }
         if model.passwordChange { return .password }
+        if model.backupScreen { return .backup }
         if model.cxfImport { return .cxfImport }
         if model.cxfExport { return .cxfExport }
         if model.remoteBrowsers { return .remoteBrowsers }
@@ -39,6 +40,7 @@ struct RootView: View {
         case .history: return L("History")
         case .deleted: return L("Recently deleted")
         case .password: return L("Change password")
+        case .backup: return L("Back up & verify")
         case .cxfImport: return L("Import FIDO CXF")
         case .cxfExport: return L("Export as FIDO CXF")
         case .remoteBrowsers: return L("Remote browsers")
@@ -55,6 +57,7 @@ struct RootView: View {
         case .history: (model.history?.detail.title ?? L("Item"), model.closeHistory)
         case .deleted: (L("Settings"), model.closeDeleted)
         case .password: (L("Settings"), model.closePasswordChange)
+        case .backup: (L("Settings"), model.closeBackup)
         case .cxfImport: (L("Settings"), model.closeCxfImport)
         case .cxfExport: (L("Settings"), model.closeCxfExport)
         case .remoteBrowsers: (L("Settings"), model.closeRemoteBrowsers)
@@ -224,6 +227,8 @@ struct RootView: View {
                 if let deleted = model.deleted { DeletedList(model: model, deleted: deleted) }
             case .password:
                 PasswordChange(model: model)
+            case .backup:
+                BackupScreen(model: model)
             case .cxfImport:
                 CxfImportScreen(model: model)
             case .cxfExport:
@@ -679,6 +684,8 @@ private struct SettingsList: View {
                     .accessibilityIdentifier("settings-generator")
                 row(L("Recently deleted"), L("Bring back what any device deleted"), model.openDeleted)
                     .accessibilityIdentifier("recently-deleted")
+                row(L("Back up & verify"), L("Save an encrypted .osmbackup archive or verify an existing backup"), model.openBackup)
+                    .accessibilityIdentifier("settings-backup")
                 row(L("Import FIDO CXF"), L("Bring in logins, passkeys, cards, and IDs from a CXF JSON file"), model.openCxfImport)
                     .accessibilityIdentifier("import-cxf")
                 row(L("Export as FIDO CXF"), L("Save an unencrypted FIDO CXF 1.0 JSON copy"), model.openCxfExport)
@@ -1634,6 +1641,159 @@ private struct CxfExportScreen: View {
                 DocumentExportSheet(url: url) { completed in
                     model.finishCxfExport(completed: completed)
                 }
+            }
+        }
+    }
+}
+
+private struct BackupScreen: View {
+    @ObservedObject var model: VaultModel
+    @State private var enableKey = ""
+    @State private var verifyKey = ""
+    @State private var pickingVerify = false
+
+    private func itemsCountText(_ count: UInt32) -> String {
+        count == 1 ? L("1 item") : L("%u items", count)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(L("Encrypted backup (.osmbackup)"), systemImage: "lock.shield")
+                        .font(.subheadline.weight(.semibold))
+                    Text(L("Saves every item, full history, held changes, and encrypted file attachments sealed under your vault's recovery key. Your password alone cannot open a backup."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                if !model.recoveryEnabled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L("Enable backups on this phone"))
+                            .font(.subheadline.weight(.semibold))
+                        Text(L("Enter your vault's printed recovery key once (OSM-RK1-…) to allow this phone to create encrypted backups."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                    SecureField(L("Vault recovery key (OSM-RK1-…)"), text: $enableKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .textContentType(.oneTimeCode)
+                        .disabled(model.busy != nil)
+                        .accessibilityIdentifier("backup-enable-key")
+                    Button(L("Enable backups")) {
+                        let entered = enableKey
+                        Task {
+                            if await model.enableBackupRecovery(recoveryKey: entered) {
+                                enableKey = ""
+                            }
+                        }
+                    }
+                    .disabled(enableKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy != nil)
+                    .accessibilityIdentifier("backup-enable-button")
+                } else {
+                    Button(model.lastBackupExport != nil ? L("Save another backup") : L("Save encrypted backup")) {
+                        model.startBackupExport()
+                    }
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("backup-export-button")
+                }
+
+                if let exported = model.lastBackupExport {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(L("Encrypted backup saved (v%u)", exported.formatVersion), systemImage: "checkmark.shield.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OSM.good)
+                        Text(L("%@ · %u revisions · %u attachments", itemsCountText(exported.items), exported.revisions, exported.attachments))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if exported.held > 0 {
+                            Text(L("%u held changes", exported.held))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityIdentifier("backup-export-summary")
+                }
+            }
+            .listRowBackground(OSM.card)
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Verify an existing backup"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(L("Checks cryptographic signatures, history, and attachments read-only without changing your vault."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                SecureField(L("Offline recovery key (optional)"), text: $verifyKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.oneTimeCode)
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("backup-verify-key")
+
+                Button(L("Choose .osmbackup file to verify")) {
+                    pickingVerify = true
+                }
+                .disabled(model.busy != nil)
+                .accessibilityIdentifier("backup-verify-button")
+
+                if let verified = model.lastBackupVerify {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(L("Verified backup · %@ (v%u)", verified.fileName, verified.formatVersion), systemImage: "checkmark.seal.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OSM.good)
+                        Text(L("%@ · %u revisions · %u attachments", itemsCountText(verified.items), verified.revisions, verified.attachments))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if verified.held > 0 {
+                            Text(L("%u held changes", verified.held))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(verified.matchesActiveVault ? L("Matches this active vault") : L("Valid archive for another vault"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(OSM.good)
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityIdentifier("backup-verify-summary")
+                }
+            } footer: {
+                Text(L("Leave blank to verify against this unlocked vault, or enter a printed recovery key (OSM-RK1-…) to test an offline key or another vault's backup."))
+            }
+            .listRowBackground(OSM.card)
+        }
+        .osmList()
+        .onDisappear {
+            enableKey = ""
+            verifyKey = ""
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.backupExportFileURL != nil },
+                set: { if !$0 { model.finishBackupExport(completed: false) } }
+            )
+        ) {
+            if let url = model.backupExportFileURL {
+                DocumentExportSheet(url: url) { completed in
+                    model.finishBackupExport(completed: completed)
+                }
+            }
+        }
+        .fileImporter(isPresented: $pickingVerify, allowedContentTypes: [.data, .item]) { result in
+            let enteredKey = verifyKey
+            verifyKey = ""
+            switch result {
+            case let .success(url):
+                model.verifyBackup(url: url, recoveryKey: enteredKey)
+            case let .failure(error):
+                model.notice = error.localizedDescription
             }
         }
     }

@@ -45,6 +45,8 @@ func describe(_ error: Error) -> String {
     case .KeystoreUnavailable: return L("This phone's keychain did not answer · try again")
     case .KeystoreLost: return L("This phone no longer holds its network key · remove it on your computer and join again")
     case let .UpdateVerificationFailed(reason): return reason
+    case .RecoveryNotEnabled: return L("Enable backups with your vault recovery key first")
+    case let .InvalidBackup(reason): return reason
     }
 }
 

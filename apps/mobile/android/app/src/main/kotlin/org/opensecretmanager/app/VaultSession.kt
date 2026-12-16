@@ -42,6 +42,8 @@ import org.opensecretmanager.app.autofill.OtherFieldService
 import org.opensecretmanager.app.autofill.PendingSave
 import org.opensecretmanager.vault.Asks
 import org.opensecretmanager.vault.AttachmentSummary
+import org.opensecretmanager.vault.BackupExportSummary
+import org.opensecretmanager.vault.BackupVerificationSummary
 import org.opensecretmanager.vault.BreachCheckReport
 import org.opensecretmanager.vault.BrowserPairingPrompt
 import org.opensecretmanager.vault.BrowserPairingStart
@@ -161,6 +163,14 @@ data class UiState(
     val cxfExport: Boolean = false,
     /** Non-secret summary of the last completed FIDO CXF export. */
     val lastExport: CxfExportSummary? = null,
+    /** The encrypted `.osmbackup` export and offline verification screen is open. */
+    val backupScreen: Boolean = false,
+    /** Whether the active unlocked vault holds the recovery wrapper needed to write `.osmbackup` archives. */
+    val recoveryEnabled: Boolean = false,
+    /** Non-secret summary of the last completed `.osmbackup` export on this screen. */
+    val lastBackupExport: BackupExportSummary? = null,
+    /** Non-secret summary of the last read-only `.osmbackup` verification on this screen. */
+    val lastBackupVerify: BackupVerificationSummary? = null,
     /** The Track 1 remote browsers settings screen is open. */
     val remoteBrowsers: Boolean = false,
     /** Optional WebSocket relay URL recorded in the vault. */
@@ -279,6 +289,8 @@ class VaultSession(private val context: Context, private val folder: File) {
     private val pendingExportLock = Any()
     private var pendingExportFile: File? = null
     private var pendingExportSummary: CxfExportSummary? = null
+    private var pendingBackupFile: File? = null
+    private var pendingBackupSummary: BackupExportSummary? = null
     private var pendingAttachmentExportFile: File? = null
     private var pendingAttachmentExportName: String? = null
     private val pendingEditorFiles = mutableMapOf<String, File>()
@@ -693,6 +705,11 @@ class VaultSession(private val context: Context, private val folder: File) {
         } else {
             0u
         }
+        val recoveryEnabled = if (activeScreen == Screen.UNLOCKED && activeDevice != null) {
+            runCatching { activeDevice.recoveryEnabled() }.getOrDefault(false)
+        } else {
+            false
+        }
         val remotePair = findPendingRemoteRequest()
         _state.update { current ->
             current.copy(
@@ -715,6 +732,10 @@ class VaultSession(private val context: Context, private val folder: File) {
                 importPreview = current.importPreview.takeIf { activeScreen == Screen.UNLOCKED },
                 cxfExport = current.cxfExport && activeScreen == Screen.UNLOCKED,
                 lastExport = current.lastExport.takeIf { activeScreen == Screen.UNLOCKED },
+                backupScreen = current.backupScreen && activeScreen == Screen.UNLOCKED,
+                recoveryEnabled = recoveryEnabled,
+                lastBackupExport = current.lastBackupExport.takeIf { activeScreen == Screen.UNLOCKED },
+                lastBackupVerify = current.lastBackupVerify.takeIf { activeScreen == Screen.UNLOCKED },
                 remoteBrowsers = current.remoteBrowsers && activeScreen == Screen.UNLOCKED,
                 relayWsUrl = relayWsUrl.ifEmpty { if (current.activeSlotId == activeId) current.relayWsUrl else "" },
                 pairedBrowsers = pairedBrowsers,
@@ -961,6 +982,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                     it.copy(
                         detail = null, editor = null, history = null, deleted = null, passwordChange = false,
                         cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                        backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                         remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                         locks = it.locks + 1,
                     )
@@ -982,6 +1004,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             it.copy(
                 detail = null, editor = null, history = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                 remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 joinCode = null,
             )
@@ -1006,6 +1029,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             it.copy(
                 detail = null, editor = null, history = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                 remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 joinCode = null,
                 notice = trText("Added vault {name}", "name" to created.name),
@@ -1057,6 +1081,7 @@ class VaultSession(private val context: Context, private val folder: File) {
                         it.copy(
                             detail = null, editor = null, history = null, deleted = null, passwordChange = false,
                             cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                            backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                             remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                             joinCode = null,
                             notice = trText("Vault removed"),
@@ -1127,6 +1152,7 @@ class VaultSession(private val context: Context, private val folder: File) {
             it.copy(
                 detail = null, editor = null, history = null, deleted = null, passwordChange = false,
                 cxfImport = false, importPreview = null, cxfExport = false, lastExport = null,
+                backupScreen = false, recoveryEnabled = false, lastBackupExport = null, lastBackupVerify = null,
                 remoteBrowsers = false, browserPairStart = null, browserPairPrompt = null,
                 locks = it.locks + 1,
             )
@@ -1164,7 +1190,8 @@ class VaultSession(private val context: Context, private val folder: File) {
             it.copy(
                 screen = Screen.LOCKED, items = emptyList(), attention = emptyMap(), detail = null, editor = null, history = null,
                 deleted = null, passwordChange = false, cxfImport = false, importPreview = null,
-                cxfExport = false, lastExport = null, remoteBrowsers = false,
+                cxfExport = false, lastExport = null, backupScreen = false, recoveryEnabled = false,
+                lastBackupExport = null, lastBackupVerify = null, remoteBrowsers = false,
                 browserPairStart = null, browserPairPrompt = null, rowsChanged = false,
             )
         }
@@ -1720,6 +1747,128 @@ class VaultSession(private val context: Context, private val folder: File) {
         }
     }
 
+    fun openBackup() {
+        clearPendingExport()
+        _state.update { it.copy(backupScreen = true, lastBackupExport = null, lastBackupVerify = null) }
+    }
+
+    fun closeBackup() {
+        awaitingFilePicker = false
+        clearPendingExport()
+        _state.update { it.copy(backupScreen = false, lastBackupExport = null, lastBackupVerify = null) }
+    }
+
+    /** Enables encrypted `.osmbackup` export on this phone by verifying the vault's recovery key once. */
+    fun enableBackupRecovery(recoveryKey: String, onEnabled: () -> Unit) = run(trText("Enabling backups…")) {
+        val dev = device ?: throw MobileException.NoVault()
+        try {
+            dev.enableRecovery(recoveryKey)
+            _state.update {
+                it.copy(
+                    recoveryEnabled = true,
+                    notice = trText("Encrypted backups enabled on this phone"),
+                )
+            }
+            withContext(Dispatchers.Main) { onEnabled() }
+        } catch (error: MobileException.InvalidCredentials) {
+            _state.update { it.copy(notice = trText("That recovery key was rejected · nothing was changed")) }
+        }
+    }
+
+    /** Writes and cryptographically verifies an encrypted `.osmbackup` archive (v5 when attachments
+     * exist, v4 otherwise) into a private cache file before launching Android's SAF CreateDocument picker. */
+    fun prepareBackupExport(onReady: (String) -> Unit) = run(trText("Preparing encrypted backup…")) {
+        val dev = device ?: throw MobileException.NoVault()
+        clearPendingExport()
+        val temp = File(context.cacheDir, "osm-backup-${UUID.randomUUID()}.osmbackup")
+        try {
+            val summary = dev.exportBackupToFile(temp.path)
+            synchronized(pendingExportLock) {
+                pendingBackupFile = temp
+                pendingBackupSummary = summary
+            }
+            awaitingFilePicker = true
+            val suggestedName = "Open Secret Manager backup ${todayUtc()}.osmbackup"
+            withContext(Dispatchers.Main) { onReady(suggestedName) }
+        } catch (error: Exception) {
+            wipeAndDelete(temp)
+            throw error
+        }
+    }
+
+    /** Copies the staged encrypted `.osmbackup` archive to the SAF [uri] chosen by the owner
+     * (or discards it if cancelled), then immediately wipes and deletes the temp copy. */
+    fun finishBackupExport(uri: Uri?) {
+        awaitingFilePicker = false
+        val staged: Pair<File, BackupExportSummary>? = synchronized(pendingExportLock) {
+            val file = pendingBackupFile
+            val summary = pendingBackupSummary
+            pendingBackupFile = null
+            pendingBackupSummary = null
+            if (file != null && summary != null) file to summary else null
+        }
+        if (staged == null) return
+        val (temp, summary) = staged
+        if (uri == null) {
+            scope.launch { wipeAndDelete(temp) }
+            return
+        }
+        run(trText("Saving backup…")) {
+            val buffer = ByteArray(8192)
+            try {
+                val out = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("could not open destination file")
+                out.use { output ->
+                    temp.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                val items = if (summary.items == 1u) trText("{count} item", "count" to summary.items) else trText("{count} items", "count" to summary.items)
+                _state.update {
+                    it.copy(
+                        lastBackupExport = summary,
+                        notice = trText("Saved encrypted backup ({items})", "items" to items),
+                    )
+                }
+            } finally {
+                buffer.fill(0)
+                wipeAndDelete(temp)
+            }
+        }
+    }
+
+    /** Streams a chosen SAF `.osmbackup` document into a private bounded cache file (max 512 MiB),
+     * verifies cryptographic integrity read-only inside Rust against either the active vault or
+     * [recoveryKey], and immediately wipes and deletes the temp copy. */
+    fun verifyBackupUri(uri: Uri, recoveryKey: String?) = run(trText("Verifying backup…")) {
+        awaitingFilePicker = false
+        val dev = device ?: throw MobileException.NoVault()
+        val displayName = displayNameOf(uri) ?: "backup.osmbackup"
+        val temp = File(context.cacheDir, "osm-verify-${UUID.randomUUID()}.osmbackup")
+        try {
+            val copied = copyBoundedFromUri(uri, temp, MAX_BACKUP_BYTES)
+            if (!copied) {
+                _state.update { it.copy(notice = trText("That backup file exceeds the 512 MiB limit")) }
+                return@run
+            }
+            val cleanedKey = recoveryKey?.trim()?.takeIf { it.isNotEmpty() }
+            val result = dev.verifyBackupFile(temp.path, displayName, cleanedKey)
+            _state.update {
+                it.copy(
+                    lastBackupVerify = result,
+                    notice = trText("Backup verified (v{version})", "version" to result.formatVersion),
+                )
+            }
+        } finally {
+            wipeAndDelete(temp)
+        }
+    }
+
     private fun displayNameOf(uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -1758,14 +1907,17 @@ class VaultSession(private val context: Context, private val folder: File) {
     private fun clearPendingExport() {
         val files = synchronized(pendingExportLock) {
             val cxf = pendingExportFile
+            val backup = pendingBackupFile
             val att = pendingAttachmentExportFile
             val editorFiles = pendingEditorFiles.values.toList()
             pendingExportFile = null
             pendingExportSummary = null
+            pendingBackupFile = null
+            pendingBackupSummary = null
             pendingAttachmentExportFile = null
             pendingAttachmentExportName = null
             pendingEditorFiles.clear()
-            listOfNotNull(cxf, att) + editorFiles
+            listOfNotNull(cxf, backup, att) + editorFiles
         }
         _state.update {
             if (it.pendingEditorAttachments.isEmpty()) it else it.copy(pendingEditorAttachments = emptyList())
@@ -2529,6 +2681,9 @@ class VaultSession(private val context: Context, private val folder: File) {
 
         /** Maximum size of an encrypted file attachment (10 MiB, ADR-0004). */
         const val MAX_ATTACHMENT_BYTES = 10L * 1024L * 1024L
+
+        /** Maximum size of a verified `.osmbackup` archive (512 MiB), matching vault-core. */
+        const val MAX_BACKUP_BYTES = 512L * 1024L * 1024L
     }
 
     private fun describe(error: MobileException): String = when (error) {
@@ -2569,6 +2724,8 @@ class VaultSession(private val context: Context, private val folder: File) {
         is MobileException.KeystoreUnavailable -> trText("This phone's keystore did not answer · try again")
         is MobileException.KeystoreLost -> trText("This phone no longer holds its network key · remove it on your computer and join again")
         is MobileException.UpdateVerificationFailed -> error.reason
+        is MobileException.RecoveryNotEnabled -> trText("Enable backups with your vault recovery key first")
+        is MobileException.InvalidBackup -> error.reason
     }
 }
 

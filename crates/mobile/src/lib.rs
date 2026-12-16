@@ -123,6 +123,13 @@ pub enum MobileError {
     /// Update metadata check or 2-of-2 cryptographic verification failed.
     #[error("{reason}")]
     UpdateVerificationFailed { reason: String },
+    /// Recovery key is not configured on this device yet, so it cannot write
+    /// encrypted `.osmbackup` archives or verify them without a recovery key.
+    #[error("recovery is not enabled on this phone")]
+    RecoveryNotEnabled,
+    /// A chosen `.osmbackup` file is malformed, tampered, or unsupported.
+    #[error("{reason}")]
+    InvalidBackup { reason: String },
     /// Export destination already exists and is never overwritten.
     #[error("a file of that name is already there")]
     FileExists,
@@ -172,7 +179,9 @@ impl From<osm_vault_core::Error> for MobileError {
         use osm_vault_core::Error;
         match error {
             Error::Locked => Self::Locked,
-            Error::InvalidCredentials => Self::InvalidCredentials,
+            Error::InvalidCredentials | Error::InvalidRecoveryKey => Self::InvalidCredentials,
+            Error::RecoveryNotEnabled => Self::RecoveryNotEnabled,
+            Error::InvalidBackup(reason) => Self::InvalidBackup { reason },
             Error::NotFound => Self::NotFound,
             Error::OriginMismatch => Self::NotForThisPage,
             Error::UserVerificationRequired => Self::NotVerified,
@@ -1337,6 +1346,29 @@ pub struct CxfExportSummary {
     pub skipped_passkeys: u32,
 }
 
+/// Non-secret summary of an encrypted `.osmbackup` archive written and verified on disk.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BackupExportSummary {
+    /// Archive format version (`4` JSON without attachments, or `5` streaming binary with attachments).
+    pub format_version: u32,
+    pub items: u32,
+    pub revisions: u32,
+    pub held: u32,
+    pub attachments: u32,
+}
+
+/// Non-secret result of read-only cryptographic verification of an `.osmbackup` file (v4 or v5).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BackupVerificationSummary {
+    pub file_name: String,
+    pub format_version: u32,
+    pub items: u32,
+    pub revisions: u32,
+    pub held: u32,
+    pub attachments: u32,
+    pub matches_active_vault: bool,
+}
+
 /// An entry in an imported export file that was skipped, with why. No secret.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ImportWarning {
@@ -2146,6 +2178,55 @@ impl Device {
             &current_password,
             std::path::Path::new(&path),
             include_passkeys,
+        ))
+    }
+
+    /// Whether this phone's vault holds the recovery wrapper needed to write
+    /// encrypted `.osmbackup` archives (false on a freshly joined phone until
+    /// [`Device::enable_recovery`] is called once with the vault's recovery key).
+    pub fn recovery_enabled(&self) -> Result<bool, MobileError> {
+        self.tokio.block_on(self.inner.recovery_enabled())
+    }
+
+    /// Enables encrypted `.osmbackup` export on this phone after verifying
+    /// `recovery_key` against the vault's recovery check. The key is zeroized
+    /// immediately after wrapping.
+    pub fn enable_recovery(&self, recovery_key: String) -> Result<(), MobileError> {
+        let recovery_key = Zeroizing::new(recovery_key);
+        self.tokio
+            .block_on(self.inner.enable_recovery(&recovery_key))
+    }
+
+    /// Writes an encrypted `.osmbackup` archive (streaming v5 when attachments
+    /// are present, v4 otherwise) directly to a new private file at `path`
+    /// (`0600`, never overwriting), reads it back to verify cryptographic
+    /// integrity, records the cross-device `osm-backups` timestamp, and
+    /// schedules peer sync.
+    pub fn export_backup_to_file(&self, path: String) -> Result<BackupExportSummary, MobileError> {
+        self.tokio.block_on(
+            self.inner
+                .export_backup_to_file(std::path::Path::new(&path)),
+        )
+    }
+
+    /// Pure read-only cryptographic verification of an existing `.osmbackup`
+    /// file (v4 or v5) at `path`.
+    ///
+    /// - When `recovery_key` is `None` or blank, verifies against the active
+    ///   unlocked vault (requiring recovery to be enabled on this phone).
+    /// - When `recovery_key` is provided, verifies purely offline with that key
+    ///   (even while the vault is locked) and wipes the key immediately.
+    pub fn verify_backup_file(
+        &self,
+        path: String,
+        file_name: String,
+        recovery_key: Option<String>,
+    ) -> Result<BackupVerificationSummary, MobileError> {
+        let recovery_key = recovery_key.map(Zeroizing::new);
+        self.tokio.block_on(self.inner.verify_backup_file(
+            std::path::Path::new(&path),
+            &file_name,
+            recovery_key.as_deref().map(String::as_str),
         ))
     }
 

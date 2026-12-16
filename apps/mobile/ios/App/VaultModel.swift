@@ -99,6 +99,16 @@ final class VaultModel: ObservableObject {
     private var baseAttention: [String: [String]] = [:]
     /// The screen that changes this phone's password is open.
     @Published private(set) var passwordChange = false
+    /// The encrypted `.osmbackup` export and verification screen is open.
+    @Published private(set) var backupScreen = false
+    /// Whether this phone holds the vault recovery wrapper needed to write `.osmbackup` archives.
+    @Published private(set) var recoveryEnabled = false
+    /// Non-secret summary of the last completed encrypted `.osmbackup` export.
+    @Published private(set) var lastBackupExport: BackupExportSummary?
+    /// Non-secret summary of the last verified `.osmbackup` archive.
+    @Published private(set) var lastBackupVerify: BackupVerificationSummary?
+    /// Temporary private `.osmbackup` file staged for iOS's document exporter sheet; wiped on completion, cancel, or lock.
+    @Published private(set) var backupExportFileURL: URL?
     /// The FIDO CXF import screen is open.
     @Published private(set) var cxfImport = false
     /// Non-secret preview of a chosen FIDO CXF file awaiting confirmation.
@@ -164,6 +174,8 @@ final class VaultModel: ObservableObject {
     private var deferredHealthPending = false
     private var pendingExportDir: URL?
     private var pendingExportSummary: CxfExportSummary?
+    private var pendingBackupExportDir: URL?
+    private var pendingBackupExportSummary: BackupExportSummary?
     private var pendingAttachmentExportDir: URL?
     private var pendingAttachmentExportName: String?
     /// Whether the vault, shown locked when the app opens or comes back,
@@ -251,6 +263,7 @@ final class VaultModel: ObservableObject {
             let rowsChanged: Bool
             let attachmentBytes: UInt64?
             let missingAttachments: UInt32
+            let recoveryEnabled: Bool
             let paired: [PairedBrowserInfo]
             let wsUrl: String?
             let remote: (VaultSlotInfo, RemoteBrowserRequest)?
@@ -310,6 +323,7 @@ final class VaultModel: ObservableObject {
             let wsUrl = activeScreen == .unlocked ? (try? activeDevice?.relayWsUrl()) ?? nil : nil
             let attachmentBytes: UInt64? = activeScreen == .unlocked ? (try? activeDevice?.attachmentStorageBytes()) : nil
             let missingAttachments: UInt32 = activeScreen == .unlocked ? ((try? activeDevice?.missingAttachmentCount()) ?? 0) : 0
+            let recoveryEnabled: Bool = activeScreen == .unlocked ? ((try? activeDevice?.recoveryEnabled()) ?? false) : false
             let orderedInfos = infos.sorted { ($0.slotId == activeId ? 0 : 1) < ($1.slotId == activeId ? 0 : 1) }
             var foundRemote: (VaultSlotInfo, RemoteBrowserRequest)? = nil
             for info in orderedInfos {
@@ -329,6 +343,7 @@ final class VaultModel: ObservableObject {
                 rowsChanged: activeScreen == .unlocked && activeDevice?.rowsChanged() == true,
                 attachmentBytes: attachmentBytes,
                 missingAttachments: missingAttachments,
+                recoveryEnabled: recoveryEnabled,
                 paired: paired,
                 wsUrl: wsUrl,
                 remote: foundRemote
@@ -355,6 +370,7 @@ final class VaultModel: ObservableObject {
         self.rowsChanged = snap.rowsChanged
         self.attachmentStorageBytes = snap.attachmentBytes
         self.missingAttachmentCount = snap.missingAttachments
+        self.recoveryEnabled = snap.recoveryEnabled
         self.pairedBrowsers = snap.paired
         if let wsUrl = snap.wsUrl, !wsUrl.isEmpty { self.relayWsUrl = wsUrl }
         if self.remoteRequest != snap.remote?.1 || self.remoteRequestSlotId != snap.remote?.0.slotId {
@@ -372,6 +388,10 @@ final class VaultModel: ObservableObject {
             history = nil
             deleted = nil
             passwordChange = false
+            backupScreen = false
+            recoveryEnabled = false
+            lastBackupExport = nil
+            lastBackupVerify = nil
             cxfImport = false
             importPreview = nil
             cxfExport = false
@@ -640,6 +660,9 @@ final class VaultModel: ObservableObject {
         history = nil
         deleted = nil
         passwordChange = false
+        backupScreen = false
+        lastBackupExport = nil
+        lastBackupVerify = nil
         cxfImport = false
         importPreview = nil
         cxfExport = false
@@ -1441,13 +1464,129 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    func openBackup() {
+        clearPendingExport()
+        backupScreen = true
+        lastBackupExport = nil
+        lastBackupVerify = nil
+        Task { await refresh(checkHealth: false) }
+    }
+
+    func closeBackup() {
+        clearPendingExport()
+        backupScreen = false
+        lastBackupExport = nil
+        lastBackupVerify = nil
+    }
+
+    /// Enables encrypted `.osmbackup` export on this phone using the vault's printed recovery key.
+    /// Returns true on success so the caller can clear its recovery key field immediately.
+    func enableBackupRecovery(recoveryKey: String) async -> Bool {
+        guard let device else { return false }
+        let trimmed = recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        busy = L("Enabling backups…")
+        notice = nil
+        defer { busy = nil }
+        do {
+            try await onQueue { try device.enableRecovery(recoveryKey: trimmed) }
+            await refresh(checkHealth: false)
+            notice = L("Encrypted backups enabled on this phone")
+            return true
+        } catch MobileError.InvalidCredentials {
+            notice = L("That recovery key was rejected · nothing was changed")
+            return false
+        } catch {
+            notice = describe(error)
+            await refresh(checkHealth: false)
+            return false
+        }
+    }
+
+    /// Exports an encrypted `.osmbackup` archive (v4/v5) directly from Rust into a private
+    /// temporary directory, verifies it, and triggers iOS's document exporter sheet.
+    func startBackupExport() {
+        guard let device else { return }
+        Task {
+            clearPendingExport()
+            busy = L("Preparing encrypted backup…")
+            notice = nil
+            defer { busy = nil }
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-backup-export-\(UUID().uuidString)", isDirectory: true)
+            let fileURL = dir.appendingPathComponent("Open Secret Manager \(Self.todayUtc()).osmbackup")
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let summary = try await onQueue {
+                    try device.exportBackupToFile(path: fileURL.path)
+                }
+                pendingBackupExportDir = dir
+                pendingBackupExportSummary = summary
+                backupExportFileURL = fileURL
+            } catch {
+                Self.wipeAndRemove(dir)
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+        }
+    }
+
+    func finishBackupExport(completed: Bool) {
+        let summary = pendingBackupExportSummary
+        clearPendingExport()
+        if completed, let summary {
+            lastBackupExport = summary
+            let itemsText = summary.items == 1 ? L("1 item") : L("%u items", summary.items)
+            notice = L("Saved encrypted backup (%@)", itemsText)
+        }
+    }
+
+    /// Pure read-only cryptographic verification of a chosen `.osmbackup` archive (bounded to 512 MiB).
+    /// If `recoveryKey` is blank, verifies against this unlocked vault; otherwise verifies offline with that key.
+    func verifyBackup(url: URL, recoveryKey: String?) {
+        guard let device else { return }
+        let key = recoveryKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = (key?.isEmpty == false) ? key : nil
+        let fileName = url.lastPathComponent.isEmpty ? "backup.osmbackup" : url.lastPathComponent
+        Task {
+            busy = L("Verifying backup…")
+            notice = nil
+            defer { busy = nil }
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osm-backup-verify-\(UUID().uuidString).osmbackup")
+            defer { Self.wipeAndRemove(temp) }
+            do {
+                let summary: BackupVerificationSummary? = try await onQueue {
+                    let copied = try Self.copyBoundedSecurityScoped(from: url, to: temp, maxBytes: Self.maxBackupBytes)
+                    guard copied else { return nil }
+                    return try device.verifyBackupFile(path: temp.path, fileName: fileName, recoveryKey: effectiveKey)
+                }
+                guard let summary else {
+                    notice = L("That backup file exceeds the 512 MiB limit")
+                    return
+                }
+                lastBackupVerify = summary
+                notice = L("Backup verified (v%u)", summary.formatVersion)
+            } catch {
+                notice = describe(error)
+                await refresh(checkHealth: false)
+            }
+        }
+    }
+
     private func clearPendingExport() {
         exportFileURL = nil
         pendingExportSummary = nil
+        backupExportFileURL = nil
+        pendingBackupExportSummary = nil
         attachmentExportURL = nil
         pendingAttachmentExportName = nil
         if let dir = pendingExportDir {
             pendingExportDir = nil
+            Self.wipeAndRemove(dir)
+        }
+        if let dir = pendingBackupExportDir {
+            pendingBackupExportDir = nil
             Self.wipeAndRemove(dir)
         }
         if let dir = pendingAttachmentExportDir {
@@ -1459,8 +1598,9 @@ final class VaultModel: ObservableObject {
 
     private static let maxImportBytes: Int64 = 128 * 1024 * 1024
     private static let maxAttachmentBytes: Int64 = 10 * 1024 * 1024
+    private static let maxBackupBytes: Int64 = 512 * 1024 * 1024
 
-    private static func copyBoundedSecurityScoped(from source: URL, to destination: URL, maxBytes: Int64) throws -> Bool {
+    nonisolated private static func copyBoundedSecurityScoped(from source: URL, to destination: URL, maxBytes: Int64) throws -> Bool {
         let accessed = source.startAccessingSecurityScopedResource()
         defer { if accessed { source.stopAccessingSecurityScopedResource() } }
         let input = try FileHandle(forReadingFrom: source)
@@ -1520,6 +1660,8 @@ final class VaultModel: ObservableObject {
             let name = entry.lastPathComponent
             if name.hasPrefix("osm-cxf-export-")
                 || name.hasPrefix("osm-cxf-import-")
+                || name.hasPrefix("osm-backup-export-")
+                || name.hasPrefix("osm-backup-verify-")
                 || name.hasPrefix("osm-att-attach-")
                 || name.hasPrefix("osm-att-export-") {
                 wipeAndRemove(entry)

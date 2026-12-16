@@ -24,7 +24,7 @@ use osm_browser_link::{
 use osm_vault_browser::{Config as DeskConfig, Desk, Refused as DeskRefused};
 use osm_vault_core::{
     passkey::{self, Ceremony, Registering, Signing, UserVerification},
-    Item, ItemKind, Origin, Vault, VaultItem,
+    Item, ItemKind, Origin, RecoveryKey, Vault, VaultItem,
 };
 use osm_vault_membership::{ControlNode, DeviceId, NodeOptions};
 use osm_vault_peer::{
@@ -42,15 +42,15 @@ use zeroize::Zeroizing;
 
 use crate::{
     fill::{self, AppChoices, Asks, Filled, Offer, Requester},
-    AttachmentSummary, BreachCheckPlan, BreachCheckReport, BreachedLogin, BrowserPairingPrompt,
-    BrowserPairingStart, CardDetail, CardFill, CxfExportSummary, CxfImportSummary, DeletedEntry,
-    DeviceState, DraftGuard, HistoryEntry, IdentityDetail, IdentityFill, ImportWarning,
-    IosPasskeyAssertion, IosPasskeyAssertionRequest, IosPasskeyRegistration,
-    IosPasskeyRegistrationRequest, ItemDetail, ItemDraft, ItemSummary, MobileError, OneTimeCode,
-    PairedBrowserInfo, PasskeyCaller, PasskeyChoice, PasskeyCreation, PasskeyRefusal,
-    PasskeySignIn, PasswordHealth, RebasedEdit, RemoteBrowserKind, RemoteBrowserRequest,
-    RemotePasskeyOption, ReusedPassword, SaveCandidate, SyncState, SyncStatus, WeakPassword,
-    Weakness,
+    AttachmentSummary, BackupExportSummary, BackupVerificationSummary, BreachCheckPlan,
+    BreachCheckReport, BreachedLogin, BrowserPairingPrompt, BrowserPairingStart, CardDetail,
+    CardFill, CxfExportSummary, CxfImportSummary, DeletedEntry, DeviceState, DraftGuard,
+    HistoryEntry, IdentityDetail, IdentityFill, ImportWarning, IosPasskeyAssertion,
+    IosPasskeyAssertionRequest, IosPasskeyRegistration, IosPasskeyRegistrationRequest, ItemDetail,
+    ItemDraft, ItemSummary, MobileError, OneTimeCode, PairedBrowserInfo, PasskeyCaller,
+    PasskeyChoice, PasskeyCreation, PasskeyRefusal, PasskeySignIn, PasswordHealth, RebasedEdit,
+    RemoteBrowserKind, RemoteBrowserRequest, RemotePasskeyOption, ReusedPassword, SaveCandidate,
+    SyncState, SyncStatus, WeakPassword, Weakness,
 };
 
 /// The first eight hex digits of a device's ID, as the screens name it.
@@ -73,6 +73,8 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const SYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// Maximum size of an imported FIDO CXF JSON file (128 MiB), matching desktop.
 const MAX_IMPORT_FILE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum size of a verified `.osmbackup` archive (512 MiB), matching vault-core.
+const MAX_BACKUP_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MIN_PASSWORD_CHARS: usize = 12;
 
 struct Control {
@@ -878,6 +880,135 @@ impl Runtime {
             identities: u32::try_from(summary.identities).unwrap_or(u32::MAX),
             passkeys: u32::try_from(summary.passkeys).unwrap_or(u32::MAX),
             skipped_passkeys: u32::try_from(summary.skipped_passkeys).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub(crate) async fn recovery_enabled(&self) -> Result<bool, MobileError> {
+        let vault = self.vault.lock().await;
+        let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        Ok(vault.recovery_enabled())
+    }
+
+    pub(crate) async fn enable_recovery(&self, recovery_key: &str) -> Result<(), MobileError> {
+        let parsed = RecoveryKey::parse(recovery_key.trim())?;
+        let mut vault = self.vault.lock().await;
+        let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+        if !vault.is_unlocked() {
+            return Err(MobileError::Locked);
+        }
+        vault.enable_recovery(&parsed)?;
+        Ok(())
+    }
+
+    pub(crate) async fn export_backup_to_file(
+        self: &Arc<Self>,
+        path: &std::path::Path,
+    ) -> Result<BackupExportSummary, MobileError> {
+        let verification = {
+            let mut vault = self.vault.lock().await;
+            let vault = vault.as_mut().ok_or(MobileError::NoVault)?;
+            if !vault.is_unlocked() {
+                return Err(MobileError::Locked);
+            }
+            if !vault.recovery_enabled() {
+                return Err(MobileError::RecoveryNotEnabled);
+            }
+            vault.export_backup(path).map_err(|error| match error {
+                osm_vault_core::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                    MobileError::FileExists
+                }
+                other => other.into(),
+            })?;
+            let verification = vault.verify_backup_with_vault(path)?;
+            // Record the cross-device backup note in `osm-backups`; failure to
+            // note the timestamp never invalidates the already-verified archive.
+            let _ = vault.note_backup();
+            verification
+        };
+        self.sync_soon().await;
+        Ok(BackupExportSummary {
+            format_version: verification.format_version,
+            items: u32::try_from(verification.check.items).unwrap_or(u32::MAX),
+            revisions: u32::try_from(verification.check.revisions).unwrap_or(u32::MAX),
+            held: u32::try_from(verification.check.held).unwrap_or(u32::MAX),
+            attachments: u32::try_from(verification.check.attachments).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub(crate) async fn verify_backup_file(
+        &self,
+        path: &std::path::Path,
+        file_name: &str,
+        recovery_key: Option<&str>,
+    ) -> Result<BackupVerificationSummary, MobileError> {
+        let meta = std::fs::metadata(path).map_err(|error| MobileError::InvalidBackup {
+            reason: format!("the backup file cannot be read: {error}"),
+        })?;
+        if !meta.is_file() {
+            return Err(MobileError::InvalidBackup {
+                reason: "the chosen path is not a regular file".into(),
+            });
+        }
+        if meta.len() > MAX_BACKUP_FILE_BYTES {
+            return Err(MobileError::InvalidBackup {
+                reason: "the backup file exceeds the 512 MiB limit".into(),
+            });
+        }
+
+        let display_name = if file_name.trim().is_empty() {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "backup.osmbackup".into())
+        } else {
+            file_name.trim().to_owned()
+        };
+
+        let parsed_recovery = match recovery_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw) => Some(RecoveryKey::parse(raw)?),
+            None => None,
+        };
+
+        let (verification, matches_active_vault) = match parsed_recovery {
+            Some(key) => {
+                let active_id = {
+                    let vault = self.vault.lock().await;
+                    vault
+                        .as_ref()
+                        .filter(|vault| vault.is_unlocked())
+                        .map(Vault::vault_id)
+                };
+                let verification = Vault::verify_backup_file(path, &key)?;
+                let matches = active_id == Some(verification.vault_id);
+                (verification, matches)
+            }
+            None => {
+                let vault = self.vault.lock().await;
+                let vault = vault.as_ref().ok_or(MobileError::NoVault)?;
+                if !vault.is_unlocked() {
+                    return Err(MobileError::Locked);
+                }
+                if !vault.recovery_enabled() {
+                    return Err(MobileError::RecoveryNotEnabled);
+                }
+                let verification = vault.verify_backup_with_vault(path)?;
+                (verification, true)
+            }
+        };
+
+        Ok(BackupVerificationSummary {
+            file_name: display_name,
+            format_version: verification.format_version,
+            items: u32::try_from(verification.check.items).unwrap_or(u32::MAX),
+            revisions: u32::try_from(verification.check.revisions).unwrap_or(u32::MAX),
+            held: u32::try_from(verification.check.held).unwrap_or(u32::MAX),
+            attachments: u32::try_from(verification.check.attachments).unwrap_or(u32::MAX),
+            matches_active_vault,
         })
     }
 

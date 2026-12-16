@@ -2408,3 +2408,195 @@ fn mobile_ssh_key_summary_is_exposed_and_preserved_across_edits() {
     assert_eq!(after.notes, "Updated note");
     assert_eq!(after.ssh_key.as_ref().unwrap().fingerprint, expected_fp);
 }
+
+#[test]
+fn mobile_backup_export_v4_v5_and_offline_verify_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("device");
+    std::fs::create_dir_all(&folder).unwrap();
+    let vault_path = folder.join("vault.sqlite3");
+
+    let recovery_text = {
+        let (mut vault, recovery) = osm_vault_core::Vault::create(&vault_path, PASSWORD).unwrap();
+        let mut login = osm_vault_core::Item::new("Mobile Backup Test");
+        login.username = "alice@example.test".into();
+        login.password = "correct-horse-battery".into();
+        vault.put(login).unwrap();
+        recovery.to_string()
+    };
+
+    let device = Device::open_listening_on(folder.clone(), 0).unwrap();
+
+    // Locked vault refuses active-vault backup export and active-vault verify.
+    let locked_out = dir.path().join("locked.osmbackup");
+    assert!(matches!(
+        device.recovery_enabled(),
+        Err(MobileError::Locked)
+    ));
+    assert!(matches!(
+        device.export_backup_to_file(locked_out.to_string_lossy().into_owned()),
+        Err(MobileError::Locked)
+    ));
+
+    device.unlock(PASSWORD.into()).unwrap();
+    assert!(device.recovery_enabled().unwrap());
+
+    // 1. Export without attachments -> v4 archive, verified immediately, notes osm-backups.
+    let v4_path = dir.path().join("mobile-v4.osmbackup");
+    let v4 = device
+        .export_backup_to_file(v4_path.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(v4.format_version, 4);
+    assert_eq!(v4.items, 1);
+    assert!(v4.revisions >= 1);
+    assert_eq!(v4.attachments, 0);
+
+    // Overwrite refusal on existing destination.
+    assert!(matches!(
+        device.export_backup_to_file(v4_path.to_string_lossy().into_owned()),
+        Err(MobileError::FileExists)
+    ));
+
+    // Confirm `osm-backups` cross-device timestamp was persisted in the vault.
+    {
+        let mut raw = osm_vault_core::Vault::open(&vault_path).unwrap();
+        raw.unlock(PASSWORD).unwrap();
+        assert!(raw.last_backup().unwrap().is_some());
+    }
+
+    // 2. Attach a file and export again -> streaming v5 archive with 1 verified attachment.
+    let items = device.items().unwrap();
+    let item_id = items[0].id.clone();
+    let detail = device.item(item_id.clone()).unwrap();
+    let sample = dir.path().join("note.txt");
+    std::fs::write(&sample, b"encrypted mobile attachment payload").unwrap();
+    device
+        .attach_file(
+            item_id,
+            detail.revision,
+            sample.to_string_lossy().into_owned(),
+            Some("note.txt".into()),
+            Some("text/plain".into()),
+        )
+        .unwrap();
+
+    let v5_path = dir.path().join("mobile-v5.osmbackup");
+    let v5 = device
+        .export_backup_to_file(v5_path.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(v5.format_version, 5);
+    assert_eq!(v5.items, 1);
+    assert_eq!(v5.attachments, 1);
+
+    // 3. Verify v5 read-only against active vault (no recovery key typed).
+    let active_verify = device
+        .verify_backup_file(
+            v5_path.to_string_lossy().into_owned(),
+            "mobile-v5.osmbackup".into(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(active_verify.file_name, "mobile-v5.osmbackup");
+    assert_eq!(active_verify.format_version, 5);
+    assert_eq!(active_verify.items, 1);
+    assert_eq!(active_verify.attachments, 1);
+    assert!(active_verify.matches_active_vault);
+
+    // 4. Verify v5 with offline recovery key while unlocked (matches active vault)
+    //    and while locked (read-only offline check still succeeds!).
+    let offline_unlocked = device
+        .verify_backup_file(
+            v5_path.to_string_lossy().into_owned(),
+            "mobile-v5.osmbackup".into(),
+            Some(recovery_text.to_string()),
+        )
+        .unwrap();
+    assert!(offline_unlocked.matches_active_vault);
+    assert_eq!(offline_unlocked.attachments, 1);
+
+    device.lock();
+    assert!(matches!(
+        device.verify_backup_file(
+            v5_path.to_string_lossy().into_owned(),
+            "mobile-v5.osmbackup".into(),
+            None,
+        ),
+        Err(MobileError::Locked)
+    ));
+    let offline_locked = device
+        .verify_backup_file(
+            v5_path.to_string_lossy().into_owned(),
+            "mobile-v5.osmbackup".into(),
+            Some(recovery_text.to_string()),
+        )
+        .unwrap();
+    assert_eq!(offline_locked.format_version, 5);
+    assert_eq!(offline_locked.attachments, 1);
+    assert!(!offline_locked.matches_active_vault);
+
+    // 5. Reject malformed recovery key, wrong recovery key, and tampered v5 archive.
+    assert!(matches!(
+        device.verify_backup_file(
+            v5_path.to_string_lossy().into_owned(),
+            "mobile-v5.osmbackup".into(),
+            Some("not-a-valid-key".into()),
+        ),
+        Err(MobileError::InvalidCredentials)
+    ));
+    let other_key = "OSM-RK1-wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8";
+    assert!(matches!(
+        device.verify_backup_file(
+            v5_path.to_string_lossy().into_owned(),
+            "mobile-v5.osmbackup".into(),
+            Some(other_key.to_owned()),
+        ),
+        Err(MobileError::InvalidCredentials)
+    ));
+    let tampered = dir.path().join("tampered.osmbackup");
+    let mut bytes = std::fs::read(&v5_path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&tampered, &bytes).unwrap();
+    assert!(matches!(
+        device.verify_backup_file(
+            tampered.to_string_lossy().into_owned(),
+            "tampered.osmbackup".into(),
+            Some(recovery_text.to_string()),
+        ),
+        Err(MobileError::InvalidBackup { .. })
+    ));
+
+    // 6. Simulate a joined phone without recovery enabled yet -> RecoveryNotEnabled,
+    //    then enable_recovery unlocks mobile export cleanly.
+    drop(device);
+    let conn = rusqlite::Connection::open(&vault_path).unwrap();
+    conn.execute(
+        "UPDATE vault_meta SET recovery_nonce=NULL, recovery_wrapped_key=NULL WHERE singleton=1",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let joined_like = Device::open_listening_on(folder, 0).unwrap();
+    joined_like.unlock(PASSWORD.into()).unwrap();
+    assert!(!joined_like.recovery_enabled().unwrap());
+    let blocked_out = dir.path().join("blocked.osmbackup");
+    assert!(matches!(
+        joined_like.export_backup_to_file(blocked_out.to_string_lossy().into_owned()),
+        Err(MobileError::RecoveryNotEnabled)
+    ));
+    assert!(matches!(
+        joined_like.enable_recovery(other_key.to_owned()),
+        Err(MobileError::InvalidCredentials)
+    ));
+    joined_like
+        .enable_recovery(recovery_text.to_string())
+        .unwrap();
+    assert!(joined_like.recovery_enabled().unwrap());
+    let enabled_out = dir.path().join("after-enable.osmbackup");
+    let after_enable = joined_like
+        .export_backup_to_file(enabled_out.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(after_enable.format_version, 5);
+    assert_eq!(after_enable.attachments, 1);
+}
