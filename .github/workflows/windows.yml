@@ -25,7 +25,7 @@ jobs:
       # Pin the Rust toolchain to match packaging/linux/Dockerfile and release builds.
       - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0 && rustc --version && cargo --version
       # The desktop crate embeds the built window.
-      - run: npm ci --no-audit --no-fund && npm run build
+      - run: npm ci --no-audit --no-fund && npm run typecheck && npm run test:native-bundle && npm run build
         working-directory: apps/desktop
       - name: Shared crates
         run: cargo test --workspace --locked --no-fail-fast

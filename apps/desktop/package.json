@@ -10,8 +10,10 @@
     "tauri:build": "tauri build --config src-tauri/tauri.bundle.conf.json",
     "host": "node scripts/host.mjs",
     "build": "tsc --noEmit && vite build",
+    "build:native": "tsc --noEmit && vite build --mode native",
     "typecheck": "tsc --noEmit",
     "test:window": "node --test --test-concurrency=1 \"window/*.test.mjs\"",
+    "test:native-bundle": "node --test scripts/check-native-bundle.test.mjs",
     "test:app": "node --test --test-concurrency=1 \"e2e/*.test.mjs\""
   },
   "dependencies": {

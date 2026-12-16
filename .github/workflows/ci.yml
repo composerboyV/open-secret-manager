@@ -68,7 +68,7 @@ jobs:
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
       - name: Build desktop frontend
         working-directory: apps/desktop
-        run: npm ci --no-audit --no-fund && npm run typecheck && npm run build
+        run: npm ci --no-audit --no-fund && npm run typecheck && npm run test:native-bundle && npm run build
       - name: Clippy with warnings as errors
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -116,6 +116,7 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install webkit
           npm run typecheck
+          npm run test:native-bundle
           npm run build
           npm run test:window
       - name: Upload WebKit layout failure screenshots

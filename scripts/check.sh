@@ -75,7 +75,7 @@ cargo test --workspace --all-targets --locked
 cargo test --manifest-path "$desktop" --workspace --locked
 
 step "Desktop interface"
-(cd apps/desktop && npm run --silent typecheck && npm run --silent build && npm run --silent test:window)
+(cd apps/desktop && npm run --silent typecheck && npm run --silent test:native-bundle && npm run --silent build && npm run --silent test:window)
 
 step "Browser extension"
 (cd apps/browser-extension && npm run --silent typecheck && npm test && npm run --silent build)

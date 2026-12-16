@@ -5,7 +5,7 @@
   "identifier": "org.opensecretmanager.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:native",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../dist"
   },

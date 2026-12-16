@@ -1,24 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
-import { invoke as tauriInvoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
-import { listen as tauriListen } from "@tauri-apps/api/event";
+import { bridge as nativeBridge, hasNativeBridge } from "./bridge.native";
 import { cardBrand, cardDigits } from "./card";
-import type { ArchiveInfo, AttachedResult, AttachmentStorageInfo, AttachmentSummary, BackupAge, BiometricUnlockStatus, BreachCheckResult, BrowserStatus, CardDetail, DeletedEntry, DesktopBridge, DevicesInfo, DownloadedUpdate, EntryDetail, EntryInput, ExportedCxf, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PasswordHealth, PendingAttachment, SavedAttachment, Settings, SshAgentStatus, SshKeyAlgorithm, SshKeyImportResult, SshKeySummary, SshKeyUpdateResult, SshSignAsked, SyncStatus, TotpCode, TransferItemResult, UnlockedVaultChoice, UpdateCheck, VaultEntry, VaultSlotSummary, VerifiedBackup, VersionSummary } from "./types";
+import type { AttachmentSummary, BiometricUnlockStatus, CardDetail, DesktopBridge, DevicesInfo, EntryDetail, EntryInput, FillAsked, GeneratorChoice, HeldChange, HistoryEntry, IdentityDetail, ImportSummary, PasskeySummary, PendingAttachment, Settings, SshKeyAlgorithm, SshKeySummary, SshSignAsked, UnlockedVaultChoice, VaultEntry, VaultSlotSummary, VersionSummary } from "./types";
 
-type Invoke = (cmd: string, args?: unknown) => Promise<unknown>;
-type Listen = (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
-type TauriGlobal = { __TAURI__?: { core?: { invoke?: Invoke }; event?: { listen?: Listen } } };
-
-function native(): Invoke | undefined {
-  if (isTauri()) return (cmd, args) => tauriInvoke(cmd, args as InvokeArgs);
-  return (globalThis as TauriGlobal).__TAURI__?.core?.invoke;
-}
+export { hasNativeBridge };
 
 /** Pairing and sync need the native shell; the browser preview has neither. */
-async function nativeOnly<T>(cmd: string, args?: unknown): Promise<T> {
-  const invoke = native();
-  if (!invoke) throw new Error("preview");
-  return (await invoke(cmd, args)) as T;
+async function previewOnly(): Promise<never> {
+  throw new Error("preview");
 }
 
 /**
@@ -34,11 +24,11 @@ function previewAsks(what: string): boolean {
 
 /** Whether the preview shows a vault of two devices (`?devices`): this one, which votes, and a phone, which does not. With `?without-vote` as well, this one is the device that does not vote, and the other the only one that does. */
 export function previewHasDevices(): boolean {
-  return !native() && previewAsks("devices");
+  return !hasNativeBridge() && previewAsks("devices");
 }
 
 export function previewHasBackup(): boolean {
-  return !native() && previewAsks("backup-panel");
+  return !hasNativeBridge() && previewAsks("backup-panel");
 }
 
 const previewDevices: DevicesInfo = {
@@ -657,10 +647,6 @@ function savePreview(id: string, input: EntryInput, previous?: EntryDetail): Vau
   return entry;
 }
 
-export function hasNativeBridge(): boolean {
-  return Boolean(native());
-}
-
 /** The preview's sample invitation as a QR code, drawn as the app's `qr_of` (`src-tauri/src/qr.rs`) draws it. */
 const PREVIEW_INVITATION_QR = {
   side: 37,
@@ -671,18 +657,11 @@ const PREVIEW_INVITATION_QR = {
  * The preview keeps the interface useful in a browser. Tauri injects the
  * command bridge in production; no secret is placed in this fallback data.
  */
-/** The turn of the last call handing the time without activity over (lockWhenIdle). */
-let handOverTurn = 0;
-
-export const bridge: DesktopBridge = {
+const previewBridge: DesktopBridge = {
   async status() {
-    const invoke = native();
-    if (invoke) return String(await invoke("vault_status")) as "missing" | "locked" | "unlocked";
     return activePreviewSlot().status;
   },
   async listEntries() {
-    const invoke = native();
-    if (invoke) return (await invoke("list_entries")) as VaultEntry[];
     if (previewUnreadable) throw { code: "vault_error", message: "revision signature is invalid" };
     syncActivePreviewEntries();
     // A new list each time, as the shell's is: the window reloads what goes
@@ -690,15 +669,11 @@ export const bridge: DesktopBridge = {
     return [...previewEntries];
   },
   async passwordHealth() {
-    const invoke = native();
-    if (invoke) return (await invoke("password_health")) as PasswordHealth;
     // The preview keeps no password, so it answers with a sample: a short
     // password on the Wi-Fi login, and one shared by the two first logins.
     return { weak: [{ id: "5", reasons: ["too_short", "one_kind"] }], reused: [["1", "2"]] };
   },
   async checkBreachedPasswords() {
-    const invoke = native();
-    if (invoke) return (await invoke("check_breached_passwords")) as BreachCheckResult;
     const logins = previewEntries.filter((entry) => entry.kind === "login");
     const breached = previewAsks("breach")
       ? [{ id: "5", count: 4821 }]
@@ -706,8 +681,6 @@ export const bridge: DesktopBridge = {
     return { breached, checkedLogins: logins.length, truncated: false };
   },
   async lock() {
-    const invoke = native();
-    if (invoke) { await invoke("lock_vault"); return; }
     previewPendingSshImport = null;
     previewPendingKdbx = null;
     previewImportChosen = null;
@@ -716,26 +689,18 @@ export const bridge: DesktopBridge = {
     }
   },
   async lockWhenIdle(milliseconds) {
-    const invoke = native();
-    // Strictly monotonic integer turn ordering out-of-order IPC calls.
-    handOverTurn += 1;
-    if (invoke) await invoke("lock_when_idle", { milliseconds, turn: handOverTurn });
     // The preview has no native side: what it would have been handed is
     // kept where the window's tests can read it.
-    else {
-      const handed = globalThis as { osmHandedOver?: number | null; osmHandOvers?: number };
-      handed.osmHandedOver = milliseconds;
-      handed.osmHandOvers = (handed.osmHandOvers ?? 0) + 1;
-    }
+    const handed = globalThis as { osmHandedOver?: number | null; osmHandOvers?: number };
+    handed.osmHandedOver = milliseconds;
+    handed.osmHandOvers = (handed.osmHandOvers ?? 0) + 1;
   },
   async unlock(password) {
-    const invoke = native();
-    if (invoke) await invoke("unlock_vault", { password });
     // The preview takes any password but these, which stand for what the
     // native side refuses: a wrong password, and a file that does not pass
     // the unlock's checks. A third unlocks a vault whose items cannot all be
     // read, as one with a revision changed in its file.
-    else if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
+    if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     else if (password === "damaged") throw { code: "vault_error", message: "cryptographic operation failed" };
     else {
       previewUnreadable = password === "unreadable";
@@ -743,30 +708,19 @@ export const bridge: DesktopBridge = {
     }
   },
   async createVault(password) {
-    const invoke = native();
-    if (invoke) return String(await invoke("create_vault", { password }));
     if (password.length < 12) throw { code: "invalid_item", message: "use at least 12 characters for this device password" };
     activePreviewSlot().status = "unlocked";
     return "OSM-RK1-PREVIEW-NEW-VAULT-KEY";
   },
   async generatePassword(choice) {
-    const invoke = native();
-    if (invoke) return String(await invoke("generate_password", { choice }));
     return previewPassword(choice);
   },
-  copyGenerated: (value) => nativeOnly("copy_generated", { value }),
+  copyGenerated: previewOnly,
   async copyInvitation(code) {
-    const invoke = native();
-    if (invoke) { await invoke("copy_invitation", { code }); return; }
     await navigator.clipboard?.writeText(code);
   },
-  async copyTotp(id) {
-    const invoke = native();
-    if (invoke) await invoke("copy_totp", { id });
-  },
+  async copyTotp() {},
   async currentTotp(id) {
-    const invoke = native();
-    if (invoke) return (await invoke("current_totp", { id })) as TotpCode;
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry || !previewDetail(entry).hasTotp) throw { code: "invalid_item", message: "item has no TOTP secret" };
     const now = Math.floor(Date.now() / 1000);
@@ -775,30 +729,22 @@ export const bridge: DesktopBridge = {
     const code = String(((step * 2654435761) >>> 0) % 1_000_000).padStart(6, "0");
     return { code, period, remainingSeconds: period - (now % period) };
   },
-  copyPassword: (id) => nativeOnly("copy_password", { id }),
-  copyField: (id, name) => nativeOnly("copy_field", { id, name }),
+  copyPassword: previewOnly,
+  copyField: previewOnly,
   async getEntry(id) {
-    const invoke = native();
-    if (invoke) return (await invoke("get_entry", { id })) as EntryDetail;
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry) throw new Error("not_found");
     return previewDetail(entry);
   },
   async createEntry(input) {
-    const invoke = native();
-    if (invoke) return (await invoke("create_entry", { input })) as VaultEntry;
     return savePreview(crypto.randomUUID(), input);
   },
   async updateEntry(id, expectedRevision, input) {
-    const invoke = native();
-    if (invoke) return (await invoke("update_entry", { id, expectedRevision, input })) as VaultEntry;
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry) throw new Error("not_found");
     return savePreview(id, input, previewDetail(entry));
   },
   async removePasskey(id, expectedRevision, rpId, credentialId) {
-    const invoke = native();
-    if (invoke) return (await invoke("remove_passkey", { id, expectedRevision, rpId, credentialId })) as VaultEntry;
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry) throw new Error("not_found");
     const detail = previewDetail(entry);
@@ -811,8 +757,6 @@ export const bridge: DesktopBridge = {
     return updated;
   },
   async pickPendingAttachment() {
-    const invoke = native();
-    if (invoke) return (await invoke("pick_pending_attachment")) as PendingAttachment | null;
     previewPendingCounter += 1;
     const token = `preview-pending-${previewPendingCounter}`;
     const staged: PendingAttachment = {
@@ -824,24 +768,12 @@ export const bridge: DesktopBridge = {
     return staged;
   },
   async discardPendingAttachment(token) {
-    const invoke = native();
-    if (invoke) {
-      await invoke("discard_pending_attachment", { token });
-      return;
-    }
     previewPendingAttachments.delete(token);
   },
   async clearPendingAttachments() {
-    const invoke = native();
-    if (invoke) {
-      await invoke("clear_pending_attachments");
-      return;
-    }
     previewPendingAttachments.clear();
   },
   async attachFile(itemId, expectedRevision) {
-    const invoke = native();
-    if (invoke) return (await invoke("attach_file", { itemId, expectedRevision })) as AttachedResult | null;
     const entry = previewEntries.find((existing) => existing.id === itemId);
     if (!entry) throw { code: "not_found", message: "item not found" };
     const detail = previewDetail(entry);
@@ -867,8 +799,6 @@ export const bridge: DesktopBridge = {
     return { attachment, revision };
   },
   async saveAttachment(itemId, attachmentId) {
-    const invoke = native();
-    if (invoke) return (await invoke("save_attachment", { itemId, attachmentId })) as SavedAttachment | null;
     const entry = previewEntries.find((existing) => existing.id === itemId);
     if (!entry) throw { code: "not_found", message: "item not found" };
     const attachment = (previewDetail(entry).attachments ?? []).find((a) => a.id === attachmentId);
@@ -877,8 +807,6 @@ export const bridge: DesktopBridge = {
     return { filename: attachment.filename, bytes: attachment.plaintextSize };
   },
   async copyAttachmentText(itemId, attachmentId) {
-    const invoke = native();
-    if (invoke) { await invoke("copy_attachment_text", { itemId, attachmentId }); return; }
     const entry = previewEntries.find((existing) => existing.id === itemId);
     if (!entry) throw { code: "not_found", message: "item not found" };
     const attachment = (previewDetail(entry).attachments ?? []).find((a) => a.id === attachmentId);
@@ -887,8 +815,6 @@ export const bridge: DesktopBridge = {
     if (!attachment.copyableText) throw { code: "invalid_item", message: "attachment cannot be copied as text" };
   },
   async removeAttachment(itemId, expectedRevision, attachmentId) {
-    const invoke = native();
-    if (invoke) return String(await invoke("remove_attachment", { itemId, expectedRevision, attachmentId }));
     const entry = previewEntries.find((existing) => existing.id === itemId);
     if (!entry) throw { code: "not_found", message: "item not found" };
     const detail = previewDetail(entry);
@@ -900,8 +826,6 @@ export const bridge: DesktopBridge = {
     return revision;
   },
   async attachmentStorageBytes() {
-    const invoke = native();
-    if (invoke) return (await invoke("attachment_storage_bytes")) as AttachmentStorageInfo;
     const usedBytes = previewEntries.reduce((total, entry) => {
       const list = previewDetail(entry).attachments ?? [];
       return total + list.reduce((sum, a) => sum + (a.availableLocally ? a.plaintextSize : 0), 0);
@@ -909,8 +833,6 @@ export const bridge: DesktopBridge = {
     return { usedBytes, maxBytes: 512 * 1024 * 1024, maxFileBytes: 10 * 1024 * 1024 };
   },
   async deleteEntry(id, expectedRevision) {
-    const invoke = native();
-    if (invoke) { await invoke("delete_entry", { id, expectedRevision }); return; }
     const gone = previewEntries.find((existing) => existing.id === id);
     if (!gone) throw new Error("not_found");
     previewEntries = previewEntries.filter((existing) => existing.id !== id);
@@ -921,39 +843,28 @@ export const bridge: DesktopBridge = {
   // Conflicts only arise from revisions received from another device, so
   // the browser preview has one only when its address asks (`?conflict`).
   async listVersions(id) {
-    const invoke = native();
-    if (invoke) return (await invoke("list_versions", { id })) as VersionSummary[];
     if (previewEntries.find((entry) => entry.id === id)?.conflict) return previewConflict;
     throw new Error("preview");
   },
   // Held changes come from other devices too; the preview has them only
   // when its address asks (`?held`).
   async listHeld() {
-    const invoke = native();
-    return invoke ? ((await invoke("list_held")) as HeldChange[]) : previewHeld;
+    return previewHeld;
   },
   async acceptHeld(revision) {
-    const invoke = native();
-    if (invoke) { await invoke("accept_held", { revision }); return; }
     const change = previewHeld.find((held) => held.revision === revision);
     if (!change) throw Object.assign(new Error("not_found"), { code: "not_found" });
     previewHeld = previewHeld.filter((held) => held !== change);
     if (change.change === "new") previewEntries = [...previewEntries, { id: crypto.randomUUID(), title: change.title, kind: "login", username: change.username, url: change.url, favorite: false }];
   },
   async discardHeld(revision) {
-    const invoke = native();
-    if (invoke) { await invoke("discard_held", { revision }); return; }
     if (!previewHeld.some((held) => held.revision === revision)) throw Object.assign(new Error("not_found"), { code: "not_found" });
     previewHeld = previewHeld.filter((held) => held.revision !== revision);
   },
   async syncStatus() {
-    const invoke = native();
-    if (invoke) return (await invoke("sync_status")) as SyncStatus;
     return previewHasDevices() ? { state: "idle", devices: 1, pending: 0, replaced: [] } : { state: "local", devices: 0, pending: 0, replaced: [] };
   },
   async devices() {
-    const invoke = native();
-    if (invoke) return (await invoke("devices")) as DevicesInfo;
     // `?devices&keystore-refused`: the keystore did not give this device its network key.
     if (previewHasDevices() && previewAsks("keystore-refused")) return { setup: "keystore_unavailable", members: [], epoch: 0, quorum: 0 };
     // `?devices&control-missing`: the vault's control plane is not on this device.
@@ -967,35 +878,27 @@ export const bridge: DesktopBridge = {
   },
   // The preview's relay is sample data: no connection is made.
   async setRelay(code) {
-    const invoke = native();
-    if (invoke) { await invoke("set_relay", { code }); return; }
     if (code !== null && !code.trim().startsWith("OSM-RELAY1-")) throw Object.assign(new Error("invalid_relay_code"), { code: "invalid_relay_code" });
     previewRelay = code === null ? null : { address: "relay.example:47830", connected: true };
   },
-  foundControlPlane: () => nativeOnly("found_control_plane"),
-  removeDevice: (device) => nativeOnly("remove_device", { device }),
-  cancelEnrollment: () => nativeOnly("cancel_enrollment"),
+  foundControlPlane: previewOnly,
+  removeDevice: previewOnly,
+  cancelEnrollment: previewOnly,
   async rotateVaultKey() {
-    const invoke = native();
-    if (invoke) return (await invoke("rotate_vault_key")) as number;
     previewEpoch += 1;
     previewEpochPq = previewAsks("classical-pq") ? "classical" : "hybrid";
     return previewEpoch;
   },
-  recoverVault: (password) => nativeOnly("recover_vault", { password }),
+  recoverVault: previewOnly,
   async startupProblem() {
-    const invoke = native();
-    return invoke ? ((await invoke("startup_problem")) as string | null) : null;
+    return null;
   },
   async vaultProblem() {
-    const invoke = native();
-    return invoke ? ((await invoke("vault_problem")) as string | null) : null;
+    return null;
   },
-  putUnreadableAway: () => nativeOnly("put_unreadable_away"),
-  saveBackup: () => nativeOnly("save_backup"),
+  putUnreadableAway: previewOnly,
+  saveBackup: previewOnly,
   async verifyBackup(recoveryKey) {
-    const invoke = native();
-    if (invoke) return (await invoke("verify_backup", { recoveryKey: recoveryKey ?? null })) as VerifiedBackup | null;
     const trimmed = recoveryKey?.trim() ?? "";
     if (trimmed && !trimmed.startsWith("OSM-RK1-")) {
       throw { code: "invalid_recovery_key", message: "invalid recovery key format" };
@@ -1014,8 +917,6 @@ export const bridge: DesktopBridge = {
     };
   },
   async exportFidoCxf(currentPassword, includePasskeys) {
-    const invoke = native();
-    if (invoke) return (await invoke("export_fido_cxf", { currentPassword, includePasskeys })) as ExportedCxf | null;
     if (currentPassword === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     if (currentPassword === "exists") throw { code: "exists", message: "a file of that name is already there" };
     const logins = previewEntries.filter((entry) => entry.kind === "login").length;
@@ -1036,78 +937,56 @@ export const bridge: DesktopBridge = {
   },
   /** The preview's last backup was 45 days ago with `?backup-due`, there is none with `?no-backup`, and it is recent otherwise. */
   async backupAge() {
-    const invoke = native();
-    if (invoke) return (await invoke("backup_age")) as BackupAge;
     if (previewAsks("no-backup")) return { days: null, due: true, device: null };
     return previewAsks("backup-due") ? { days: 45, due: true, device: null } : { days: 2, due: false, device: null };
   },
-  chooseBackup: () => nativeOnly("choose_backup"),
-  restoreBackup: (recoveryKey, password) => nativeOnly("restore_backup", { recoveryKey, password }),
-  resetPassword: (recoveryKey, newPassword) => nativeOnly("reset_password", { recoveryKey, newPassword }),
+  chooseBackup: previewOnly,
+  restoreBackup: previewOnly,
+  resetPassword: previewOnly,
   /** The preview, whose unlock takes any password, takes any current one, and keeps nothing. */
   async changePassword(currentPassword, newPassword) {
-    const invoke = native();
-    if (invoke) { await invoke("change_password", { currentPassword, newPassword }); return; }
     if (newPassword.length < 12) throw Object.assign(new Error("use at least 12 characters for this device password"), { code: "invalid_item" });
     previewBiometric = { ...previewBiometric, enabled: false };
   },
-  resetDevice: () => nativeOnly("reset_device"),
-  leaveVault: (password) => nativeOnly("leave_vault", { password }),
+  resetDevice: previewOnly,
+  leaveVault: previewOnly,
   async recoveryStatus() {
-    const invoke = native();
-    return invoke ? Boolean(await invoke("recovery_status")) : true;
+    return true;
   },
   /** The preview shows a sample, until confirmed, with `?recovery-key`: not a key of any vault. */
   async pendingRecoveryKey() {
-    const invoke = native();
-    if (invoke) return (await invoke("pending_recovery_key")) as string | null;
     return previewAsks("recovery-key") && !previewRecoveryConfirmed ? "OSM-RK1-PREVIEW-SAMPLE-NOT-A-REAL-KEY" : null;
   },
   async confirmRecoveryKey() {
-    const invoke = native();
-    if (invoke) await invoke("confirm_recovery_key");
-    else previewRecoveryConfirmed = true;
+    previewRecoveryConfirmed = true;
   },
   /** The preview says so, until confirmed, with `?rows-changed`. */
   async rowsChanged() {
-    const invoke = native();
-    return invoke ? Boolean(await invoke("rows_changed")) : !previewRowsConfirmed && previewAsks("rows-changed");
+    return !previewRowsConfirmed && previewAsks("rows-changed");
   },
   /** The preview says so with `?rows-unchecked`. */
   async rowsUnchecked() {
-    const invoke = native();
-    return invoke ? Boolean(await invoke("rows_unchecked")) : previewAsks("rows-unchecked");
+    return previewAsks("rows-unchecked");
   },
   async confirmRowsChanged() {
-    const invoke = native();
-    if (invoke) await invoke("confirm_rows_changed");
-    else previewRowsConfirmed = true;
+    previewRowsConfirmed = true;
   },
-  enableRecovery: (recoveryKey) => nativeOnly("enable_recovery", { recoveryKey }),
-  syncNow: () => nativeOnly("sync_now"),
+  enableRecovery: previewOnly,
+  syncNow: previewOnly,
   async listArchives() {
-    const invoke = native();
-    return invoke ? ((await invoke("list_archives")) as ArchiveInfo[]) : [];
+    return [];
   },
-  openArchive: (name, password) => nativeOnly("open_archive", { name, password }),
-  copyFromArchive: (id) => nativeOnly("copy_from_archive", { id }),
-  async closeArchive() {
-    const invoke = native();
-    if (invoke) await invoke("close_archive");
-  },
-  deleteArchive: (name) => nativeOnly("delete_archive", { name }),
+  openArchive: previewOnly,
+  copyFromArchive: previewOnly,
+  async closeArchive() {},
+  deleteArchive: previewOnly,
   // Requests come from a browser through the native shell; the preview
   // has one only when its address asks (`?login-fill`, `?card-fill`,
   // `?passkey-create`, `?passkey-get`).
   async fillRequest() {
-    const invoke = native();
-    return invoke
-      ? ((await invoke("fill_request")) as FillAsked | null)
-      : enrichPreviewFill(previewLoginFill ?? previewSaveLogin ?? previewCardFill ?? previewIdentityFill ?? previewPasskey);
+    return enrichPreviewFill(previewLoginFill ?? previewSaveLogin ?? previewCardFill ?? previewIdentityFill ?? previewPasskey);
   },
   async approveFill(requestId, itemId, session, slotId) {
-    const invoke = native();
-    if (invoke) return Boolean(await invoke("approve_fill", { requestId, itemId, session, slotId: slotId ?? null }));
     if (!previewLoginFill) throw new Error("preview");
     const enriched = enrichPreviewFill(previewLoginFill);
     const chosen = enriched?.logins.find((candidate) => candidate.id === itemId && (!slotId || candidate.slotId === slotId));
@@ -1115,16 +994,12 @@ export const bridge: DesktopBridge = {
     return Boolean(chosen?.hasTotp && previewSettings.copyTotpOnFill);
   },
   async approveFillOther(requestId, itemId, session, slotId) {
-    const invoke = native();
-    if (invoke) return Boolean(await invoke("approve_fill_other", { requestId, itemId, session, slotId: slotId ?? null }));
     if (!previewLoginFill) throw new Error("preview");
     const chosen = previewLoginFill.otherLogins?.find((candidate) => candidate.id === itemId);
     previewLoginFill = null;
     return Boolean(chosen?.hasTotp && previewSettings.copyTotpOnFill);
   },
   async approveNewLogin(requestId, session, title, username, password, slotId) {
-    const invoke = native();
-    if (invoke) return (await invoke("approve_new_login", { requestId, session, title, username, password, slotId: slotId ?? null })) as string;
     if (!previewLoginFill) throw new Error("preview");
     const origin = previewLoginFill.origin;
     const prevSlotId = previewActiveSlotId;
@@ -1138,8 +1013,6 @@ export const bridge: DesktopBridge = {
     return created.id;
   },
   async approveUpdatePassword(requestId, itemId, session, password, slotId) {
-    const invoke = native();
-    if (invoke) { await invoke("approve_update_password", { requestId, itemId, session, password, slotId: slotId ?? null }); return; }
     if (!previewLoginFill) throw new Error("preview");
     const targetSlot = slotId ? previewSlots.find((s) => s.slotId === slotId) : activePreviewSlot();
     const target = targetSlot?.entries.find((entry) => entry.id === itemId);
@@ -1147,8 +1020,6 @@ export const bridge: DesktopBridge = {
     previewLoginFill = null;
   },
   async approveSaveNew(requestId, session, title, username, slotId) {
-    const invoke = native();
-    if (invoke) return (await invoke("approve_save_new", { requestId, session, title, username, slotId: slotId ?? null })) as string;
     if (!previewSaveLogin) throw new Error("preview");
     const origin = previewSaveLogin.origin;
     const prevSlotId = previewActiveSlotId;
@@ -1162,8 +1033,6 @@ export const bridge: DesktopBridge = {
     return created.id;
   },
   async approveSaveUpdate(requestId, itemId, session, slotId) {
-    const invoke = native();
-    if (invoke) { await invoke("approve_save_update", { requestId, itemId, session, slotId: slotId ?? null }); return; }
     if (!previewSaveLogin) throw new Error("preview");
     const targetSlot = slotId ? previewSlots.find((s) => s.slotId === slotId) : activePreviewSlot();
     const target = targetSlot?.entries.find((entry) => entry.id === itemId);
@@ -1171,30 +1040,12 @@ export const bridge: DesktopBridge = {
     previewSaveLogin = null;
   },
   async approveCard(requestId, itemId, session, slotId) {
-    const invoke = native();
-    if (invoke) { await invoke("approve_card", { requestId, itemId, session, slotId: slotId ?? null }); return; }
     previewCardFill = null;
   },
   async approveIdentity(requestId, itemId, session, slotId) {
-    const invoke = native();
-    if (invoke) { await invoke("approve_identity", { requestId, itemId, session, slotId: slotId ?? null }); return; }
     previewIdentityFill = null;
   },
-  async approvePasskey(requestId, session, choice) {
-    const invoke = native();
-    if (invoke) {
-      await invoke("approve_passkey", {
-        requestId,
-        session: choice.session ?? session,
-        into: choice.into ?? null,
-        itemId: choice.itemId ?? null,
-        credentialId: choice.credentialId ?? null,
-        password: choice.password ?? null,
-        ownerCheck: Boolean(choice.ownerCheck),
-        slotId: choice.slotId ?? null,
-      });
-      return;
-    }
+  async approvePasskey(_requestId, _session, choice) {
     // The preview's device password is anything but empty; a site that asks
     // to verify the owner gets nothing without it or the system's check.
     if (previewPasskey?.passkey?.verification !== "discouraged" && !choice.ownerCheck && !choice.password) throw { code: "not_verified" };
@@ -1202,13 +1053,9 @@ export const bridge: DesktopBridge = {
     previewPasskey = null;
   },
   async listVaultSlots() {
-    const invoke = native();
-    if (invoke) return (await invoke("list_vault_slots")) as VaultSlotSummary[];
     return previewSlotSummaries();
   },
   async selectVaultSlot(slotId) {
-    const invoke = native();
-    if (invoke) return (await invoke("select_vault_slot", { slotId })) as VaultSlotSummary[];
     syncActivePreviewEntries();
     const target = previewSlots.find((slot) => slot.slotId === slotId);
     if (!target) throw { code: "not_found", message: "vault slot not found" };
@@ -1216,8 +1063,6 @@ export const bridge: DesktopBridge = {
     return previewSlotSummaries();
   },
   async createVaultSlot(name, badgeColor) {
-    const invoke = native();
-    if (invoke) return (await invoke("create_vault_slot", { name, badgeColor: badgeColor ?? null })) as VaultSlotSummary;
     syncActivePreviewEntries();
     const trimmed = name.trim();
     if (!trimmed) throw { code: "invalid_item", message: "vault name cannot be empty" };
@@ -1241,8 +1086,6 @@ export const bridge: DesktopBridge = {
     return previewSlotSummaries().find((slot) => slot.slotId === slotId)!;
   },
   async renameVaultSlot(slotId, name, badgeColor) {
-    const invoke = native();
-    if (invoke) return (await invoke("rename_vault_slot", { slotId, name, badgeColor: badgeColor ?? null })) as VaultSlotSummary;
     const trimmed = name.trim();
     if (!trimmed) throw { code: "invalid_item", message: "vault name cannot be empty" };
     const slot = previewSlots.find((candidate) => candidate.slotId === slotId);
@@ -1252,8 +1095,6 @@ export const bridge: DesktopBridge = {
     return previewSlotSummaries().find((candidate) => candidate.slotId === slotId)!;
   },
   async removeVaultSlot(slotId, keepArchive) {
-    const invoke = native();
-    if (invoke) return (await invoke("remove_vault_slot", { slotId, keepArchive })) as VaultSlotSummary[];
     syncActivePreviewEntries();
     if (previewSlots.length <= 1) throw { code: "invalid_item", message: "cannot remove the last remaining vault" };
     const remaining = previewSlots.filter((slot) => slot.slotId !== slotId);
@@ -1265,32 +1106,18 @@ export const bridge: DesktopBridge = {
     return previewSlotSummaries();
   },
   async lockVaultSlot(slotId) {
-    const invoke = native();
-    if (invoke) return (await invoke("lock_vault_slot", { slotId })) as VaultSlotSummary[];
     const slot = previewSlots.find((candidate) => candidate.slotId === slotId);
     if (!slot) throw { code: "not_found", message: "vault slot not found" };
     if (slot.status === "unlocked") slot.status = "locked";
     return previewSlotSummaries();
   },
   async lockAllVaults() {
-    const invoke = native();
-    if (invoke) return (await invoke("lock_all_vaults")) as VaultSlotSummary[];
     for (const slot of previewSlots) {
       if (slot.status === "unlocked") slot.status = "locked";
     }
     return previewSlotSummaries();
   },
-  async copyOrMoveItemToVault(sourceSlotId, destSlotId, itemId, expectedRevision, moveItem) {
-    const invoke = native();
-    if (invoke) {
-      return (await invoke("copy_or_move_item_to_vault", {
-        sourceSlotId,
-        destSlotId,
-        itemId,
-        expectedRevision,
-        moveItem,
-      })) as TransferItemResult;
-    }
+  async copyOrMoveItemToVault(sourceSlotId, destSlotId, itemId, _expectedRevision, moveItem) {
     syncActivePreviewEntries();
     if (sourceSlotId === destSlotId) throw { code: "invalid_item", message: "choose a different destination vault" };
     const src = previewSlots.find((s) => s.slotId === sourceSlotId);
@@ -1318,13 +1145,9 @@ export const bridge: DesktopBridge = {
     return { destSlotId, destItemId, moved: moveItem };
   },
   async useBrowserPasskey(requestId) {
-    const invoke = native();
-    if (invoke) { await invoke("use_browser_passkey", { requestId }); return; }
     previewPasskey = null;
   },
   async denyFill(requestId) {
-    const invoke = native();
-    if (invoke) { await invoke("deny_fill", { requestId }); return; }
     if (previewLoginFill) { previewLoginFill = null; return; }
     if (previewSaveLogin) { previewSaveLogin = null; return; }
     if (previewCardFill) { previewCardFill = null; return; }
@@ -1333,40 +1156,32 @@ export const bridge: DesktopBridge = {
     throw new Error("preview");
   },
   async browserStatus() {
-    const invoke = native();
-    if (invoke) return (await invoke("browser_status")) as BrowserStatus;
     return { supported: false, listening: false, problem: null, host: null, temporaryPlace: false, browsers: [] };
   },
-  connectBrowser: (browser) => nativeOnly("connect_browser", { browser }),
-  disconnectBrowser: (browser) => nativeOnly("disconnect_browser", { browser }),
+  connectBrowser: previewOnly,
+  disconnectBrowser: previewOnly,
   /** With `?devices`, a sample invitation that pairs nothing. */
-  async startInvite(votes, away) {
-    if (native() || !previewHasDevices()) return nativeOnly("start_invite", { votes, away: away ?? false });
+  async startInvite() {
+    if (!previewHasDevices()) return previewOnly();
     return { code: "OSM-PAIR1-PREVIEW-SAMPLE-NOT-AN-INVITATION", expiresAt: Date.now() + 15 * 60_000, qr: PREVIEW_INVITATION_QR };
   },
-  confirmInvite: (accept) => nativeOnly("confirm_invite", { accept }),
+  confirmInvite: previewOnly,
   async cancelInvite() {
-    if (native() || !previewHasDevices()) await nativeOnly("cancel_invite");
+    if (!previewHasDevices()) return previewOnly();
   },
-  joinStart: (code) => nativeOnly("join_start", { code }),
-  joinFinish: (password) => nativeOnly("join_finish", { password: password ?? null }),
-  cancelJoin: () => nativeOnly("cancel_join"),
+  joinStart: previewOnly,
+  joinFinish: previewOnly,
+  cancelJoin: previewOnly,
   // The preview keeps no history but the item as it is now.
   async itemHistory(id) {
-    const invoke = native();
-    if (invoke) return (await invoke("item_history", { id })) as HistoryEntry[];
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry) throw new Error("not_found");
     return previewVersions(entry).map((saved) => saved.version);
   },
   async deletedEntries() {
-    const invoke = native();
-    if (invoke) return (await invoke("deleted_entries")) as DeletedEntry[];
     return previewDeleted.map((entry) => ({ id: entry.id, title: entry.title, kind: entry.kind, username: entry.username ?? "", url: entry.url ?? "", last: entry.revision ?? "preview", heads: ["preview-deletion"], device: "preview", thisDevice: true, deletedAt: previewDeletedAt.get(entry.id) ?? null }));
   },
   async restoreEntry(id, revision, heads) {
-    const invoke = native();
-    if (invoke) return (await invoke("restore_entry", { id, revision, heads })) as VaultEntry;
     const deleted = previewDeleted.find((gone) => gone.id === id);
     const current = deleted ?? previewEntries.find((existing) => existing.id === id);
     if (!current) throw new Error("not_found");
@@ -1383,15 +1198,11 @@ export const bridge: DesktopBridge = {
     return restored;
   },
   async dismissDeletedEntry(id, heads) {
-    const invoke = native();
-    if (invoke) { await invoke("dismiss_deleted_entry", { id, heads }); return; }
     if (!previewDeleted.some((gone) => gone.id === id)) throw new Error("not_found");
     previewDeleted = previewDeleted.filter((gone) => gone.id !== id);
     previewDeletedAt.delete(id);
   },
   async emptyTrash() {
-    const invoke = native();
-    if (invoke) return (await invoke("empty_trash")) as number;
     const count = previewDeleted.length;
     previewDeleted = [];
     previewDeletedAt.clear();
@@ -1399,34 +1210,24 @@ export const bridge: DesktopBridge = {
   },
   // The preview's import is sample data: no file is read.
   async chooseImport(format) {
-    const invoke = native();
-    if (invoke) return (await invoke("choose_import", { format })) as ImportSummary | null;
     previewPendingKdbx = null;
     previewImportChosen = "plain";
     return previewImport;
   },
   async chooseKdbxImport() {
-    const invoke = native();
-    if (invoke) return (await invoke("choose_kdbx_import")) as string | null;
     previewImportChosen = null;
     previewPendingKdbx = { file: "sample-vault.kdbx", keyfile: null };
     return previewPendingKdbx.file;
   },
   async chooseKdbxKeyfile() {
-    const invoke = native();
-    if (invoke) return (await invoke("choose_kdbx_keyfile")) as string | null;
     if (!previewPendingKdbx) throw { code: "no_import", message: "choose a KeePass database first" };
     previewPendingKdbx = { ...previewPendingKdbx, keyfile: "sample.keyx" };
     return previewPendingKdbx.keyfile;
   },
   async clearKdbxKeyfile() {
-    const invoke = native();
-    if (invoke) { await invoke("clear_kdbx_keyfile"); return; }
     if (previewPendingKdbx) previewPendingKdbx = { ...previewPendingKdbx, keyfile: null };
   },
   async unlockKdbxImport(password) {
-    const invoke = native();
-    if (invoke) return (await invoke("unlock_kdbx_import", { password })) as ImportSummary;
     if (!previewPendingKdbx) throw { code: "no_import", message: "choose a KeePass database first" };
     if (!password && !previewPendingKdbx.keyfile) {
       throw { code: "invalid_import", message: "enter the database password or choose a key file" };
@@ -1439,8 +1240,6 @@ export const bridge: DesktopBridge = {
     return previewKdbxSummary;
   },
   async confirmImport() {
-    const invoke = native();
-    if (invoke) return (await invoke("confirm_import")) as number;
     if (!previewImportChosen) throw new Error("no_import");
     const kind = previewImportChosen;
     previewImportChosen = null;
@@ -1459,61 +1258,42 @@ export const bridge: DesktopBridge = {
     return previewImport.items;
   },
   async cancelImport() {
-    const invoke = native();
-    if (invoke) await invoke("cancel_import");
     previewImportChosen = null;
     previewPendingKdbx = null;
   },
   async settings() {
-    const invoke = native();
-    return invoke ? ((await invoke("settings")) as Settings) : previewSettings;
+    return previewSettings;
   },
   async setAutoLock(minutes) {
-    const invoke = native();
-    if (invoke) return (await invoke("set_auto_lock", { minutes })) as Settings;
     previewSettings = { ...previewSettings, autoLockMinutes: minutes };
     return previewSettings;
   },
   async setGenerator(choice) {
-    const invoke = native();
-    if (invoke) return (await invoke("set_generator", { choice })) as Settings;
     previewSettings = { ...previewSettings, generator: choice };
     return previewSettings;
   },
   async setCopyTotpOnFill(enabled) {
-    const invoke = native();
-    if (invoke) return (await invoke("set_copy_totp_on_fill", { enabled })) as Settings;
     previewSettings = { ...previewSettings, copyTotpOnFill: enabled };
     return previewSettings;
   },
   async setCheckUpdatesPeriodically(enabled) {
-    const invoke = native();
-    if (invoke) return (await invoke("set_check_updates_periodically", { enabled })) as Settings;
     previewSettings = { ...previewSettings, checkUpdatesPeriodically: enabled };
     return previewSettings;
   },
   async biometricUnlockStatus() {
-    const invoke = native();
-    if (invoke) return (await invoke("biometric_unlock_status")) as BiometricUnlockStatus;
     return { ...previewBiometric };
   },
   async enableBiometricUnlock(password) {
-    const invoke = native();
-    if (invoke) return (await invoke("enable_biometric_unlock", { password })) as BiometricUnlockStatus;
     if (!previewBiometric.available) throw { code: "biometric_unavailable", message: "biometric unlock is not available on this computer" };
     if (password === "wrong") throw { code: "invalid_credentials", message: "the password or recovery key is invalid" };
     previewBiometric = { ...previewBiometric, enabled: true };
     return { ...previewBiometric };
   },
   async disableBiometricUnlock() {
-    const invoke = native();
-    if (invoke) return (await invoke("disable_biometric_unlock")) as BiometricUnlockStatus;
     previewBiometric = { ...previewBiometric, enabled: false };
     return { ...previewBiometric };
   },
   async unlockWithBiometrics() {
-    const invoke = native();
-    if (invoke) { await invoke("unlock_with_biometrics"); return; }
     if (!previewBiometric.available) throw { code: "biometric_unavailable", message: "biometric unlock is not available on this computer" };
     if (!previewBiometric.enabled) throw { code: "biometric_disabled", message: `${previewBiometric.label ?? "Biometric"} unlock is not enabled for this vault` };
     if (previewAsks("biometric-cancelled")) throw { code: "biometric_cancelled", message: `${previewBiometric.label ?? "Biometric"} was cancelled` };
@@ -1524,12 +1304,9 @@ export const bridge: DesktopBridge = {
     previewUnreadable = false;
   },
   async appVersion() {
-    const invoke = native();
-    return invoke ? String(await invoke("app_version")) : "0.3.0";
+    return "0.3.0";
   },
   async checkForUpdates() {
-    const invoke = native();
-    if (invoke) return (await invoke("check_for_updates")) as UpdateCheck;
     if (previewAsks("update-homebrew")) {
       return {
         current: "0.3.0",
@@ -1656,8 +1433,6 @@ export const bridge: DesktopBridge = {
     };
   },
   async downloadVerifiedUpdate() {
-    const invoke = native();
-    if (invoke) return (await invoke("download_and_verify_update")) as DownloadedUpdate;
     if (previewAsks("update-flatpak")) {
       throw {
         code: "update_check_failed",
@@ -1706,18 +1481,11 @@ export const bridge: DesktopBridge = {
       installCommand: null,
     };
   },
-  async openVerifiedUpdate() {
-    const invoke = native();
-    if (invoke) { await invoke("lock_and_open_verified_update"); return; }
-  },
+  async openVerifiedUpdate() {},
   async copyReleaseUrl(url) {
-    const invoke = native();
-    if (invoke) { await invoke("copy_release_url", { url }); return; }
     await navigator.clipboard?.writeText(url);
   },
   async copyUpdateCommand(kind) {
-    const invoke = native();
-    if (invoke) { await invoke("copy_update_command", { kind }); return; }
     const command = kind === "package_manager"
       ? (previewAsks("update-homebrew")
           ? "brew upgrade --cask open-secret-manager"
@@ -1735,8 +1503,6 @@ export const bridge: DesktopBridge = {
     await navigator.clipboard?.writeText(command);
   },
   async sshAgentStatus() {
-    const invoke = native();
-    if (invoke) return (await invoke("ssh_agent_status")) as SshAgentStatus;
     const enabled = Boolean(previewSettings.sshAgentEnabled);
     const unlockedKeyCount = previewSlots
       .filter((slot) => slot.status === "unlocked")
@@ -1752,43 +1518,29 @@ export const bridge: DesktopBridge = {
     };
   },
   async setSshAgentEnabled(enabled) {
-    const invoke = native();
-    if (invoke) return (await invoke("set_ssh_agent_enabled", { enabled })) as SshAgentStatus;
     previewSettings = { ...previewSettings, sshAgentEnabled: enabled };
     if (!enabled) previewSshSign = null;
     return this.sshAgentStatus();
   },
   async sshSignRequest() {
-    const invoke = native();
-    if (invoke) return (await invoke("ssh_sign_request")) as SshSignAsked | null;
     return previewSshSign ? { ...previewSshSign } : null;
   },
   async approveSshSign(requestId, allowForTenMinutes) {
-    const invoke = native();
-    if (invoke) { await invoke("approve_ssh_sign", { requestId, allowForTenMinutes }); return; }
     if (previewSshSign?.requestId === requestId) previewSshSign = null;
   },
   async denySshSign(requestId) {
-    const invoke = native();
-    if (invoke) { await invoke("deny_ssh_sign", { requestId }); return; }
     if (previewSshSign?.requestId === requestId) previewSshSign = null;
   },
   async copySshAgentConfig() {
-    const invoke = native();
-    if (invoke) { await invoke("copy_ssh_agent_config"); return; }
     const status = await this.sshAgentStatus();
     await navigator.clipboard?.writeText(status.configSnippet);
   },
   async copySshPublicKey(id) {
-    const invoke = native();
-    if (invoke) { await invoke("copy_ssh_public_key", { id }); return; }
     const entry = previewEntries.find((existing) => existing.id === id);
     const pub = entry ? previewDetail(entry).sshKey?.publicKey : null;
     if (pub) await navigator.clipboard?.writeText(pub);
   },
   async generateSshKey(id, _expectedRevision, algorithm: SshKeyAlgorithm, comment: string) {
-    const invoke = native();
-    if (invoke) return (await invoke("generate_ssh_key", { id, expectedRevision: _expectedRevision, algorithm, comment })) as SshKeyUpdateResult;
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry) throw { code: "not_found", message: "item not found" };
     const detail = previewDetail(entry);
@@ -1810,8 +1562,6 @@ export const bridge: DesktopBridge = {
     return { sshKey, revision };
   },
   async importSshKey(id, expectedRevision, comment) {
-    const invoke = native();
-    if (invoke) return (await invoke("import_ssh_key", { id, expectedRevision, comment })) as SshKeyImportResult | null;
     if (previewAsks("ssh-passphrase")) {
       const fileName = "id_ed25519_encrypted";
       previewPendingSshImport = { id, expectedRevision, comment, fileName };
@@ -1821,8 +1571,6 @@ export const bridge: DesktopBridge = {
     return { status: "imported", ...updated };
   },
   async completeSshKeyImport(passphrase) {
-    const invoke = native();
-    if (invoke) return (await invoke("complete_ssh_key_import", { passphrase })) as SshKeyUpdateResult;
     if (!previewPendingSshImport) {
       throw { code: "not_found", message: "no encrypted SSH key is waiting for a passphrase" };
     }
@@ -1834,13 +1582,9 @@ export const bridge: DesktopBridge = {
     return this.generateSshKey(staged.id, staged.expectedRevision, "ed25519", staged.comment?.trim() || "imported@preview");
   },
   async cancelSshKeyImport() {
-    const invoke = native();
-    if (invoke) { await invoke("cancel_ssh_key_import"); return; }
     previewPendingSshImport = null;
   },
   async removeSshKey(id, expectedRevision) {
-    const invoke = native();
-    if (invoke) return String(await invoke("remove_ssh_key", { id, expectedRevision }));
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!entry) throw { code: "not_found", message: "item not found" };
     const detail = previewDetail(entry);
@@ -1851,15 +1595,8 @@ export const bridge: DesktopBridge = {
     syncActivePreviewEntries();
     return revision;
   },
-  async listen(event, handler) {
-    if (isTauri()) return tauriListen(event, (message) => handler(message.payload as never));
-    const listen = (globalThis as TauriGlobal).__TAURI__?.event?.listen;
-    if (!listen) return () => {};
-    return listen(event, (message) => handler(message.payload as never));
-  },
+  listen: (event, handler) => nativeBridge.listen(event, handler),
   async resolveEntry(id, keepRevision, heads) {
-    const invoke = native();
-    if (invoke) { await invoke("resolve_entry", { id, keepRevision, heads }); return; }
     const kept = previewConflict.find((version) => version.revision === keepRevision);
     const entry = previewEntries.find((existing) => existing.id === id);
     if (!kept || !entry?.conflict) throw new Error("preview");
@@ -1867,3 +1604,18 @@ export const bridge: DesktopBridge = {
     previewDetails.delete(id);
   },
 };
+
+/**
+ * Single source of truth: delegate every call to `bridge.native.ts` whenever
+ * the Tauri shell is present, falling back to `previewBridge` only in browser
+ * preview / `test:window`. Production bundles (`vite build --mode native`)
+ * alias `./bridge` directly to `./bridge.native.ts` so this file is excluded.
+ */
+export const bridge: DesktopBridge = new Proxy(previewBridge, {
+  get(target, prop, receiver) {
+    if (hasNativeBridge()) {
+      return Reflect.get(nativeBridge, prop, nativeBridge);
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+});
