@@ -72,7 +72,9 @@ pub use standalone::{
     STANDALONE_MAGIC,
 };
 #[cfg(feature = "sqlite")]
-pub use storage::{PendingFileAttachment, Vault};
+pub use storage::{
+    PendingFileAttachment, Vault, DEFAULT_INGRESS_BATCH_BYTES, DEFAULT_INGRESS_BATCH_ROWS,
+};
 pub use util::{
     generate_passphrase, generate_password, totp_code, totp_code_with_ttl, validate_totp_input,
     TotpCode, PASSPHRASE_SEPARATORS, PASSWORD_DIGITS, PASSWORD_LOOK_ALIKES, PASSWORD_LOWERCASE,
@@ -116,6 +118,8 @@ mod fixture_tests;
 mod hostile_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod hygiene_tests;
+#[cfg(all(test, feature = "sqlite"))]
+mod ingress_batch_tests;
 #[cfg(test)]
 mod kdbx_tests;
 #[cfg(all(test, feature = "sqlite"))]

@@ -84,6 +84,11 @@ const MAX_QUARANTINE_BYTES: i64 = 128 * 1024 * 1024;
 /// Bounds on received revisions awaiting processing.
 const MAX_INGRESS: i64 = 100_000;
 const MAX_INGRESS_BYTES: i64 = 512 * 1024 * 1024;
+/// Default per-batch caps for bounded staged-revision and quarantine processing.
+/// Keeps peak metadata and graph memory O(batch) even when `ingress` approaches
+/// the 100,000-row / 512 MiB cap on constrained mobile devices.
+pub const DEFAULT_INGRESS_BATCH_ROWS: usize = 256;
+pub const DEFAULT_INGRESS_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// `password_*` and `recovery_*` wrap this device's root key (format 6) or
 /// the shared vault key (older formats). Recovery is optional per device;
@@ -3468,34 +3473,81 @@ impl Vault {
     }
 
     /// Applies held revisions whose authors are now authorized and not
-    /// revoked, as-is, in a single topological pass loading one row at a time.
-    /// Call after authorizing devices. A held revision still missing a parent,
-    /// or that fails verification, stays held. Returns how many were applied.
+    /// revoked, as-is, in bounded topological batches loading one ciphertext at
+    /// a time. Call after authorizing devices. A held revision still missing a
+    /// parent, or that fails verification, stays held. Returns how many were
+    /// applied.
     pub fn retry_quarantined(&mut self) -> Result<usize> {
+        self.retry_quarantined_with_batch_limits(
+            DEFAULT_INGRESS_BATCH_ROWS,
+            DEFAULT_INGRESS_BATCH_BYTES,
+        )
+    }
+
+    pub(crate) fn retry_quarantined_with_batch_limits(
+        &mut self,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<usize> {
         self.key()?;
-        let metas = queued_metadata(&self.connection, "quarantine")?;
-        let ordered = kahn_topological_order(metas);
-        let mut blocked: HashSet<String> = HashSet::new();
+        let max_rows = max_rows.max(1);
+        let max_bytes = max_bytes.max(1);
         let mut applied = 0;
-        for meta in ordered {
-            if !self.is_active_author(&meta.author_device_id) {
-                continue;
-            }
-            if !self.epoch_keys.contains_key(&meta.key_epoch)
-                || meta.parents.iter().any(|p| blocked.contains(p))
-            {
-                blocked.insert(meta.revision);
-                continue;
-            }
-            let Some(held) = quarantined_by_id(&self.connection, &meta.revision)? else {
-                continue;
-            };
-            match self.commit_revision(held, None, None) {
-                Ok(_) => applied += 1,
-                Err(error) if error_keeps_hold(&error) => {
-                    blocked.insert(meta.revision);
+        loop {
+            let mut after_rowid = 0_i64;
+            let mut pass_applied = 0_usize;
+            loop {
+                let batch = queued_metadata_batch(
+                    &self.connection,
+                    "quarantine",
+                    after_rowid,
+                    max_rows,
+                    max_bytes,
+                )?;
+                if batch.rows.is_empty() {
+                    break;
                 }
-                Err(error) => return Err(error),
+                let has_more = batch.has_more;
+                after_rowid = batch.last_rowid;
+                let ordered = kahn_topological_order(batch.rows);
+                let mut blocked: HashSet<String> = HashSet::new();
+                for meta in ordered {
+                    if !self.is_active_author(&meta.author_device_id) {
+                        continue;
+                    }
+                    if !self.epoch_keys.contains_key(&meta.key_epoch)
+                        || meta.parents.iter().any(|p| blocked.contains(p))
+                    {
+                        blocked.insert(meta.revision);
+                        continue;
+                    }
+                    let Some(held) = quarantined_by_id(&self.connection, &meta.revision)? else {
+                        continue;
+                    };
+                    let before_held = table_count(&self.connection, "quarantine")?;
+                    match self.commit_revision(held, None, None) {
+                        Ok(_) => {
+                            // `commit_revision` may also release vouched ancestors from
+                            // `quarantine` in the same transaction; count every promoted row so
+                            // batched processing reports the exact same applied count as a single
+                            // topological pass.
+                            let after_held = table_count(&self.connection, "quarantine")?;
+                            let released = before_held.saturating_sub(after_held).max(1);
+                            applied += released;
+                            pass_applied += released;
+                        }
+                        Err(error) if error_keeps_hold(&error) => {
+                            blocked.insert(meta.revision);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                if !has_more {
+                    break;
+                }
+            }
+            if pass_applied == 0 {
+                break;
             }
         }
         Ok(applied)
@@ -5963,19 +6015,122 @@ impl Vault {
         Ok(missing.into_iter().collect())
     }
 
-    /// Verifies and applies staged revisions in topological order (breaking
-    /// ties by arrival order), loading one ciphertext at a time. Each accepted
-    /// or quarantined revision leaves the queue in the same transaction that
-    /// stores it. A revision that fails verification is discarded; one still
-    /// missing a parent or epoch key stays staged. Storage failures stop
-    /// processing and leave the queue and the vault as they were for that
-    /// revision.
+    /// Number of staged revisions currently waiting in `ingress` in O(1) RAM.
+    /// Works while locked.
+    pub fn staged_revision_count(&self) -> Result<usize> {
+        table_count(&self.connection, "ingress")
+    }
+
+    /// Verifies and applies staged revisions in bounded topological batches
+    /// (breaking ties by arrival order), loading one ciphertext at a time and
+    /// keeping metadata memory O(batch) even near the 100,000-row / 512 MiB
+    /// ingress ceiling. Each accepted or quarantined revision leaves the queue
+    /// in the same atomic SQLite transaction that stores it. A revision that
+    /// fails verification is discarded; one still missing a parent or epoch key
+    /// stays staged. Storage failures stop processing immediately and leave the
+    /// queue and the vault consistent for that revision.
     pub fn process_staged(&mut self) -> Result<IngressReport> {
+        self.process_staged_with_batch_limits(
+            DEFAULT_INGRESS_BATCH_ROWS,
+            DEFAULT_INGRESS_BATCH_BYTES,
+        )
+    }
+
+    /// Processes at most one productive bounded batch of staged revisions
+    /// (capped at `max_rows` rows and `max_bytes` of ciphertext, always
+    /// admitting at least one row when non-empty) and returns the incremental
+    /// [`IngressReport`] with the remaining `pending` count.
+    ///
+    /// If early rows are blocked on parents arriving later in `ingress`, the
+    /// scan advances window-by-window in O(`max_rows`) RAM until a window makes
+    /// progress or the queue ends, so calling `process_staged_batch` in a loop
+    /// always converges to the exact same state as [`Vault::process_staged`].
+    pub fn process_staged_batch(
+        &mut self,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<IngressReport> {
         self.key()?;
+        let max_rows = max_rows.max(1);
+        let max_bytes = max_bytes.max(1);
         let mut report = IngressReport::default();
-        let metas = queued_metadata(&self.connection, "ingress")?;
+        let mut after_rowid = 0_i64;
+        loop {
+            let batch = queued_metadata_batch(
+                &self.connection,
+                "ingress",
+                after_rowid,
+                max_rows,
+                max_bytes,
+            )?;
+            if batch.rows.is_empty() {
+                break;
+            }
+            let has_more = batch.has_more;
+            after_rowid = batch.last_rowid;
+            let before = report.applied + report.quarantined + report.rejected;
+            let _ = self.process_staged_window(batch.rows, &mut report)?;
+            let after = report.applied + report.quarantined + report.rejected;
+            if after > before || !has_more {
+                break;
+            }
+        }
+        report.pending = self.staged_revision_count()?;
+        if report.applied > 0 {
+            let _ = self.gc_attachments();
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn process_staged_with_batch_limits(
+        &mut self,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<IngressReport> {
+        self.key()?;
+        let max_rows = max_rows.max(1);
+        let max_bytes = max_bytes.max(1);
+        let mut report = IngressReport::default();
+        loop {
+            let mut after_rowid = 0_i64;
+            let mut pass_unblocking = 0_usize;
+            loop {
+                let batch = queued_metadata_batch(
+                    &self.connection,
+                    "ingress",
+                    after_rowid,
+                    max_rows,
+                    max_bytes,
+                )?;
+                if batch.rows.is_empty() {
+                    break;
+                }
+                let has_more = batch.has_more;
+                after_rowid = batch.last_rowid;
+                pass_unblocking += self.process_staged_window(batch.rows, &mut report)?;
+                if !has_more {
+                    break;
+                }
+            }
+            if pass_unblocking == 0 || self.staged_revision_count()? == 0 {
+                break;
+            }
+        }
+        report.pending = self.staged_revision_count()?;
+        if report.applied > 0 {
+            let _ = self.gc_attachments();
+        }
+        Ok(report)
+    }
+
+    fn process_staged_window(
+        &mut self,
+        metas: Vec<QueuedMeta>,
+        report: &mut IngressReport,
+    ) -> Result<usize> {
         let ordered = kahn_topological_order(metas);
         let mut blocked: HashSet<String> = HashSet::new();
+        let mut unblocking_progress = 0_usize;
         for meta in ordered {
             if self.is_active_author(&meta.author_device_id)
                 && (!self.epoch_keys.contains_key(&meta.key_epoch)
@@ -5989,8 +6144,14 @@ impl Vault {
             };
             let id = revision.revision_id();
             match self.apply_encrypted_revision(revision) {
-                Ok(_) => report.applied += 1,
-                Err(Error::Quarantined) => report.quarantined += 1,
+                Ok(_) => {
+                    report.applied += 1;
+                    unblocking_progress += 1;
+                }
+                Err(Error::Quarantined) => {
+                    report.quarantined += 1;
+                    unblocking_progress += 1;
+                }
                 // Wait for the parent, or for this device to receive the epoch's key.
                 Err(Error::MissingParent | Error::MissingEpochKey) => {
                     blocked.insert(id);
@@ -6004,11 +6165,7 @@ impl Vault {
                 Err(error) => return Err(error),
             }
         }
-        report.pending = self.staged_revision_ids()?.len();
-        if report.applied > 0 {
-            let _ = self.gc_attachments();
-        }
-        Ok(report)
+        Ok(unblocking_progress)
     }
 
     // ------------------------------------------------------------------------
@@ -6771,30 +6928,77 @@ fn is_rejection(error: &Error) -> bool {
     )
 }
 
-fn queued_metadata(connection: &Connection, table: &str) -> Result<Vec<QueuedMeta>> {
+fn table_count(connection: &Connection, table: &str) -> Result<usize> {
     debug_assert!(matches!(table, "ingress" | "quarantine"));
+    let count: i64 = connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })?;
+    Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX))
+}
+
+struct QueuedBatch {
+    rows: Vec<QueuedMeta>,
+    last_rowid: i64,
+    has_more: bool,
+}
+
+/// Loads one bounded window of queued revision metadata after `after_rowid`
+/// in arrival order (`rowid ASC`), stopping once `max_rows` or `max_bytes`
+/// of ciphertext would be exceeded (always admitting at least one row when
+/// any exist so a single large revision up to 16 MiB still makes progress).
+fn queued_metadata_batch(
+    connection: &Connection,
+    table: &str,
+    after_rowid: i64,
+    max_rows: usize,
+    max_bytes: usize,
+) -> Result<QueuedBatch> {
+    debug_assert!(matches!(table, "ingress" | "quarantine"));
+    let row_cap = max_rows.max(1);
+    let byte_cap = max_bytes.max(1);
+    let query_limit = i64::try_from(row_cap).unwrap_or(i64::MAX).saturating_add(1);
     let mut statement = connection.prepare(&format!(
-        "SELECT revision, parents, author_device_id, key_epoch FROM {table} ORDER BY rowid"
+        "SELECT rowid, revision, parents, author_device_id, key_epoch, length(ciphertext) \
+         FROM {table} WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2"
     ))?;
-    let mut rows = statement.query([])?;
-    let mut metas = Vec::new();
-    while let Some(row) = rows.next()? {
-        let revision: String = row.get(0)?;
-        let raw_parents: String = row.get(1)?;
-        let author_raw: Vec<u8> = row.get(2)?;
-        let epoch_raw: i64 = row.get(3)?;
+    let mut cursor = statement.query(rusqlite::params![after_rowid, query_limit])?;
+    let mut rows = Vec::new();
+    let mut last_rowid = after_rowid;
+    let mut total_bytes = 0_usize;
+    let mut has_more = false;
+    while let Some(row) = cursor.next()? {
+        if rows.len() >= row_cap {
+            has_more = true;
+            break;
+        }
+        let rowid: i64 = row.get(0)?;
+        let ciphertext_len = usize::try_from(row.get::<_, i64>(5)?).unwrap_or(usize::MAX);
+        if !rows.is_empty() && total_bytes.saturating_add(ciphertext_len) > byte_cap {
+            has_more = true;
+            break;
+        }
+        let revision: String = row.get(1)?;
+        let raw_parents: String = row.get(2)?;
+        let author_raw: Vec<u8> = row.get(3)?;
+        let epoch_raw: i64 = row.get(4)?;
         let parents = split_parents(&raw_parents).ok_or(Error::Crypto)?;
         let author_device_id =
             <[u8; DEVICE_ID_LEN]>::try_from(author_raw.as_slice()).map_err(|_| Error::Crypto)?;
         let key_epoch = u64::try_from(epoch_raw).map_err(|_| Error::Crypto)?;
-        metas.push(QueuedMeta {
+        total_bytes = total_bytes.saturating_add(ciphertext_len);
+        last_rowid = rowid;
+        rows.push(QueuedMeta {
             revision,
             parents,
             author_device_id,
             key_epoch,
         });
     }
-    Ok(metas)
+    Ok(QueuedBatch {
+        rows,
+        last_rowid,
+        has_more,
+    })
 }
 
 /// What a restore refuses before it writes anything: more than it takes

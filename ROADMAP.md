@@ -55,9 +55,8 @@ surface. The project explicitly does **not** intend to:
    and 15-target `libFuzzer` with PR/push 3-shard ASan corpus regression replay
    and twice-weekly 120s/target sharded fuzzing in `.github/workflows/fuzz.yml`
    are all live), keep dependencies current (`cargo audit --deny warnings`,
-   Dependabot), expand script tests & contributor DX (#50, #65, #66), and
-   coordinate workspace-wide major upgrades (`rusqlite`, `ed25519-dalek`/`sha2`,
-   Gradle verification metadata; #62).
+   Dependabot, workspace-wide RustCrypto/`rusqlite` upgrades shipped in #62),
+   and expand script tests & contributor DX (#50, #65, #66).
 4. **Physical-device verification & iOS parity (#61):** Verify live interactive
    Windows Hello, session sleep/lock, and Named Pipe SSH Agent on a physical
    Windows desktop, live Touch ID on a packaged macOS `.app`, physical Linux
@@ -73,8 +72,9 @@ surface. The project explicitly does **not** intend to:
    (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.6.0/`); reopen
    F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
    paused for F-Droid's 3-month active development rule) after `2026-12-30`
-   with `0.7.0+`; and expand Linux packaging alongside the shipped `.deb` and
-   `.AppImage` (Flatpak #54, community AUR & NixOS templates #60). Homebrew
+   with `0.7.0+`; and expand Linux packaging alongside the shipped `.deb`,
+   `.AppImage`, and minimal-permission Flatpak manifest/AppStream package (#54)
+   with community AUR & NixOS templates (#60). Homebrew
    Cask (`0.6.0`) and Browser Extension (`0.3.1` on Chrome Web Store and
    Firefox Add-ons) are already live.
 
@@ -105,14 +105,13 @@ surface. The project explicitly does **not** intend to:
    cryptographically isolated multi-vault workspaces with simultaneous unlock
    ([ADR-0005](docs/adr/0005-multi-vault-workspaces.md)), opt-in HIBP
    k-Anonymity breached password checks, opt-in Native SSH Agent
-   ([ADR-0006](docs/adr/0006-native-ssh-agent.md)), and existing `.osmbackup`
-   (v4/v5) integrity verification are implemented across core, desktop, and
-   mobile (`osm-mobile`, Android, and iOS; public SSH key display on mobile and
-   Track 2 extension) while preserving zero-plaintext UI, write-only secrets,
-   vault-agnostic browser messaging, and Raft membership invariants in
-   [`docs/threat-model.md`](docs/threat-model.md). Scoped next tracks live in
-   GitHub Issues: Desktop SSH keys filter (#49), Unicode/RTL/BOM import-export
-   edge tests (#52), passphrase-protected OpenSSH `bcrypt-pbkdf` key import
-   (#55), encrypted KeePass `.kdbx` direct import (#57), mobile `.osmbackup` v5
-   export & offline verify UI (#58), read-only `osm-cli` (#59), and 512 MiB
-   streaming backup/ingress stress tests (#63).
+   ([ADR-0006](docs/adr/0006-native-ssh-agent.md), including Desktop SSH keys
+   filter #49 and passphrase-protected OpenSSH `bcrypt-pbkdf` key import #55),
+   direct encrypted KeePass `.kdbx` import (#57), `.osmbackup` (v4/v5) export
+   and offline integrity verification across Desktop, Android, and iOS (#58),
+   and bounded batched ingress processing with opt-in 512 MiB backup/ingress
+   stress tests (#63) are implemented while preserving zero-plaintext UI,
+   write-only secrets, vault-agnostic browser messaging, and Raft membership
+   invariants in [`docs/threat-model.md`](docs/threat-model.md). Scoped next
+   tracks live in GitHub Issues: Unicode/RTL/BOM import-export edge tests (#52)
+   and read-only `osm-cli` (#59).
