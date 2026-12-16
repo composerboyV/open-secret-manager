@@ -15,16 +15,17 @@ else.
   through a relay you run yourself. A relay passes the encrypted connection
   along and can read nothing of it.
 - **Opt-in verified update checks.** Neither the desktop app nor the Android
-  app checks for updates on its own by default. Pressing **Check for updates**
-  in Settings—or explicitly turning on the optional (default OFF) 24-hour check
-  in Settings—contacts GitHub's releases API over HTTPS with no account or
-  telemetry identifiers to compare the latest release tag (`desktop-vX.Y.Z` or
-  `android-vX.Y.Z`) and verify its 2-of-2 proofs (`release-manifest.json`
-  offline hybrid Ed25519 + ML-DSA-65 signature and Sigstore SLSA v1/Rekor bundle). Nothing is ever
-  downloaded or installed automatically; on desktop, verified downloads happen
-  only on explicit click and the vault locks before opening the installer. On
-  Android, turning on periodic checks operates independently of F-Droid and
-  never downloads or installs APKs inside the app.
+  or iOS apps check for updates on their own by default. Pressing **Check for
+  updates** in Settings—or explicitly turning on the optional (default OFF)
+  24-hour check in Settings—contacts GitHub's releases API over HTTPS with no
+  account or telemetry identifiers to compare the latest release tag
+  (`desktop-vX.Y.Z` or `android-vX.Y.Z`) and verify its 2-of-2 proofs
+  (`release-manifest.json` offline hybrid Ed25519 + ML-DSA-65 signature and
+  Sigstore SLSA v1/Rekor bundle). Nothing is ever downloaded or installed
+  automatically; on desktop, verified downloads happen only on explicit click
+  and the vault locks before opening the installer. On Android and iOS,
+  turning on periodic checks operates independently of F-Droid and never
+  downloads or installs packages inside the app.
 - **Opt-in breached password checks (HIBP k-Anonymity).** No app ever checks
   passwords against external breach databases on its own or in the background.
   Only when you explicitly click **Check for breached passwords** and confirm
@@ -39,15 +40,32 @@ else.
 
 ## The browser extension
 
-The extension (for Chromium-based browsers and Firefox) only passes
-requests between the page you are on and the Open Secret Manager desktop
-app on the same computer, through the browser's native messaging. It makes
-no network requests, keeps no data of its own, and never receives a list of
-what your vault holds.
+The extension (for Chromium-based browsers and Firefox) supports three
+explicitly chosen modes ([ADR 0002](docs/adr/0002-browser-extension-without-desktop.md)):
+
+- **Desktop app mode (recommended default):** the extension only passes
+  requests between the page you are on and the Open Secret Manager desktop
+  app on the same computer through the browser's native messaging. It makes
+  no network requests, keeps no vault data of its own, and never receives a
+  list of what your vault holds.
+- **Phone-backed remote fill (opt-in, Track 1):** when paired with your
+  Android or iOS phone, the extension connects only to the owner-run
+  `osm-relay` WebSocket URL you configure (`wss://…`) using pinned hybrid
+  post-quantum mTLS 1.3 (`X25519MLKEM768`). It stores only its pairing
+  identity and relay address in `chrome.storage.local`; approvals and your
+  vault remain on your phone.
+- **Standalone WASM vault (opt-in, Track 2):** if you explicitly enable
+  standalone mode after acknowledging its browser-storage disclosure, the
+  extension stores an encrypted vault in `chrome.storage.local` (unlocked on
+  demand with zero standing key in memory) and syncs only while unlocked
+  through the owner-run `osm-relay` WebSocket URL you configure.
+
+Across all modes:
 
 - When you press its button (or its keyboard shortcut), it reads the
-  address of that tab and its login or card fields, asks the desktop app,
-  and fills only what you choose there, into that page.
+  address of that tab and its login, card, or identity fields, asks your
+  chosen vault host (desktop app, paired phone, or unlocked standalone
+  popup), and fills only what you choose there, into that page.
 - If you turn on the option for passkeys and payment frames, the browser
   asks you to let it read and change https pages; it then puts a small
   script into each page, so that a site's request for a passkey goes to the
