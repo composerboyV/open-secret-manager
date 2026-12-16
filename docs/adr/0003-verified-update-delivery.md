@@ -1,6 +1,6 @@
 # Opt-in 2-of-2 verified update delivery without silent self-patching
 
-Status: accepted and M1–M4 implemented (production offline Ed25519 keys pending owner keygen ceremony), 2026-12-12.
+Status: accepted and implemented (M1–M4; production offline hybrid Ed25519 + ML-DSA-65 release keys pinned in `crates/update-verify/src/trust_root.rs` and used since Desktop 0.6.0 / Android 0.7.0), 2026-12-16.
 
 ## Context
 

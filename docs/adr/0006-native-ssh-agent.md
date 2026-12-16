@@ -1,6 +1,6 @@
 # Native SSH Agent without plaintext key export
 
-Status: accepted (implementing), 2026-12-15.
+Status: accepted and implemented across `vault-core` (including passphrase-protected OpenSSH key import via #55), Desktop SSH Agent, and Mobile/Extension public key display, 2026-12-16.
 
 ## Context
 
@@ -21,7 +21,7 @@ Supporting SSH keys and a native SSH Agent directly inside Open Secret Manager D
    - Support **`ssh-ed25519`** (`ed25519-dalek`, already pinned) and **`ecdsa-sha2-nistp256`** (`p256`, already pinned) with **zero new external dependencies** and `#![forbid(unsafe_code)]`.
    - Store the key in an optional field `ssh_key: Option<SshKey>` on `Item` (`#[serde(default, skip_serializing_if = "Option::is_none")]`, typically on `ItemKind::SecureNote` or `ItemKind::Login`). Items without an SSH key serialize byte-identically to earlier builds, and earlier builds (`0.5.0`/`0.6.0`) preserve `ssh_key` intact inside `Item::unknown_fields` on sync and edit.
    - `SshKey` stores algorithm, raw private key bytes (zeroized on `Drop`, redacted in `Debug`, never sent to WebView JS or mobile UI), canonical SSH wire public key blob, `SHA256:...` fingerprint, comment, and creation timestamp.
-   - Support **generating** fresh Ed25519 / ECDSA-P256 keys inside Rust and **importing** unencrypted `openssh-key-v1` PEM files or PKCS#8 P-256/Ed25519 keys. Passphrase-protected OpenSSH keys fail closed with an actionable message directing the owner to strip the passphrase locally first (`ssh-keygen -p`) or generate a fresh key inside OSM (avoiding hand-rolled Blowfish/bcrypt or new dependencies).
+   - Support **generating** fresh Ed25519 / ECDSA-P256 keys inside Rust and **importing** `openssh-key-v1` PEM files (unencrypted, plus passphrase-protected keys added in #55 via `crates/vault-core/src/ssh_kdf.rs`) or PKCS#8 P-256/Ed25519 keys.
 
 2. **Opt-in Desktop SSH Agent server and local IPC security (`apps/desktop/src-tauri/src/ssh_agent.rs`).**
    - **Default OFF:** Disabled by default in Settings (`ssh_agent_enabled: false` in `settings.json`, omitted when `false` to preserve frozen `settings.json` fixtures). No extra socket or named pipe exists unless the owner turns it on.

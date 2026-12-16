@@ -30,14 +30,21 @@ filled.
 
 ## What it can and cannot do
 
-Its permissions are `activeTab`, `scripting`, `nativeMessaging`, and
-`storage`, and access to all sites only if you turn it on (below). Without
-that, it has no access to a page until you press the button on that page,
-and then only to that tab. It runs nothing in pages otherwise, keeps only
-when it last paused a site's passkey requests, for the browser session,
-and shows nothing inside a page. It never receives a list of what your vault
-holds: the app shows the choices, and sends back only the one login you
-picked.
+In its recommended default **Desktop mode**, its permissions are `activeTab`,
+`scripting`, `nativeMessaging`, and `storage`, and access to all sites only
+if you turn it on (below). Without that, it has no access to a page until
+you press the button on that page, and then only to that tab. It runs
+nothing in pages otherwise, keeps only when it last paused a site's passkey
+requests for the browser session, and shows nothing inside a page. It never
+receives a list of what your vault holds: the app shows the choices, and
+sends back only the one login you picked.
+
+The extension also supports two opt-in desktop-free modes over an owner-run
+`osm-relay` WebSocket endpoint (Track 1 phone-backed remote fill, and
+Track 2 opt-in standalone WASM vault); see
+[ADR 0002](../../docs/adr/0002-browser-extension-without-desktop.md) and
+[PRIVACY.md](../../PRIVACY.md) for their exact storage and security
+boundaries.
 
 ## Passkeys, and a payment provider's frames
 
@@ -53,9 +60,11 @@ not there. The access also lets a press fill a card's number into a
 payment provider's frame, which is another site. With the switch off,
 nothing of the extension runs in pages. Firefox 128 or later is needed.
 
-It does not save logins or cards, fill on its own, or fill one-time codes,
-and it fills a login only into the page itself, never into a frame. A
-login is offered only for the exact origin of its stored address; see [the format contract](../../docs/formats.md#implemented-fill-protocol-phase-5-stop-1).
+It never fills silently on its own, and it fills a login only into the page
+itself, never into a frame. Login fill, sign-up/change-password generation,
+explicit save-login capture, card/identity fill, and optional TOTP copying
+all wait for your confirmation in the vault host. A login is offered only
+for the exact origin of its stored address; see [the format contract](../../docs/formats.md#implemented-fill-protocol-phase-5-stop-1).
 
 ## Installing
 
@@ -72,10 +81,11 @@ until it is connected again.
 
 On Windows the desktop app tells Chrome, Edge, Brave, Chromium and Firefox
 where the host is through a value under the current user's registry key
-rather than a file in a folder. That path is built and tested on GitHub's
-Windows machine, with a stand-in for the browser; the desktop app itself is
-not released for Windows, and the extension has not been tried with a real
-browser there.
+rather than a file in a folder. Windows desktop installers are published in
+GitHub Releases (see the root [README](../../README.md#getting-it)), though
+the native-messaging bridge has so far been exercised mainly on GitHub's
+Windows CI runners with a stand-in browser rather than broad physical
+Windows browser testing.
 
 ## Building and loading
 
