@@ -2151,8 +2151,14 @@ impl Vault {
         self.write_item(item, Vec::new(), false, LocalWrite::Create)
     }
 
-    /// Commits an import as one SQLite transaction after validating every item.
-    pub(crate) fn put_items_atomic(&mut self, items: Vec<Item>) -> Result<Vec<RevisionInfo>> {
+    /// Commits an import as one SQLite transaction after validating every item
+    /// and atomically staging any decrypted import attachments as encrypted
+    /// `.osmblob` files (cleaning up all newly written blobs if anything fails).
+    pub(crate) fn put_items_atomic(
+        &mut self,
+        mut items: Vec<Item>,
+        staged_attachments: Vec<crate::model::StagedImportAttachment>,
+    ) -> Result<Vec<RevisionInfo>> {
         self.key()?;
         let saved = now();
         let mut ids = BTreeSet::new();
@@ -2168,40 +2174,104 @@ impl Vault {
             }
         }
 
-        let sealed = {
-            let signer = self.signer()?;
-            items
-                .iter()
-                .map(|item| {
-                    let plaintext = version_plaintext(Some(item), Some(saved))?;
-                    signer.seal(&item.id, Vec::new(), false, &plaintext)
-                })
-                .collect::<Result<Vec<_>>>()?
-        };
-        let (seal_key, seal_vault) = (self.key()?.clone(), self.header.vault_id);
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut revisions = Vec::with_capacity(sealed.len());
-        for revision in sealed {
-            let revision_id = revision.revision_id();
-            insert_revision(&transaction, "revisions", &revision, &revision_id)?;
-            transaction.execute(
-                "INSERT INTO heads(revision,item_id,tombstone) VALUES(?,?,0)",
-                params![revision_id, revision.item_id],
-            )?;
-            revisions.push(RevisionInfo {
-                item_id: revision.item_id,
-                revision: revision_id,
-                parents: Vec::new(),
-            });
+        let mut written_blob_ids: Vec<String> = Vec::new();
+        if !staged_attachments.is_empty() {
+            let _ = self.gc_attachments();
+            let store = self.blob_store();
+            for staged in staged_attachments {
+                if staged.item_index >= items.len() {
+                    for id in &written_blob_ids {
+                        let _ = store.remove_blob(id);
+                    }
+                    return Err(Error::InvalidImport(
+                        "invalid staged attachment reference".into(),
+                    ));
+                }
+                match store.write_encrypted_from_reader(
+                    &self.header.vault_id,
+                    &staged.filename,
+                    None,
+                    staged.data.len() as u64,
+                    saved,
+                    std::io::Cursor::new(staged.data.as_slice()),
+                ) {
+                    Ok(desc) => {
+                        written_blob_ids.push(desc.id.clone());
+                        items[staged.item_index].attachments.push(desc);
+                    }
+                    Err(err) => {
+                        for id in &written_blob_ids {
+                            let _ = store.remove_blob(id);
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            // Re-validate items that received attachments before sealing.
+            for item in &items {
+                if !item.attachments.is_empty() {
+                    if let Err(err) = (|| -> Result<()> {
+                        item.validate()?;
+                        attachment::check_written(item, &[])?;
+                        if version_plaintext(Some(item), Some(saved))?.len() > MAX_ITEM_BYTES {
+                            return Err(Error::InvalidItem("serialized item is too large".into()));
+                        }
+                        Ok(())
+                    })() {
+                        let store = self.blob_store();
+                        for id in &written_blob_ids {
+                            let _ = store.remove_blob(id);
+                        }
+                        return Err(err);
+                    }
+                }
+            }
         }
-        let broken = reseal(&transaction, &seal_key, &seal_vault)?;
-        transaction.commit()?;
-        if broken {
-            self.header.rows_changed = true;
+
+        let result = (|| -> Result<Vec<RevisionInfo>> {
+            let sealed = {
+                let signer = self.signer()?;
+                items
+                    .iter()
+                    .map(|item| {
+                        let plaintext = version_plaintext(Some(item), Some(saved))?;
+                        signer.seal(&item.id, Vec::new(), false, &plaintext)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            let (seal_key, seal_vault) = (self.key()?.clone(), self.header.vault_id);
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut revisions = Vec::with_capacity(sealed.len());
+            for revision in sealed {
+                let revision_id = revision.revision_id();
+                insert_revision(&transaction, "revisions", &revision, &revision_id)?;
+                transaction.execute(
+                    "INSERT INTO heads(revision,item_id,tombstone) VALUES(?,?,0)",
+                    params![revision_id, revision.item_id],
+                )?;
+                revisions.push(RevisionInfo {
+                    item_id: revision.item_id,
+                    revision: revision_id,
+                    parents: Vec::new(),
+                });
+            }
+            let broken = reseal(&transaction, &seal_key, &seal_vault)?;
+            transaction.commit()?;
+            if broken {
+                self.header.rows_changed = true;
+            }
+            Ok(revisions)
+        })();
+
+        if result.is_err() && !written_blob_ids.is_empty() {
+            let store = self.blob_store();
+            for id in &written_blob_ids {
+                let _ = store.remove_blob(id);
+            }
         }
-        Ok(revisions)
+        result
     }
 
     /// Starts a new trust domain from what this vault shows now, for when

@@ -3663,6 +3663,7 @@ mod tests {
             items: vec![Item::new("X")],
             warnings: Vec::new(),
             confirmation_id: [0u8; 16],
+            attachments: Vec::new(),
         };
         assert!(matches!(
             dev_a.confirm_import(invalid_preview, 300),
@@ -3673,6 +3674,7 @@ mod tests {
             items: vec![dup_item.clone(), dup_item],
             warnings: Vec::new(),
             confirmation_id: [1u8; 16],
+            attachments: Vec::new(),
         };
         assert!(matches!(
             dev_a.confirm_import(dup_preview, 300),

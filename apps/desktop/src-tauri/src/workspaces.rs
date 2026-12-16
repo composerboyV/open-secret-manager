@@ -43,6 +43,9 @@ pub(crate) struct VaultSlot {
     pub(crate) pending_attachments: attachments::PendingAttachments,
     /// What an export the owner chose would add, until confirmed or dropped.
     pub(crate) import: Mutex<Option<osm_vault_core::ImportPreview>>,
+    /// Encrypted `.kdbx` file (and optional keyfile) staged in Rust RAM awaiting
+    /// decryption into [`Self::import`]; cleared immediately on lock or cancel.
+    pub(crate) pending_kdbx: Mutex<Option<crate::import::PendingKdbx>>,
     /// What this computer last saw this slot's vault file hold.
     pub(crate) rows_seen: rows_seen::Checkpoint,
     /// Rate limit and session cache for `password_health` on this slot.
@@ -71,6 +74,7 @@ impl VaultSlot {
             chosen_backup: std::sync::Mutex::new(None),
             pending_attachments: attachments::PendingAttachments::default(),
             import: Mutex::new(None),
+            pending_kdbx: Mutex::new(None),
             rows_seen: rows_seen::Checkpoint::new(rows_seen_store),
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
             biometric,
@@ -95,6 +99,7 @@ impl VaultSlot {
             chosen_backup: std::sync::Mutex::new(None),
             pending_attachments: attachments::PendingAttachments::default(),
             import: Mutex::new(None),
+            pending_kdbx: Mutex::new(None),
             rows_seen,
             health_budget: std::sync::Mutex::new(HealthBudget::default()),
             biometric,
@@ -120,6 +125,7 @@ impl VaultSlot {
             }
             let archive = self.archive.lock().await.take();
             self.import.lock().await.take();
+            self.pending_kdbx.lock().await.take();
             unlocked || archive.is_some()
         };
         // Drop `vault`/`archive`/`import` locks before cancelling pairing so we

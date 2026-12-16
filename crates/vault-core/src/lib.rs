@@ -12,6 +12,8 @@ mod export;
 pub mod health;
 pub mod identity;
 mod import;
+pub mod kdbx;
+mod kdbx_xml;
 mod model;
 pub mod passkey;
 #[cfg(feature = "sqlite")]
@@ -38,6 +40,10 @@ pub use crypto::{epoch_key_check, RecoveryKey, LOCAL_SEAL_MAGIC};
 pub use error::{Error, Result};
 pub use export::{export_fido_cxf_bytes, CxfExportOptions, CxfExportSummary};
 pub use import::preview_import;
+pub use kdbx::{
+    is_kdbx_bytes, preview_kdbx_import, preview_kdbx_import_with_limits, KdbxLimits,
+    MAX_KDBX_BYTES, MAX_KDBX_DECOMPRESSED_BYTES, MAX_KEYFILE_BYTES,
+};
 pub use model::{
     normalize_tags, BackupCheck, BackupVerification, DeletedItem, FillCredentials, ForkReport,
     HistoryVersion, ImportFormat, ImportPreview, ImportWarning, IngressReport, Item, ItemKind,
@@ -96,7 +102,7 @@ impl Vault {
         if preview.confirmation_id == [0; 16] {
             return Err(Error::InvalidImport("invalid confirmation".into()));
         }
-        self.put_items_atomic(preview.items)
+        self.put_items_atomic(preview.items, preview.attachments)
     }
 }
 
@@ -110,6 +116,8 @@ mod fixture_tests;
 mod hostile_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod hygiene_tests;
+#[cfg(test)]
+mod kdbx_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod passkey_tests;
 #[cfg(test)]

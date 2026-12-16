@@ -4018,6 +4018,7 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.4",
  "hmac 0.12.1",
+ "miniz_oxide 0.9.1",
  "osm-origin",
  "p256",
  "poly1305",

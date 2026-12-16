@@ -791,6 +791,15 @@ export const KO_MESSAGES = {
   "Only this device's password changes: your other devices keep their own, and the recovery key and backups open the vault as before.": "이 기기의 비밀번호만 변경됩니다. 다른 기기는 각자의 비밀번호를 유지하며 복구 키와 백업도 기존대로 작동합니다.",
 
   // Import & Export
+  "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)": "암호화된 KDBX 3.1 / 4 데이터베이스 (평문 CSV 내보내기 불필요)",
+  "Decrypt {file} directly in native memory without exporting a plaintext CSV. Your database password is never stored.": "평문 CSV를 내보내지 않고 네이티브 메모리에서 {file}을(를) 직접 복호화합니다. 데이터베이스 비밀번호는 보관되지 않습니다.",
+  "KeePass database password": "KeePass 데이터베이스 비밀번호",
+  "Database password (optional if using key file)": "데이터베이스 비밀번호 (키 파일만 사용하는 경우 비워 둘 수 있음)",
+  "Key file (optional)": "키 파일 (선택)",
+  "Choose key file…": "키 파일 선택…",
+  "Decrypt & preview": "복호화 후 미리 보기",
+  "Your .kdbx database stays encrypted and untouched on disk. Nothing is added until you confirm.": "원본 .kdbx 데이터베이스는 디스크에 암호화된 채로 변경되지 않습니다. 확인하기 전까지 아무것도 추가되지 않습니다.",
+  "Could not decrypt that KeePass database": "KeePass 데이터베이스를 복호화할 수 없습니다",
   "An unencrypted JSON export": "암호화되지 않은 JSON 내보내기",
   "Unencrypted JSON export (data.json)": "암호화되지 않은 JSON 내보내기 (data.json)",
   "Logins, cards, identities, and notes as CSV": "CSV로 내보낸 로그인, 카드, 신원 정보 및 메모",

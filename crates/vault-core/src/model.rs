@@ -697,10 +697,21 @@ pub struct ImportWarning {
     pub message: String,
 }
 
+/// Decrypted attachment bytes staged in memory for a confirmed import
+/// (for example from a KeePass `.kdbx` database); zeroized on drop and never
+/// written to disk until the owner confirms the import.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+pub(crate) struct StagedImportAttachment {
+    pub(crate) item_index: usize,
+    pub(crate) filename: String,
+    pub(crate) data: zeroize::Zeroizing<Vec<u8>>,
+}
+
 pub struct ImportPreview {
     pub(crate) items: Vec<Item>,
     pub(crate) warnings: Vec<ImportWarning>,
     pub(crate) confirmation_id: [u8; 16],
+    pub(crate) attachments: Vec<StagedImportAttachment>,
 }
 
 impl ImportPreview {
@@ -713,12 +724,16 @@ impl ImportPreview {
     pub fn valid_count(&self) -> usize {
         self.items.len()
     }
+    pub fn attachment_count(&self) -> usize {
+        self.attachments.len()
+    }
 }
 
 impl fmt::Debug for ImportPreview {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImportPreview")
             .field("valid_count", &self.items.len())
+            .field("attachment_count", &self.attachments.len())
             .field("warnings", &self.warnings)
             .finish_non_exhaustive()
     }

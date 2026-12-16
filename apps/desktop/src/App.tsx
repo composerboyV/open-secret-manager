@@ -3672,6 +3672,7 @@ function ChangePassword({ onPasswordChanged, onNotice }: { onPasswordChanged: ()
 }
 
 const importSources: { format: ImportFormat; name: string; detail: MessageKey }[] = [
+  { format: "kdbx", name: "KeePass (.kdbx)", detail: "Encrypted KDBX 3.1 / 4 database (no plaintext CSV needed)" },
   { format: "bitwarden", name: "Bitwarden", detail: "An unencrypted JSON export" },
   { format: "protonpass", name: "Proton Pass (JSON)", detail: "Unencrypted JSON export (data.json)" },
   { format: "protonpass-csv", name: "Proton Pass (CSV)", detail: "Logins, cards, identities, and notes as CSV" },
@@ -3698,10 +3699,25 @@ function describeCounts(counts: { logins: number; notes: number; cards: number; 
 function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => void; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const [summary, setSummary] = useState<ImportSummary | null>(null);
+  const [kdbxFile, setKdbxFile] = useState<string | null>(null);
+  const [kdbxKeyfile, setKdbxKeyfile] = useState<string | null>(null);
+  const [kdbxPassword, setKdbxPassword] = useState("");
+  const [kdbxError, setKdbxError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
   async function choose(format: ImportFormat) {
     setBusy(true);
     try {
+      if (format === "kdbx") {
+        const picked = await bridge.chooseKdbxImport();
+        if (picked) {
+          setKdbxFile(picked);
+          setKdbxKeyfile(null);
+          setKdbxPassword("");
+          setKdbxError(null);
+        }
+        return;
+      }
       const read = await bridge.chooseImport(format);
       if (read) setSummary(read);
     } catch (error) {
@@ -3710,6 +3726,49 @@ function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => 
       setBusy(false);
     }
   }
+
+  async function pickKeyfile() {
+    setBusy(true);
+    try {
+      const picked = await bridge.chooseKdbxKeyfile();
+      if (picked) {
+        setKdbxKeyfile(picked);
+        setKdbxError(null);
+      }
+    } catch (error) {
+      setKdbxError(commandMessage(error, t("That file could not be read")));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeKeyfile() {
+    try {
+      await bridge.clearKdbxKeyfile();
+      setKdbxKeyfile(null);
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+
+  async function unlockKdbx() {
+    if ((!kdbxPassword && !kdbxKeyfile) || busy) return;
+    const submitted = kdbxPassword;
+    setKdbxPassword("");
+    setKdbxError(null);
+    setBusy(true);
+    try {
+      const read = await bridge.unlockKdbxImport(submitted);
+      setKdbxFile(null);
+      setKdbxKeyfile(null);
+      setSummary(read);
+    } catch (error) {
+      setKdbxError(commandMessage(error, t("Could not decrypt that KeePass database")));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirm() {
     setBusy(true);
     try {
@@ -3719,6 +3778,24 @@ function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => 
       setBusy(false);
     }
   }
+
+  if (kdbxFile && !summary) {
+    return <div className="entry-form" data-testid="kdbx-unlock-form">
+      <p className="review-hint">{t("Decrypt {file} directly in native memory without exporting a plaintext CSV. Your database password is never stored.", { file: kdbxFile })}</p>
+      <label>{t("KeePass database password")}<input aria-label={t("KeePass database password")} type="password" autoComplete="off" autoFocus placeholder={t("Database password (optional if using key file)")} value={kdbxPassword} disabled={busy} onChange={(event) => { setKdbxPassword(event.target.value); if (kdbxError) setKdbxError(null); }} onKeyDown={(event) => { if (event.key === "Enter" && (kdbxPassword || kdbxKeyfile)) void unlockKdbx(); }} /></label>
+      <div className="form-actions">
+        <span className="review-hint">{t("Key file (optional)")}: {kdbxKeyfile ? <code>{kdbxKeyfile}</code> : "—"}</span>
+        <button type="button" className="secondary" disabled={busy} onClick={() => void pickKeyfile()}>{t("Choose key file…")}</button>
+        {kdbxKeyfile && <button type="button" className="secondary" disabled={busy} onClick={() => void removeKeyfile()}>{t("Remove")}</button>}
+      </div>
+      {kdbxError && <p className="field-hint" role="alert">{kdbxError}</p>}
+      <div className="form-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={() => { setKdbxPassword(""); setKdbxFile(null); setKdbxKeyfile(null); setKdbxError(null); void bridge.cancelImport().catch(() => {}); }}>{t("Back")}</button>
+        <button type="button" className="generate-button" disabled={busy || (!kdbxPassword && !kdbxKeyfile)} onClick={() => void unlockKdbx()}>{busy ? t("Decrypting…") : t("Decrypt & preview")}</button>
+      </div>
+    </div>;
+  }
+
   if (!summary) {
     return <div className="entry-form">
       <p className="review-hint">{t("Export your logins from the other app first, then choose the export here. It is read on this computer, and nothing is added until you confirm.")}</p>
@@ -3727,14 +3804,17 @@ function ImportPanel({ onImported, onNotice }: { onImported: (added: number) => 
   }
   const described = describeCounts(summary);
   const itemsLabel = summary.items === 1 ? t("{count} item", { count: summary.items }) : t("{count} items", { count: summary.items });
+  const attachmentLabel = summary.attachments && summary.attachments > 0
+    ? (summary.attachments === 1 ? t(" · {count} attachment", { count: summary.attachments }) : t(" · {count} attachments", { count: summary.attachments }))
+    : "";
   return <div className="entry-form" aria-label={t("What the import adds")}>
     <div className="version-card">
       <div className="version-meta"><strong>{summary.file}</strong></div>
-      <span className="import-count">{t("{items} to add: {described}", { items: itemsLabel, described })}</span>
+      <span className="import-count">{t("{items} to add: {described}", { items: itemsLabel, described })}{attachmentLabel}</span>
       {summary.already > 0 && <span className="review-hint">{summary.already === 1 ? t("{count} of them looks like an item you already have (the same website and username). It is added all the same; delete what you do not need.", { count: summary.already }) : t("{count} of them look like items you already have (the same website and username). They are added all the same; delete what you do not need.", { count: summary.already })}</span>}
       {summary.warnings.length > 0 && <details className="import-skipped"><summary>{summary.warnings.length === 1 ? t("{count} entry was skipped", { count: summary.warnings.length }) : t("{count} entries were skipped", { count: summary.warnings.length })}</summary><ul>{summary.warnings.slice(0, 50).map((warning, index) => <li key={index}>{t("Entry {row}: {message}", { row: warning.row, message: warning.message })}</li>)}{summary.warnings.length > 50 && <li>{t("and {count} more", { count: summary.warnings.length - 50 })}</li>}</ul></details>}
     </div>
-    <p className="review-hint">{t("The export holds your passwords unencrypted. Once they are here, delete it and empty the trash.")}</p>
+    <p className="review-hint">{summary.encryptedSource ? t("Your .kdbx database stays encrypted and untouched on disk. Nothing is added until you confirm.") : t("The export holds your passwords unencrypted. Once they are here, delete it and empty the trash.")}</p>
     <div className="form-actions"><button className="generate-button" disabled={busy} onClick={() => void confirm()}>{t("Add {items}", { items: itemsLabel })}</button><button className="secondary" disabled={busy} onClick={() => { setSummary(null); void bridge.cancelImport().catch(() => {}); }}>{t("Choose another")}</button></div>
   </div>;
 }

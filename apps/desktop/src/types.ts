@@ -270,6 +270,7 @@ export type DeletedEntry = {
 
 /** The exports the app imports. */
 export type ImportFormat =
+  | "kdbx"
   | "bitwarden"
   | "protonpass"
   | "protonpass-csv"
@@ -287,6 +288,10 @@ export type ImportSummary = {
   notes: number;
   cards: number;
   identities: number;
+  /** Number of decrypted attachments staged for import (e.g. from `.kdbx`). */
+  attachments?: number;
+  /** True when the source file itself remained encrypted on disk (e.g. `.kdbx`). */
+  encryptedSource?: boolean;
   /** Items with the same kind, website, and username as one the vault has; added as items of their own all the same. */
   already: number;
   /** Entries of the file that were skipped, with why. */
@@ -972,6 +977,14 @@ export type DesktopBridge = {
   emptyTrash: () => Promise<number>;
   /** Asks for an export of `format` and reads it; resolves to what it would add, or `null` if the owner closed the dialog. The file stays with the shell. */
   chooseImport: (format: ImportFormat) => Promise<ImportSummary | null>;
+  /** Picks an encrypted KeePass `.kdbx` file and stages it in Rust RAM; resolves to its filename or `null`. */
+  chooseKdbxImport: () => Promise<string | null>;
+  /** Picks an optional KeePass key file (`<= 1 MiB`) for the staged `.kdbx` import; resolves to its filename or `null`. */
+  chooseKdbxKeyfile: () => Promise<string | null>;
+  /** Clears any optional KeePass key file attached to the staged `.kdbx` import. */
+  clearKdbxKeyfile: () => Promise<void>;
+  /** Decrypts the staged `.kdbx` database using the write-only `password` (and optional key file) into an import preview. */
+  unlockKdbxImport: (password: string) => Promise<ImportSummary>;
   /** Adds what the chosen export holds as new items; resolves to how many. */
   confirmImport: () => Promise<number>;
   /** Drops the export read for an import not confirmed. */

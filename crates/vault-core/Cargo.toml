@@ -20,6 +20,7 @@ ctr = { version = "0.10.1", default-features = false }
 ed25519-dalek = { version = "2.2.0", features = ["zeroize"] }
 getrandom = "0.3.4"
 hmac = "0.12.1"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 osm-origin = { path = "../origin" }
 # Passkeys: ES256 keys and signatures, and the public suffix list for the
 # sites a passkey may be for.

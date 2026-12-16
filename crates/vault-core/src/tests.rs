@@ -1721,7 +1721,7 @@ fn oversized_import_rolls_back_every_item() {
     let mut oversized = login("oversized");
     oversized.notes = "x".repeat(16 * 1024 * 1024);
     assert!(matches!(
-        vault.put_items_atomic(vec![first, oversized]),
+        vault.put_items_atomic(vec![first, oversized], Vec::new()),
         Err(Error::InvalidItem(_))
     ));
     assert!(vault.list().unwrap().is_empty());

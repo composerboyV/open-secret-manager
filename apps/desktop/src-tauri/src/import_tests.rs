@@ -253,3 +253,92 @@ fn an_export_is_shown_before_it_is_added_and_dropped_when_the_vault_locks() {
         assert_eq!(import::confirm(&state).await.unwrap(), 2);
     });
 }
+
+#[test]
+fn kdbx_import_stages_retries_drops_on_lock_and_imports_items_with_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let _ = Vault::create(dir.path().join("vault.sqlite3"), PASSWORD).unwrap();
+    }
+    let app = shell(dir.path());
+    let handle = app.handle().clone();
+    let fixture_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../crates/vault-core/fixtures/kdbx");
+    let v4_db = fixture_dir.join("v4-argon2id-chacha20.kdbx");
+    let v4_kf_db = fixture_dir.join("v4-argon2d-keyfile.kdbx");
+    let keyx = fixture_dir.join("sample.keyx");
+
+    tauri::async_runtime::block_on(async move {
+        let state = handle.state::<AppState>();
+        unlock(&handle).await;
+
+        // 1) Non-KDBX file rejected before staging.
+        assert_eq!(
+            code(import::stage_kdbx_file(&state, &keyx).await),
+            "invalid_import"
+        );
+
+        // 2) Stage KDBX 4 (Argon2id + ChaCha20 + attachment), retry wrong password, then preview.
+        let name = import::stage_kdbx_file(&state, &v4_db).await.unwrap();
+        assert_eq!(name, "v4-argon2id-chacha20.kdbx");
+        assert_eq!(
+            code(import::unlock_kdbx(&state, "wrong-password".into()).await),
+            "invalid_import"
+        );
+        // Staged file stays available for retry after wrong password.
+        assert!(state.active_slot().pending_kdbx.lock().await.is_some());
+
+        let summary = import::unlock_kdbx(&state, "kdbx4-chacha-pass".into())
+            .await
+            .unwrap();
+        assert_eq!(summary.file, "v4-argon2id-chacha20.kdbx");
+        assert_eq!(summary.items, 3);
+        assert_eq!(summary.logins, 2);
+        assert_eq!(summary.notes, 1);
+        assert_eq!(summary.attachments, 1);
+        assert!(summary.encrypted_source);
+        // Staged raw KDBX bytes were cleared on preview; vault is untouched before confirm.
+        assert!(state.active_slot().pending_kdbx.lock().await.is_none());
+        assert!(titles(&handle).await.is_empty());
+
+        // Confirm adds all 3 items and their encrypted attachment atomically.
+        assert_eq!(import::confirm(&state).await.unwrap(), 3);
+        assert_eq!(titles(&handle).await, ["AWS", "GitHub", "Safe Combination"]);
+        {
+            let slot = state.active_slot();
+            let vault = slot.vault.lock().await;
+            let vault = vault.as_ref().unwrap();
+            let gh_summary = vault
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.title == "GitHub")
+                .unwrap();
+            let gh = vault.get(&gh_summary.id).unwrap().item;
+            assert_eq!(gh.attachments.len(), 1);
+            assert_eq!(gh.attachments[0].filename, "backup-codes.txt");
+            let mut out = Vec::new();
+            vault
+                .export_attachment_to_writer(&gh.id, &gh.attachments[0].id, &mut out)
+                .unwrap();
+            assert_eq!(out, b"github-backup-code-987654");
+        }
+
+        // 3) Keyfile + password flow + verify locking wipes staged pending_kdbx.
+        import::stage_kdbx_file(&state, &v4_kf_db).await.unwrap();
+        let kf_name = import::stage_kdbx_keyfile(&state, &keyx).await.unwrap();
+        assert_eq!(kf_name, "sample.keyx");
+        lock_vault(handle.state(), handle.clone()).await.unwrap();
+        assert!(state.active_slot().pending_kdbx.lock().await.is_none());
+
+        unlock(&handle).await;
+        import::stage_kdbx_file(&state, &v4_kf_db).await.unwrap();
+        import::stage_kdbx_keyfile(&state, &keyx).await.unwrap();
+        let kf_summary = import::unlock_kdbx(&state, "kdbx4-argon2d-pass".into())
+            .await
+            .unwrap();
+        assert_eq!(kf_summary.items, 1);
+        assert_eq!(import::confirm(&state).await.unwrap(), 1);
+        assert!(titles(&handle).await.contains(&"Hardware Vault".to_owned()));
+    });
+}

@@ -41,6 +41,7 @@ pub fn preview_import(format: ImportFormat, bytes: &[u8]) -> Result<ImportPrevie
         items,
         warnings,
         confirmation_id: random_array(),
+        attachments: Vec::new(),
     })
 }
 

@@ -7,14 +7,15 @@
 
 use libfuzzer_sys::fuzz_target;
 use osm_vault_core::{
-    export_fido_cxf_bytes, preview_import, totp_code, CxfExportOptions, ImportFormat,
+    export_fido_cxf_bytes, preview_import, preview_kdbx_import_with_limits, totp_code,
+    CxfExportOptions, ImportFormat, KdbxLimits,
 };
 
 fuzz_target!(|data: &[u8]| {
     let Some((&which, bytes)) = data.split_first() else {
         return;
     };
-    match which % 9 {
+    match which % 10 {
         0 => {
             let _ = preview_import(ImportFormat::BitwardenJson, bytes);
         }
@@ -48,8 +49,31 @@ fuzz_target!(|data: &[u8]| {
         7 => {
             let _ = preview_import(ImportFormat::ProtonPassJson, bytes);
         }
-        _ => {
+        8 => {
             let _ = preview_import(ImportFormat::ProtonPassCsv, bytes);
+        }
+        _ => {
+            // Keep per-input KDF work tightly bounded for high-throughput fuzzing.
+            let limits = KdbxLimits {
+                max_aes_rounds: 64,
+                max_argon2_memory_bytes: 128 * 1024,
+                max_argon2_iterations: 2,
+                max_argon2_parallelism: 2,
+                max_decompressed_bytes: 512 * 1024,
+            };
+            let _ = preview_kdbx_import_with_limits(bytes, "kdbx4-chacha-pass", None, limits);
+            let _ = preview_kdbx_import_with_limits(bytes, "kdbx3-master-pass", None, limits);
+            if let Some(split) = bytes.iter().position(|&b| b == 0) {
+                let (db, kf) = bytes.split_at(split);
+                if kf.len() > 1 {
+                    let _ = preview_kdbx_import_with_limits(
+                        db,
+                        "kdbx4-argon2d-pass",
+                        Some(&kf[1..]),
+                        limits,
+                    );
+                }
+            }
         }
     }
 });

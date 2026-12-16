@@ -196,8 +196,10 @@ let previewHeld: HeldChange[] = previewAsks("held") ? [
 let previewRecoveryConfirmed = false;
 
 /** What the preview's import would add: sample data, no secret. */
-const previewImport: ImportSummary = { file: "sample-export.csv", items: 2, logins: 2, notes: 0, cards: 0, identities: 0, already: 1, warnings: [{ row: 4, message: "entry has no password" }] };
-let previewImportChosen = false;
+const previewImport: ImportSummary = { file: "sample-export.csv", items: 2, logins: 2, notes: 0, cards: 0, identities: 0, attachments: 0, encryptedSource: false, already: 1, warnings: [{ row: 4, message: "entry has no password" }] };
+const previewKdbxSummary: ImportSummary = { file: "sample-vault.kdbx", items: 3, logins: 2, notes: 1, cards: 0, identities: 0, attachments: 1, encryptedSource: true, already: 0, warnings: [] };
+let previewImportChosen: "plain" | "kdbx" | null = null;
+let previewPendingKdbx: { file: string; keyfile: string | null } | null = null;
 let previewSettings: Settings = {
   autoLockMinutes: 5,
   copyTotpOnFill: true,
@@ -707,6 +709,8 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) { await invoke("lock_vault"); return; }
     previewPendingSshImport = null;
+    previewPendingKdbx = null;
+    previewImportChosen = null;
     for (const slot of previewSlots) {
       if (slot.status === "unlocked") slot.status = "locked";
     }
@@ -1397,21 +1401,68 @@ export const bridge: DesktopBridge = {
   async chooseImport(format) {
     const invoke = native();
     if (invoke) return (await invoke("choose_import", { format })) as ImportSummary | null;
-    previewImportChosen = true;
+    previewPendingKdbx = null;
+    previewImportChosen = "plain";
     return previewImport;
+  },
+  async chooseKdbxImport() {
+    const invoke = native();
+    if (invoke) return (await invoke("choose_kdbx_import")) as string | null;
+    previewImportChosen = null;
+    previewPendingKdbx = { file: "sample-vault.kdbx", keyfile: null };
+    return previewPendingKdbx.file;
+  },
+  async chooseKdbxKeyfile() {
+    const invoke = native();
+    if (invoke) return (await invoke("choose_kdbx_keyfile")) as string | null;
+    if (!previewPendingKdbx) throw { code: "no_import", message: "choose a KeePass database first" };
+    previewPendingKdbx = { ...previewPendingKdbx, keyfile: "sample.keyx" };
+    return previewPendingKdbx.keyfile;
+  },
+  async clearKdbxKeyfile() {
+    const invoke = native();
+    if (invoke) { await invoke("clear_kdbx_keyfile"); return; }
+    if (previewPendingKdbx) previewPendingKdbx = { ...previewPendingKdbx, keyfile: null };
+  },
+  async unlockKdbxImport(password) {
+    const invoke = native();
+    if (invoke) return (await invoke("unlock_kdbx_import", { password })) as ImportSummary;
+    if (!previewPendingKdbx) throw { code: "no_import", message: "choose a KeePass database first" };
+    if (!password && !previewPendingKdbx.keyfile) {
+      throw { code: "invalid_import", message: "enter the database password or choose a key file" };
+    }
+    if (password !== "kdbx-pass") {
+      throw { code: "invalid_import", message: "wrong password, key file, or tampered KDBX database" };
+    }
+    previewPendingKdbx = null;
+    previewImportChosen = "kdbx";
+    return previewKdbxSummary;
   },
   async confirmImport() {
     const invoke = native();
     if (invoke) return (await invoke("confirm_import")) as number;
     if (!previewImportChosen) throw new Error("no_import");
-    previewImportChosen = false;
+    const kind = previewImportChosen;
+    previewImportChosen = null;
+    if (kind === "kdbx") {
+      previewEntries = [
+        ...previewEntries,
+        { id: crypto.randomUUID(), title: "KeePass GitHub", kind: "login", username: "alice", url: "https://github.com", favorite: false, attachments: 1, tags: ["Personal", "dev"] },
+        { id: crypto.randomUUID(), title: "KeePass AWS", kind: "login", username: "root@example.com", url: "https://console.aws.amazon.com", favorite: false, tags: ["Personal"] },
+        { id: crypto.randomUUID(), title: "Safe Combination", kind: "secure_note", favorite: false, tags: ["Personal"] },
+      ];
+      syncActivePreviewEntries();
+      return previewKdbxSummary.items;
+    }
     previewEntries = [...previewEntries, { id: crypto.randomUUID(), title: "Sample import one", kind: "login", username: "sample", url: "one.example", favorite: false }, { id: crypto.randomUUID(), title: "Sample import two", kind: "login", username: "sample", url: "two.example", favorite: false }];
+    syncActivePreviewEntries();
     return previewImport.items;
   },
   async cancelImport() {
     const invoke = native();
     if (invoke) await invoke("cancel_import");
-    previewImportChosen = false;
+    previewImportChosen = null;
+    previewPendingKdbx = null;
   },
   async settings() {
     const invoke = native();
