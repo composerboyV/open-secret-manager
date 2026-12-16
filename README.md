@@ -78,7 +78,7 @@ and send: [PRIVACY.md](PRIVACY.md).
   `libcrux-ml-kem` (`X25519MLKEM768` TLS 1.3 + `OSK2` `X25519 + ML-KEM-768`
   epoch-key envelopes with anti-downgrade) and `libcrux-ml-dsa` (**Ed25519 +
   FIPS 204 ML-DSA-65** offline release-manifest signatures).
-- **2-of-2 verified updates without silent self-patching ([ADR 0003](docs/adr/0003-verified-update-delivery.md)):**
+- **2-of-2 verified updates without silent self-patching ([ADR 0003](docs/adr/0003-verified-update-delivery.md), [architecture write-up](docs/articles/2-of-2-pq-verified-updates.md)):**
   explicit **Check for updates** in Settings (plus an opt-in 24-hour check,
   default OFF) verifies both the offline hybrid `Ed25519 + ML-DSA-65` manifest
   signature and GitHub Actions Sigstore SLSA v1/Rekor build provenance before
@@ -100,6 +100,35 @@ and send: [PRIVACY.md](PRIVACY.md).
   `⌘K`/`Ctrl+K` zero-plaintext Quick Command Palette and shortcuts, and full
   English / Korean localization across Desktop, Browser Extension, Android,
   and iOS.
+
+## Where it sits relative to other tools
+
+- **Bitwarden / Vaultwarden:** Mature, audited client-server tools (Vaultwarden
+  can be self-hosted privately on a LAN or VPN too, and Bitwarden's free desktop
+  app includes an SSH agent). Open Secret Manager removes the sync server role
+  entirely (peers sync encrypted revisions directly or over an optional stateless
+  `osm-relay`), uses hybrid post-quantum transport and key envelopes
+  (`X25519MLKEM768` + `OSK2`), and manages device revocation and epoch key
+  rotation through OpenRaft membership.
+- **KeePassXC / KeePassDX / Strongbox + Syncthing:** KeePass is mature, audited,
+  and keeps sync out of the `.kdbx` format by design (KeePassXC supports manual
+  database merge; Strongbox supports auto-merge). Because `.kdbx` is a single
+  encrypted file without per-device identities or a membership control plane,
+  file-sync tools sync whole database files rather than signed per-record
+  revisions and cannot revoke a lost device or rotate the sync epoch key
+  automatically. Open Secret Manager builds per-record revision sync, device
+  revocation with key rotation, passkeys, and native SSH agent approval into one
+  workspace.
+- **Bramble (`bramble-sh/bramble`):** Another local-first Rust P2P password
+  manager, built around Nostr relays for signaling, WebRTC + Noise, and an
+  optional encrypted mailbox. Open Secret Manager uses pinned TLS 1.3
+  (`X25519MLKEM768`) over LAN/VPN/IPv6 or a self-hosted stateless `osm-relay`,
+  an OpenRaft control plane for device revocation and PQ key rotation, a native
+  SSH agent, and 2-of-2 post-quantum + Sigstore update verification.
+
+If you need an independently audited manager for primary daily credentials
+today, Bitwarden/Vaultwarden or KeePassXC remain the safer choice until this
+project completes an external security review.
 
 ## Getting it
 
@@ -269,7 +298,8 @@ Firefox with the real native messaging host; see
 Before a release, read [the threat model](docs/threat-model.md), [the format
 contract](docs/formats.md), and [the implementation status](docs/implementation-status.md).
 [Release](docs/release.md) states the supported configurations and the
-remaining risks, and how a package is built, reproduced, and checked;
+remaining risks, and how a package is built, reproduced, and checked
+([2-of-2 PQ + Sigstore update verification write-up](docs/articles/2-of-2-pq-verified-updates.md));
 [the review packet](docs/review-packet.md) is the starting point for an
 outside reviewer.
 They distinguish implemented primitives from the integration and platform
