@@ -42,9 +42,9 @@ function LockedVaultHint({ count }: { count?: number }) {
   );
 }
 
-const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "Needs attention"] as const;
+const filters = ["All items", "Favorites", "Logins", "Cards", "Secure notes", "SSH keys", "Needs attention"] as const;
 /** The sign before each filter in the sidebar. */
-const FILTER_ICONS = { "All items": "⌂", Favorites: "★", Logins: "↗", Cards: "▭", "Secure notes": "▤", "Needs attention": "!" } as const;
+const FILTER_ICONS = { "All items": "⌂", Favorites: "★", Logins: "↗", Cards: "▭", "Secure notes": "▤", "SSH keys": <Terminal size={14} aria-hidden="true" />, "Needs attention": "!" } as const;
 /** How long without input in the window locks the vault, as the owner may set it. */
 const AUTO_LOCK_CHOICES = [1, 5, 15, 60, 240];
 function minutesText(minutes: number): string {
@@ -113,6 +113,7 @@ function inFilter(entry: VaultEntry, filter: Filter, attention: ReadonlyMap<stri
     case "Logins": return entry.kind === "login";
     case "Cards": return entry.kind === "card";
     case "Secure notes": return entry.kind === "secure_note";
+    case "SSH keys": return Boolean(entry.hasSshKey);
     case "Needs attention": return attention.has(entry.id);
   }
 }
