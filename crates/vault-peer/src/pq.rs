@@ -454,8 +454,10 @@ mod tests {
         let server_id = fresh_identity();
         let client_id = fresh_identity();
 
-        // 1. New PQ-capable client -> Legacy classical-only (0.2.1) server.
-        //    Exercises `hybrid_component()` + `complete_hybrid_component()`.
+        // 1a. New PQ-capable client -> Legacy classical-only (0.2.1) server
+        //     (`ring::default_provider()`, which lists SECP384R1 first).
+        //     `rustls 0.23.49+` ranks SECP384R1 ahead of X25519 on the server,
+        //     so fallback negotiates SECP384R1 cleanly.
         let legacy_srv_cfg = server_config_with_provider(
             &server_id,
             ClientPolicy::AnyForPairing,
@@ -464,14 +466,39 @@ mod tests {
         .unwrap();
         let new_cli_cfg = client_config(&client_id, server_id.pin()).unwrap();
         let mut legacy_server = ServerConnection::new(legacy_srv_cfg).unwrap();
-        let mut new_client = ClientConnection::new(new_cli_cfg, server_name()).unwrap();
+        let mut new_client = ClientConnection::new(new_cli_cfg.clone(), server_name()).unwrap();
         drive_handshake(&mut new_client, &mut legacy_server);
+        assert_eq!(
+            new_client.negotiated_key_exchange_group().map(|g| g.name()),
+            Some(NamedGroup::secp384r1)
+        );
+        assert_eq!(
+            legacy_server
+                .negotiated_key_exchange_group()
+                .map(|g| g.name()),
+            Some(NamedGroup::secp384r1)
+        );
+
+        // 1b. New PQ-capable client -> Legacy classical X25519-only server.
+        //     Exercises 1-RTT `hybrid_component()` + `complete_hybrid_component()`
+        //     fallback without a HelloRetryRequest.
+        let mut x25519_srv_provider = (*classical_only_provider()).clone();
+        x25519_srv_provider.kx_groups = vec![ring::kx_group::X25519];
+        let x25519_srv_cfg = server_config_with_provider(
+            &server_id,
+            ClientPolicy::AnyForPairing,
+            Arc::new(x25519_srv_provider),
+        )
+        .unwrap();
+        let mut x25519_server = ServerConnection::new(x25519_srv_cfg).unwrap();
+        let mut new_client = ClientConnection::new(new_cli_cfg, server_name()).unwrap();
+        drive_handshake(&mut new_client, &mut x25519_server);
         assert_eq!(
             new_client.negotiated_key_exchange_group().map(|g| g.name()),
             Some(NamedGroup::X25519)
         );
         assert_eq!(
-            legacy_server
+            x25519_server
                 .negotiated_key_exchange_group()
                 .map(|g| g.name()),
             Some(NamedGroup::X25519)

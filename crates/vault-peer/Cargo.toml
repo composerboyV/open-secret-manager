@@ -13,7 +13,7 @@ base64ct = { version = "1.8.3", features = ["alloc"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"], optional = true }
 getrandom = "0.3.4"
 if-addrs = "0.13"
-libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
+libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem768"] }
 osm-peer-tls = { path = "../peer-tls" }
 osm-vault-core = { path = "../vault-core" }
 osm-vault-membership = { path = "../vault-membership" }
