@@ -1,0 +1,7 @@
+# Generated offline dependency manifests and local Flatpak build caches.
+# Regenerate with `scripts/package-flatpak.sh --generate-sources`.
+cargo-sources.json
+node-sources.json
+.flatpak-builder/
+build-dir/
+repo/
