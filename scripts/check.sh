@@ -88,6 +88,7 @@ step "SPDX license headers"
 node scripts/check-spdx.mjs
 
 step "Dependencies"
+node --test scripts/dependencies.test.mjs
 if [ "$network" = yes ]; then
     node scripts/dependencies.mjs
     cargo audit --deny warnings --file Cargo.lock

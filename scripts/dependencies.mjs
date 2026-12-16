@@ -12,21 +12,18 @@
 //   node scripts/dependencies.mjs --offline   does not, and lists what it
 //                                             could not check
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const policy = JSON.parse(readFileSync(path.join(root, "dependency-policy.json"), "utf8"));
-const allowed = new Set(policy.licenses);
-const problems = [];
-const offline = process.argv.includes("--offline");
-const unchecked = [];
+const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Whether an SPDX expression can be satisfied with allowed licenses. */
-function acceptable(expression) {
+export function acceptable(expression, allowed) {
+  if (typeof expression !== "string" || !expression.trim()) return false;
   const tokens = expression.replaceAll("/", " OR ").replaceAll("(", " ( ").replaceAll(")", " ) ").split(/\s+/).filter(Boolean);
   let at = 0;
+  let valid = true;
   // or := and ("OR" and)* ; and := atom ("AND" atom)* ; atom := "(" or ")" | id ["WITH" id]
   const or = () => {
     let value = and();
@@ -39,17 +36,29 @@ function acceptable(expression) {
     return value;
   };
   const atom = () => {
-    if (tokens[at] === "(") { at += 1; const value = or(); at += 1; return value; }
+    if (at >= tokens.length) { valid = false; return false; }
+    if (tokens[at] === "(") {
+      at += 1;
+      const value = or();
+      if (tokens[at] !== ")") { valid = false; return false; }
+      at += 1;
+      return value;
+    }
     let id = tokens[at++];
-    if (tokens[at] === "WITH") { id = `${id} WITH ${tokens[at + 1]}`; at += 2; }
+    if (id === "OR" || id === "AND" || id === "WITH" || id === ")") { valid = false; return false; }
+    if (tokens[at] === "WITH") {
+      if (at + 1 >= tokens.length) { valid = false; return false; }
+      id = `${id} WITH ${tokens[at + 1]}`;
+      at += 2;
+    }
     return allowed.has(id);
   };
   const value = or();
-  return at === tokens.length && value;
+  return valid && at === tokens.length && value;
 }
 
-function checkLicense(where, name, version, license) {
-  const exception = policy.exceptions[`${name}@${version}`];
+export function checkLicense(policy, allowed, where, name, version, license, problems) {
+  const exception = policy.exceptions?.[`${name}@${version}`];
   if (exception) {
     if (!Array.isArray(exception.workspaces) || !exception.workspaces.includes(where)) {
       problems.push(`${where}: ${name} ${version} is outside its allowed exception workspaces`);
@@ -61,12 +70,12 @@ function checkLicense(where, name, version, license) {
     problems.push(`${where}: ${name} ${version} names no license`);
     return "(none)";
   }
-  if (!acceptable(license)) problems.push(`${where}: ${name} ${version} is under ${license}`);
+  if (!acceptable(license, allowed)) problems.push(`${where}: ${name} ${version} is under ${license}`);
   return license;
 }
 
-function rust(workspace, manifest) {
-  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", "--manifest-path", manifest], { cwd: root, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" }));
+export function checkRustMetadata(policy, allowed, workspace, metadata, { rootDir = defaultRoot, problems = [] } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
   const used = new Set(metadata.resolve.nodes.map((node) => node.id));
   const licenses = new Map();
   const versions = new Map();
@@ -76,7 +85,7 @@ function rust(workspace, manifest) {
     if (crate.source === null) {
       // Must be one of this repository's own crates, never a path outside the repo.
       const manifestPath = path.resolve(crate.manifest_path);
-      if (!manifestPath.startsWith(root + path.sep)) {
+      if (!manifestPath.startsWith(resolvedRoot + path.sep)) {
         problems.push(`${workspace}: local crate ${crate.name} lies outside the repository (${crate.manifest_path})`);
         continue;
       }
@@ -84,7 +93,7 @@ function rust(workspace, manifest) {
       continue;
     }
     if (!policy.cargo_sources.includes(crate.source)) problems.push(`${workspace}: ${crate.name} ${crate.version} comes from ${crate.source}`);
-    const license = checkLicense(workspace, crate.name, crate.version, crate.license);
+    const license = checkLicense(policy, allowed, workspace, crate.name, crate.version, crate.license, problems);
     licenses.set(license, (licenses.get(license) ?? 0) + 1);
     versions.set(crate.name, [...(versions.get(crate.name) ?? []), crate.version]);
   }
@@ -95,10 +104,15 @@ function rust(workspace, manifest) {
 /** What a package says its license is: in the lockfile, or in its own
  * package.json where it is installed, or in the integrity-pinned offline map
  * in dependency-policy.json, or else in the registry when online. */
-function npmLicense(workspace, folder, where, name, entry) {
+export function npmLicense(policy, workspace, folder, where, name, entry, {
+  rootDir = defaultRoot,
+  offline = false,
+  problems = [],
+  runNpmView = defaultNpmView,
+} = {}) {
   if (entry.license) return entry.license;
   try {
-    const own = JSON.parse(readFileSync(path.join(root, folder, where, "package.json"), "utf8"));
+    const own = JSON.parse(readFileSync(path.join(rootDir, folder, where, "package.json"), "utf8"));
     if (typeof own.license === "string") return own.license;
   } catch { /* not installed here */ }
   const pinned = policy.offline_npm_licenses?.[`${name}@${entry.version}`];
@@ -110,15 +124,29 @@ function npmLicense(workspace, folder, where, name, entry) {
     return pinned.license;
   }
   if (offline) return undefined;
+  return runNpmView(name, entry.version);
+}
+
+function defaultCargoMetadata(manifest, rootDir) {
+  return JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", "--manifest-path", manifest], { cwd: rootDir, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" }));
+}
+
+function defaultNpmView(name, version) {
   try {
-    return JSON.parse(execFileSync("npm", ["view", `${name}@${entry.version}`, "license", "--json"], { encoding: "utf8" }));
+    return JSON.parse(execFileSync("npm", ["view", `${name}@${version}`, "license", "--json"], { encoding: "utf8" }));
   } catch {
     return null;
   }
 }
 
-function npm(workspace, folder) {
-  const lock = JSON.parse(readFileSync(path.join(root, folder, "package-lock.json"), "utf8"));
+export function checkNpmWorkspace(policy, allowed, workspace, folder, {
+  rootDir = defaultRoot,
+  offline = false,
+  problems = [],
+  unchecked = [],
+  runNpmView = defaultNpmView,
+} = {}) {
+  const lock = JSON.parse(readFileSync(path.join(rootDir, folder, "package-lock.json"), "utf8"));
   const licenses = new Map();
   let count = 0;
   for (const [where, entry] of Object.entries(lock.packages)) {
@@ -128,37 +156,94 @@ function npm(workspace, folder) {
     if (!entry.resolved?.startsWith(policy.npm_registry) || !entry.integrity) {
       problems.push(`${workspace}: ${name} ${entry.version} comes from ${entry.resolved ?? "nowhere recorded"} ${entry.integrity ? "" : "without a checksum"}`);
     }
-    const found = npmLicense(workspace, folder, where, name, entry);
+    const found = npmLicense(policy, workspace, folder, where, name, entry, { rootDir, offline, problems, runNpmView });
     if (found === undefined) {
       unchecked.push(`${workspace}: ${name} ${entry.version}`);
       continue;
     }
-    const license = checkLicense(workspace, name, entry.version, found);
+    const license = checkLicense(policy, allowed, workspace, name, entry.version, found, problems);
     licenses.set(license, (licenses.get(license) ?? 0) + 1);
   }
   return { workspace, count, licenses, twice: [] };
 }
 
-const reports = [
-  rust("Rust workspace", "Cargo.toml"),
-  rust("desktop app", "apps/desktop/src-tauri/Cargo.toml"),
-  rust("fuzz targets", "fuzz/Cargo.toml"),
-  npm("desktop app (JavaScript)", "apps/desktop"),
-  npm("browser extension (JavaScript)", "apps/browser-extension"),
-];
-for (const report of reports) {
-  console.log(`${report.workspace}: ${report.count} dependencies`);
-  for (const [license, count] of [...report.licenses].sort((a, b) => b[1] - a[1])) console.log(`  ${String(count).padStart(4)}  ${license}`);
-  if (report.twice.length > 0) console.log(`  in more than one version: ${report.twice.join("; ")}`);
-}
-if (unchecked.length > 0) {
-  for (const item of unchecked) {
-    problems.push(`${item} has no verified offline license entry in dependency-policy.json`);
+export function runDependenciesCheck({
+  rootDir = defaultRoot,
+  offline = false,
+  runCargoMetadata = defaultCargoMetadata,
+  runNpmView = defaultNpmView,
+  log = console.log,
+} = {}) {
+  const policy = JSON.parse(readFileSync(path.join(rootDir, "dependency-policy.json"), "utf8"));
+  const allowed = new Set(policy.licenses);
+  const problems = [];
+  const unchecked = [];
+
+  const rust = (workspace, manifest) =>
+    checkRustMetadata(policy, allowed, workspace, runCargoMetadata(manifest, rootDir), { rootDir, problems });
+  const npm = (workspace, folder) =>
+    checkNpmWorkspace(policy, allowed, workspace, folder, { rootDir, offline, problems, unchecked, runNpmView });
+
+  const reports = [
+    rust("Rust workspace", "Cargo.toml"),
+    rust("desktop app", "apps/desktop/src-tauri/Cargo.toml"),
+    rust("fuzz targets", "fuzz/Cargo.toml"),
+    npm("desktop app (JavaScript)", "apps/desktop"),
+    npm("browser extension (JavaScript)", "apps/browser-extension"),
+  ];
+  for (const report of reports) {
+    log(`${report.workspace}: ${report.count} dependencies`);
+    for (const [license, count] of [...report.licenses].sort((a, b) => b[1] - a[1])) log(`  ${String(count).padStart(4)}  ${license}`);
+    if (report.twice.length > 0) log(`  in more than one version: ${report.twice.join("; ")}`);
   }
+  if (unchecked.length > 0) {
+    for (const item of unchecked) {
+      problems.push(`${item} has no verified offline license entry in dependency-policy.json`);
+    }
+  }
+  if (problems.length > 0) {
+    log(`\n${problems.length} against the policy:`);
+    for (const problem of problems) log(`  ${problem}`);
+    return { ok: false, reports, problems };
+  }
+  log("\nEvery dependency is within the policy.");
+  return { ok: true, reports, problems };
 }
-if (problems.length > 0) {
-  console.log(`\n${problems.length} against the policy:`);
-  for (const problem of problems) console.log(`  ${problem}`);
-  process.exit(1);
+
+export function parseArgs(argv = []) {
+  let offline = false;
+  let rootDir = defaultRoot;
+  let rootSeen = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--offline") {
+      offline = true;
+    } else if (arg === "--root") {
+      if (rootSeen) return { error: "--root may only be specified once" };
+      const value = argv[i + 1];
+      if (!value || value.startsWith("-")) {
+        return { error: "--root requires a non-flag directory path argument" };
+      }
+      rootDir = path.resolve(value);
+      rootSeen = true;
+      i += 1;
+    } else {
+      return { error: `unknown argument: ${arg}` };
+    }
+  }
+  return { offline, rootDir };
 }
-console.log("\nEvery dependency is within the policy.");
+
+export function main(argv = process.argv.slice(2), options = {}) {
+  const parsed = parseArgs(argv);
+  if (parsed.error) {
+    (options.errorLog ?? console.error)(`dependencies.mjs: ${parsed.error}`);
+    return 1;
+  }
+  const result = runDependenciesCheck({ ...options, rootDir: parsed.rootDir, offline: parsed.offline });
+  return result.ok ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  process.exit(main(process.argv.slice(2)));
+}

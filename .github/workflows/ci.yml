@@ -83,7 +83,9 @@ jobs:
           (cd apps/browser-extension && npm ci --no-audit --no-fund && npm run typecheck && npm test && npm run build)
           node --test scripts/publish-extension.test.mjs
       - name: Offline dependency policy
-        run: node scripts/dependencies.mjs --offline
+        run: |
+          node --test scripts/dependencies.test.mjs
+          node scripts/dependencies.mjs --offline
       - name: SPDX license headers and i18n catalogs
         run: |
           node scripts/check-spdx.mjs
