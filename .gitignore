@@ -3,6 +3,7 @@
 **/dist/
 /dist-pages/
 apps/desktop/src-tauri/binaries/
+apps/desktop/window-failures/
 *.sqlite3
 # Frozen files that tests read; see docs/formats.md.
 !crates/*/fixtures/**/*.sqlite3

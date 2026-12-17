@@ -378,12 +378,22 @@ button {
   width: 252px;
   flex-shrink: 0;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 20px 14px 12px;
   border-right: 1px solid var(--surface-border);
   display: flex;
   flex-direction: column;
   background-color: var(--sidebar-bg);
+}
+
+.sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .brand {
@@ -850,6 +860,7 @@ button {
 .device-card {
   position: relative;
   width: 100%;
+  flex-shrink: 0;
   margin: 10px 0 0;
   padding: 9px;
   display: flex;

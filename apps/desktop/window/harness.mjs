@@ -10,7 +10,7 @@
 // `?passkey-create`, `?passkey-get`, and, with `?devices`, `?cut-off`.
 
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,4 +95,83 @@ export async function edges(locator) {
 /** Whether the page can be scrolled sideways, which the window never should be. */
 export async function scrollsSideways(page) {
   return page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+}
+
+/**
+ * Checks each visible container matching `selectors` for unexpected horizontal
+ * overflow (`scrollWidth > clientWidth + 1`). Returns an empty array when clean.
+ */
+export async function containerHorizontalOverflows(page, selectors) {
+  return page.evaluate((list) => {
+    const violations = [];
+    for (const selector of list) {
+      for (const el of document.querySelectorAll(selector)) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (el.scrollWidth > el.clientWidth + 1) {
+          violations.push({
+            selector,
+            scrollWidth: Math.round(el.scrollWidth),
+            clientWidth: Math.round(el.clientWidth),
+          });
+        }
+      }
+    }
+    return violations;
+  }, selectors);
+}
+
+/**
+ * Checks every visible control matching `controlSelector` inside `containerSelector`
+ * for clipping outside its container or overlapping another sibling control.
+ */
+export async function controlLayoutIssues(page, containerSelector, controlSelector = "button, a, input, select") {
+  return page.evaluate(([containerSel, ctrlSel]) => {
+    const issues = [];
+    const containers = document.querySelectorAll(containerSel);
+    for (const container of containers) {
+      const box = container.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) continue;
+      const boxes = [];
+      for (const el of container.querySelectorAll(ctrlSel)) {
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const label = (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || el.tagName).trim().slice(0, 40);
+        if (rect.left < box.left - 1 || rect.right > box.right + 1 || rect.top < box.top - 1 || rect.bottom > box.bottom + 1) {
+          issues.push(`${containerSel}: "${label}" clips outside container (${Math.round(rect.left)},${Math.round(rect.top)}..${Math.round(rect.right)},${Math.round(rect.bottom)} vs ${Math.round(box.left)},${Math.round(box.top)}..${Math.round(box.right)},${Math.round(box.bottom)})`);
+        }
+        boxes.push({ label, rect });
+      }
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i].rect;
+          const b = boxes[j].rect;
+          const overlapW = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const overlapH = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (overlapW > 1 && overlapH > 1) {
+            issues.push(`${containerSel}: "${boxes[i].label}" overlaps "${boxes[j].label}" by ${Math.round(overlapW)}×${Math.round(overlapH)}px`);
+          }
+        }
+      }
+    }
+    return issues;
+  }, [containerSelector, controlSelector]);
+}
+
+/**
+ * Optionally saves a PNG screenshot when `OSM_FAILURE_SCREENSHOT_DIR` is set
+ * (e.g., in CI on test failure) to speed up debugging without adding dependencies.
+ */
+export async function captureFailureScreenshot(page, name) {
+  const dir = process.env.OSM_FAILURE_SCREENSHOT_DIR;
+  if (!dir) return;
+  try {
+    await mkdir(dir, { recursive: true });
+    const safe = name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 120);
+    await page.screenshot({ path: path.join(dir, `${safe}.png`), fullPage: false });
+  } catch {
+    // Best-effort diagnostics only.
+  }
 }

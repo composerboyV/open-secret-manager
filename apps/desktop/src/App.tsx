@@ -1600,53 +1600,55 @@ function App() {
     <div className="app-shell">
       <a href="#main-content" className="skip-link" onClick={(event) => { event.preventDefault(); document.getElementById("main-content")?.focus(); }}>{t("Skip to main content")}</a>
       <aside className="sidebar" aria-label={t("Vault navigation")}>
-        <div className="brand"><div className="brand-mark" aria-hidden="true"><BrandMark size={27} /></div><span>open secret</span><span className="brand-dot" aria-hidden="true">·</span></div>
-        <div className="vault-chip">
-          <div className={`vault-emblem vault-color-${activeSlot?.badgeColor ?? "cobalt"}`} aria-hidden="true"><ShieldCheck size={16} /></div>
-          <div>
-            <strong>{activeVaultLabel}</strong>
-            <span>{previewMode ? t("Development preview · local only") : sync.state === "removed" ? t("Removed from this vault") : sync.devices > 0 ? t("Owner device · {count} devices", { count: sync.devices + 1 }) : t("Owner device · local only")}</span>
+        <div className="sidebar-scroll">
+          <div className="brand"><div className="brand-mark" aria-hidden="true"><BrandMark size={27} /></div><span>open secret</span><span className="brand-dot" aria-hidden="true">·</span></div>
+          <div className="vault-chip">
+            <div className={`vault-emblem vault-color-${activeSlot?.badgeColor ?? "cobalt"}`} aria-hidden="true"><ShieldCheck size={16} /></div>
+            <div>
+              <strong>{activeVaultLabel}</strong>
+              <span>{previewMode ? t("Development preview · local only") : sync.state === "removed" ? t("Removed from this vault") : sync.devices > 0 ? t("Owner device · {count} devices", { count: sync.devices + 1 }) : t("Owner device · local only")}</span>
+            </div>
+            {activeSlot && <button type="button" className="vault-manage-btn" title={t("Manage {name}", { name: activeSlot.name })} aria-label={t("Manage {name}", { name: activeSlot.name })} onClick={() => setManageSlot(activeSlot)}><MoreHorizontal size={15} aria-hidden="true" /></button>}
           </div>
-          {activeSlot && <button type="button" className="vault-manage-btn" title={t("Manage {name}", { name: activeSlot.name })} aria-label={t("Manage {name}", { name: activeSlot.name })} onClick={() => setManageSlot(activeSlot)}><MoreHorizontal size={15} aria-hidden="true" /></button>}
+          <div className="vault-switcher" aria-label={t("Vault workspaces")}>
+            {vaultSlots.length > 1 && <div className="vault-slot-list" role="navigation" aria-label={t("Vault workspaces")}>
+              {vaultSlots.map((slot) => (
+                <button
+                  key={slot.slotId}
+                  type="button"
+                  className={`vault-slot-row ${slot.active ? "active" : ""}`}
+                  aria-current={slot.active ? "true" : undefined}
+                  onClick={() => void selectSlot(slot.slotId)}
+                >
+                  <span className={`vault-dot vault-color-${slot.badgeColor}`} aria-hidden="true" />
+                  <span className="vault-slot-name">{slot.name}</span>
+                  <span className="vault-slot-meta">
+                    {slot.status === "unlocked"
+                      ? (slot.itemCount ?? 0)
+                      : slot.status === "locked"
+                        ? <LockKeyhole size={12} aria-label={t("Locked")} />
+                        : t("Setup")}
+                  </span>
+                </button>
+              ))}
+            </div>}
+            {vaultSlots.length < MAX_VAULT_SLOTS && <button type="button" className="add-vault-btn" onClick={() => setAddVaultOpen(true)}><Plus size={13} aria-hidden="true" /> {t("Add vault")}</button>}
+          </div>
+          <button className="new-item" onClick={() => { if (!locked) { switchView(null); setEditor({ mode: "create" }); } }} disabled={locked}><Plus size={17} aria-hidden="true" /> {t("New item")} <span aria-hidden="true">⌘ N</span></button>
+          <nav className="nav-list" aria-label={t("Vault filters")}>
+            <p className="nav-caption">{t("YOUR VAULT")} <span>{entries.length}</span></p>
+            {filters.map((item) => <button key={item} className={`nav-item ${!effectiveView && filter === item ? "active" : ""}`} aria-current={!effectiveView && filter === item ? "page" : undefined} onClick={() => { switchView(null); setEditor(null); setFilter(item); }}><span className={`nav-icon ${item === "Favorites" ? "star" : ""}`} aria-hidden="true">{FILTER_ICONS[item]}</span>{t(item)}<span className="nav-count">{entries.filter((entry) => inFilter(entry, item, attention)).length}</span></button>)}
+          </nav>
+          <div className="sidebar-bottom">
+            <button className="utility" onClick={() => setGeneratorOpen(true)}><Sparkles size={16} aria-hidden="true" /> {t("Generator")}</button>
+            <button className={`utility ${effectiveView === "archives" ? "active" : ""}`} aria-current={effectiveView === "archives" ? "page" : undefined} onClick={() => switchView("archives")} disabled={previewMode}><Archive size={16} aria-hidden="true" /> {t("Archive")}</button>
+            <button className={`utility ${effectiveView === "backup" ? "active" : ""}`} aria-current={effectiveView === "backup" ? "page" : undefined} onClick={() => switchView("backup")} disabled={(previewMode && !previewHasBackup()) || locked}><HardDriveDownload size={16} aria-hidden="true" /> {t("Back up")}</button>
+            <button className={`utility ${effectiveView === "browser" ? "active" : ""}`} aria-current={effectiveView === "browser" ? "page" : undefined} onClick={() => switchView("browser")} disabled={previewMode}><Globe size={16} aria-hidden="true" /> {t("Browser")}</button>
+            <button className={`utility ${effectiveView === "deleted" ? "active" : ""}`} aria-current={effectiveView === "deleted" ? "page" : undefined} onClick={() => void openDeleted()} disabled={locked}><Trash2 size={16} aria-hidden="true" /> {t("Recently deleted")}</button>
+            <button className={`utility ${effectiveView === "settings" ? "active" : ""}`} aria-current={effectiveView === "settings" ? "page" : undefined} onClick={() => switchView("settings")}><SettingsIcon size={16} aria-hidden="true" /> {t("Settings")}</button>
+          </div>
         </div>
-        <div className="vault-switcher" aria-label={t("Vault workspaces")}>
-          {vaultSlots.length > 1 && <div className="vault-slot-list" role="navigation" aria-label={t("Vault workspaces")}>
-            {vaultSlots.map((slot) => (
-              <button
-                key={slot.slotId}
-                type="button"
-                className={`vault-slot-row ${slot.active ? "active" : ""}`}
-                aria-current={slot.active ? "true" : undefined}
-                onClick={() => void selectSlot(slot.slotId)}
-              >
-                <span className={`vault-dot vault-color-${slot.badgeColor}`} aria-hidden="true" />
-                <span className="vault-slot-name">{slot.name}</span>
-                <span className="vault-slot-meta">
-                  {slot.status === "unlocked"
-                    ? (slot.itemCount ?? 0)
-                    : slot.status === "locked"
-                      ? <LockKeyhole size={12} aria-label={t("Locked")} />
-                      : t("Setup")}
-                </span>
-              </button>
-            ))}
-          </div>}
-          {vaultSlots.length < MAX_VAULT_SLOTS && <button type="button" className="add-vault-btn" onClick={() => setAddVaultOpen(true)}><Plus size={13} aria-hidden="true" /> {t("Add vault")}</button>}
-        </div>
-        <button className="new-item" onClick={() => { if (!locked) { switchView(null); setEditor({ mode: "create" }); } }} disabled={locked}><Plus size={17} aria-hidden="true" /> {t("New item")} <span aria-hidden="true">⌘ N</span></button>
-        <nav className="nav-list" aria-label={t("Vault filters")}>
-          <p className="nav-caption">{t("YOUR VAULT")} <span>{entries.length}</span></p>
-          {filters.map((item) => <button key={item} className={`nav-item ${!effectiveView && filter === item ? "active" : ""}`} aria-current={!effectiveView && filter === item ? "page" : undefined} onClick={() => { switchView(null); setEditor(null); setFilter(item); }}><span className={`nav-icon ${item === "Favorites" ? "star" : ""}`} aria-hidden="true">{FILTER_ICONS[item]}</span>{t(item)}<span className="nav-count">{entries.filter((entry) => inFilter(entry, item, attention)).length}</span></button>)}
-        </nav>
-        <div className="sidebar-bottom">
-          <button className="utility" onClick={() => setGeneratorOpen(true)}><Sparkles size={16} aria-hidden="true" /> {t("Generator")}</button>
-          <button className={`utility ${effectiveView === "archives" ? "active" : ""}`} aria-current={effectiveView === "archives" ? "page" : undefined} onClick={() => switchView("archives")} disabled={previewMode}><Archive size={16} aria-hidden="true" /> {t("Archive")}</button>
-          <button className={`utility ${effectiveView === "backup" ? "active" : ""}`} aria-current={effectiveView === "backup" ? "page" : undefined} onClick={() => switchView("backup")} disabled={(previewMode && !previewHasBackup()) || locked}><HardDriveDownload size={16} aria-hidden="true" /> {t("Back up")}</button>
-          <button className={`utility ${effectiveView === "browser" ? "active" : ""}`} aria-current={effectiveView === "browser" ? "page" : undefined} onClick={() => switchView("browser")} disabled={previewMode}><Globe size={16} aria-hidden="true" /> {t("Browser")}</button>
-          <button className={`utility ${effectiveView === "deleted" ? "active" : ""}`} aria-current={effectiveView === "deleted" ? "page" : undefined} onClick={() => void openDeleted()} disabled={locked}><Trash2 size={16} aria-hidden="true" /> {t("Recently deleted")}</button>
-          <button className={`utility ${effectiveView === "settings" ? "active" : ""}`} aria-current={effectiveView === "settings" ? "page" : undefined} onClick={() => switchView("settings")}><SettingsIcon size={16} aria-hidden="true" /> {t("Settings")}</button>
-          <button className={`device-card ${effectiveView === "devices" ? "active" : ""}`} aria-current={effectiveView === "devices" ? "page" : undefined} onClick={() => switchView("devices")} disabled={devicesUnavailable}><div className="device-icon" aria-hidden="true"><Fingerprint size={18} /></div><div><strong>{t("This device")}</strong><span>{previewMode ? t("Preview data only") : sync.state === "removed" ? t("Removed · tap for details") : sync.devices > 0 ? (sync.devices === 1 ? t("Syncs with {count} other device", { count: sync.devices }) : t("Syncs with {count} other devices", { count: sync.devices })) : t("Only device · tap to add one")}</span></div><span className={`online-dot ${sync.state === "synced" || sync.state === "idle" ? "" : "offline-dot"}`} aria-hidden="true" /></button>
-        </div>
+        <button className={`device-card ${effectiveView === "devices" ? "active" : ""}`} aria-current={effectiveView === "devices" ? "page" : undefined} onClick={() => switchView("devices")} disabled={devicesUnavailable}><div className="device-icon" aria-hidden="true"><Fingerprint size={18} /></div><div><strong>{t("This device")}</strong><span>{previewMode ? t("Preview data only") : sync.state === "removed" ? t("Removed · tap for details") : sync.devices > 0 ? (sync.devices === 1 ? t("Syncs with {count} other device", { count: sync.devices }) : t("Syncs with {count} other devices", { count: sync.devices })) : t("Only device · tap to add one")}</span></div><span className={`online-dot ${sync.state === "synced" || sync.state === "idle" ? "" : "offline-dot"}`} aria-hidden="true" /></button>
       </aside>
 
       <main id="main-content" className="content-pane" tabIndex={-1}>

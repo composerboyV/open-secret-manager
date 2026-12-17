@@ -79,12 +79,12 @@ surface. The project explicitly does **not** intend to:
    update handoff (Homebrew Cask, Flatpak, `.deb`/`.AppImage`, and WinGet; #87),
    Homebrew Cask (`0.6.0`), and Browser Extension (`0.3.1` on Chrome Web Store
    and Firefox Add-ons) are implemented / live.
-6. **UI/UX design system overhaul & layout verification (#80, #86):** Rework
-   visual hierarchy, typography, spacing, iconography, and sidebar layout
-   across Desktop, Mobile (Android & iOS), and Browser Extension (#80) to move
-   beyond generic card-heavy styling while strictly preserving the
-   zero-plaintext UI boundary, backed by expanded Playwright WebKit overflow
-   and multi-vault/theme/locale regression checks (#86).
+6. **UI/UX design system overhaul (#80):** Rework visual hierarchy, typography,
+   spacing, iconography, and sidebar layout across Desktop, Mobile (Android &
+   iOS), and Browser Extension (#80) to move beyond generic card-heavy styling
+   while strictly preserving the zero-plaintext UI boundary (backed by the
+   shipped Playwright WebKit overflow and multi-vault/theme/locale regression
+   checks in #86).
 
 ## Medium to long term (6–12+ months)
 

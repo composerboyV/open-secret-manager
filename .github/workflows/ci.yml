@@ -110,12 +110,22 @@ jobs:
           cargo --version
       - name: Build desktop frontend and run WebKit window tests
         working-directory: apps/desktop
+        env:
+          OSM_FAILURE_SCREENSHOT_DIR: window-failures
         run: |
           npm ci --no-audit --no-fund
           npx playwright install webkit
           npm run typecheck
           npm run build
           npm run test:window
+      - name: Upload WebKit layout failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-webkit-layout-failures
+          path: apps/desktop/window-failures
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Shared crates tests
         run: cargo test --workspace --all-targets --locked
       - name: Desktop and macOS session tests
