@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Open Secret Manager contributors
 // SPDX-License-Identifier: GPL-3.0-only
-// Draws the app's icon, from the one drawing below, in every size and shape
-// the apps and stores take, and writes each where its build takes it:
+// Draws the app's Icon D mark (sculpted matte terracotta ceramic tray +
+// 45-degree glossy-satin porcelain-white key) in every size and shape the
+// apps and stores take, and writes each where its build takes it:
 //
 //   packaging/icon/                    the drawings, as SVG
 //   apps/desktop/src-tauri/icons/      the desktop app: macOS .icns, Windows .ico, Linux PNGs
@@ -15,8 +16,8 @@
 //
 //   node scripts/icons.mjs
 //
-// Needs Playwright's Chromium (`npm ci` in apps/browser-extension) to draw
-// the PNGs, and macOS's iconutil for the .icns.
+// Needs Playwright (Chromium from apps/browser-extension or WebKit from
+// apps/desktop) to draw the PNGs, and macOS's iconutil for the .icns.
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,59 +26,116 @@ import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { chromium } = await import(path.join(root, "apps/browser-extension/node_modules/playwright/index.mjs"));
 const at = (relative) => path.join(root, relative);
 
-const AMBER = "#DDA45B";
-const INK = "#17130E";
-const CREAM = "#F4ECE0";
+// Icon D palette — Kiln-Fired Matte Terracotta Clay & Glazed White Porcelain.
+const TERRACOTTA = "#C36849";
+const TERRACOTTA_LIGHT = "#D57D5E";
+const TERRACOTTA_DEEP = "#A54E32";
+const TERRACOTTA_SHADOW = "#7C331C";
+const PORCELAIN_TOP = "#FFFFFF";
+const PORCELAIN_MID = "#F7F5F0";
+const PORCELAIN_SHADE = "#E5E0D7";
+const OBSIDIAN = "#141417";
+const GALLERY_INK = "#F4F2EE";
 
-// On a 2048-unit square: a shield, a keyhole cut through it, and three
-// devices joined into a triangle around the keyhole.
-const SHIELD = "M1024 341Q774 520 424 555C420 1205 544 1471 1024 1706C1504 1471 1628 1205 1624 555Q1274 520 1024 341Z";
-const KEYHOLE = "M972 1026A111 111 0 1 1 1076 1026L1119 1228H929Z";
-const NODES = [[1024, 508], [570, 1285], [1478, 1285]];
-const TRIANGLE = "M1024 508L570 1285H1478Z";
-const circle = ([cx, cy], r) => `<circle cx="${cx}" cy="${cy}" r="${r}"/>`;
+// Minimalist geometric key on a 2048x2048 canvas before -45deg rotation,
+// optically centered inside the recessed terracotta ceramic dish.
+// Coordinates lie along the horizontal X axis: circular bow on left, smooth
+// cylindrical shaft, two rounded minimalist teeth on the lower-right side.
+function keyGeometry(level = "full") {
+  const isTiny = level === "tiny";
+  const isSmall = level === "small";
+  // Generous bold silhouette matching Icon D (~70% of tray diagonal).
+  const scale = isTiny ? 1.32 : isSmall ? 1.24 : 1.18;
+  const cx = 1024;
+  const cy = 1024;
+  const transform = `translate(${cx + 28} ${cy - 8}) rotate(-45) scale(${scale}) translate(${-cx - 10} ${-cy - 28})`;
+  const keyHole = "M690 906 A118 118 0 1 0 690 1142 A118 118 0 1 0 690 906 Z";
+  const bowOuter = "M690 778 A246 246 0 1 1 690 1270 A246 246 0 1 1 690 778 Z";
+  return { transform, keyHole, bowOuter };
+}
 
-/**
- * The mark itself, at three levels of detail: "full"; "small", for about
- * 32 px, without the inner line and with the rest thicker; and "tiny", for
- * 16 px, the shield and its keyhole alone, as the triangle cannot be drawn
- * there.
- */
-function symbol(level = "full") {
-  if (level === "tiny") {
-    return `<g transform="translate(1024 1024) scale(1.2) translate(-1024 -1024)">`
-      + `<path d="${SHIELD}" fill="${INK}"/>`
-      + `<path d="${KEYHOLE}" fill="${AMBER}" transform="translate(1024 1023) scale(1.35) translate(-1024 -1023)"/></g>`;
-  }
-  if (level === "small") {
-    return `<g transform="translate(1024 1024) scale(1.12) translate(-1024 -1024)">`
-      + `<path d="${SHIELD}" fill="${INK}"/>`
-      + `<g fill="${INK}">${circle(NODES[1], 170)}${circle(NODES[2], 170)}</g>`
-      + `<path d="${TRIANGLE}" fill="none" stroke="${CREAM}" stroke-width="64" stroke-linejoin="round"/>`
-      + `<g fill="${CREAM}">${NODES.map((node) => circle(node, 110)).join("")}</g>`
-      + `<path d="${KEYHOLE}" fill="${AMBER}"/></g>`;
-  }
-  return `<path d="${SHIELD}" fill="${INK}"/>`
-    + `<path d="${SHIELD}" fill="none" stroke="${AMBER}" stroke-width="42.5" transform="translate(1024 1041) scale(.8) translate(-1024 -1041)"/>`
-    + `<g fill="${INK}">${circle(NODES[0], 100)}${circle(NODES[1], 97)}${circle(NODES[2], 97)}</g>`
-    + `<path d="${TRIANGLE}" fill="none" stroke="${CREAM}" stroke-width="24" stroke-linejoin="round"/>`
-    + `<g fill="${CREAM}">${NODES.map((node) => circle(node, 57)).join("")}</g>`
-    + `<path d="${KEYHOLE}" fill="${AMBER}"/>`;
+function keyDefs(prefix, level) {
+  const blur = level === "tiny" ? 26 : 38;
+  return `<defs>`
+    + `<linearGradient id="${prefix}rim" x1="12%" y1="6%" x2="88%" y2="94%">`
+    + `<stop offset="0%" stop-color="${TERRACOTTA_LIGHT}"/>`
+    + `<stop offset="52%" stop-color="${TERRACOTTA}"/>`
+    + `<stop offset="100%" stop-color="${TERRACOTTA_DEEP}"/>`
+    + `</linearGradient>`
+    + `<linearGradient id="${prefix}dish" x1="16%" y1="12%" x2="86%" y2="90%">`
+    + `<stop offset="0%" stop-color="#AF573A"/>`
+    + `<stop offset="48%" stop-color="${TERRACOTTA}"/>`
+    + `<stop offset="100%" stop-color="#D17758"/>`
+    + `</linearGradient>`
+    + `<linearGradient id="${prefix}rimlit" x1="10%" y1="8%" x2="90%" y2="92%">`
+    + `<stop offset="0%" stop-color="#F2AC92" stop-opacity="0.62"/>`
+    + `<stop offset="48%" stop-color="#C36849" stop-opacity="0"/>`
+    + `<stop offset="100%" stop-color="${TERRACOTTA_SHADOW}" stop-opacity="0.52"/>`
+    + `</linearGradient>`
+    + `<linearGradient id="${prefix}porc" gradientUnits="userSpaceOnUse" x1="560" y1="820" x2="1480" y2="1280">`
+    + `<stop offset="0%" stop-color="${PORCELAIN_TOP}"/>`
+    + `<stop offset="56%" stop-color="${PORCELAIN_MID}"/>`
+    + `<stop offset="100%" stop-color="${PORCELAIN_SHADE}"/>`
+    + `</linearGradient>`
+    + `<linearGradient id="${prefix}spec" x1="0%" y1="0%" x2="0%" y2="100%">`
+    + `<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.88"/>`
+    + `<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>`
+    + `</linearGradient>`
+    + `<filter id="${prefix}keysh" x="-25%" y="-25%" width="150%" height="150%">`
+    + `<feDropShadow dx="18" dy="36" stdDeviation="${blur}" flood-color="#5B1F0D" flood-opacity="0.34"/>`
+    + `<feDropShadow dx="4" dy="10" stdDeviation="10" flood-color="#4A1708" flood-opacity="0.22"/>`
+    + `</filter>`
+    + `<mask id="${prefix}hole">`
+    + `<rect width="2048" height="2048" fill="#FFFFFF"/>`
+    + `<circle cx="690" cy="1024" r="118" fill="#000000"/>`
+    + `</mask>`
+    + `</defs>`;
+}
+
+/** Draws the recessed terracotta dish interior + glossy-satin 45deg porcelain key. */
+function trayAndKey(prefix, level = "full", { fullBleed = false } = {}) {
+  const { transform } = keyGeometry(level);
+  const dishInset = fullBleed ? 128 : 112;
+  const dishSize = 2048 - dishInset * 2;
+  const dishRx = fullBleed ? 330 : 356;
+
+  // Sculpted concave tray inner rim & dish surface
+  const trayBody = level === "tiny"
+    ? `<rect x="0" y="0" width="2048" height="2048" ${fullBleed ? "" : 'rx="460" '}fill="url(#${prefix}rim)"/>`
+    : `<rect x="0" y="0" width="2048" height="2048" ${fullBleed ? "" : 'rx="460" '}fill="url(#${prefix}rim)"/>`
+      + `<rect x="${dishInset}" y="${dishInset}" width="${dishSize}" height="${dishSize}" rx="${dishRx}" fill="url(#${prefix}dish)"/>`
+      + `<rect x="${dishInset}" y="${dishInset}" width="${dishSize}" height="${dishSize}" rx="${dishRx}" fill="none" stroke="url(#${prefix}rimlit)" stroke-width="26"/>`
+      + `<rect x="${dishInset + 16}" y="${dishInset + 16}" width="${dishSize - 32}" height="${dishSize - 32}" rx="${dishRx - 14}" fill="none" stroke="${TERRACOTTA_SHADOW}" stroke-opacity="0.24" stroke-width="14"/>`;
+
+  // Sculpted porcelain key (with bow hole punched cleanly via mask so the terracotta dish shows through)
+  const keyLayer = `<g transform="${transform}" filter="url(#${prefix}keysh)">`
+    + `<g mask="url(#${prefix}hole)">`
+    + `<circle cx="690" cy="1024" r="246" fill="url(#${prefix}porc)"/>`
+    + `<rect x="854" y="952" width="698" height="144" rx="72" fill="url(#${prefix}porc)"/>`
+    + `<rect x="1372" y="1028" width="128" height="222" rx="40" fill="url(#${prefix}porc)"/>`
+    + `<rect x="1194" y="1028" width="118" height="168" rx="38" fill="url(#${prefix}porc)"/>`
+    + (level === "tiny" ? "" : (
+      `<rect x="884" y="968" width="632" height="44" rx="22" fill="url(#${prefix}spec)"/>`
+      + `<path d="M510 924 A204 204 0 0 1 834 868" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="26" stroke-linecap="round"/>`
+    ))
+    + `</g>`
+    + (level === "tiny" ? "" : `<circle cx="690" cy="1024" r="118" fill="none" stroke="#C5BEB2" stroke-opacity="0.55" stroke-width="10"/>`)
+    + `</g>`;
+
+  return keyDefs(prefix, level) + trayBody + keyLayer;
 }
 
 const svg = (viewBox, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${body}</svg>\n`;
-/** Full bleed, for the systems that round the corners themselves (iOS). */
-const square = (level) => svg("0 0 2048 2048", `<rect width="2048" height="2048" fill="${AMBER}"/>${symbol(level)}`);
-/** A rounded square filling the canvas: the extension, Linux, F-Droid, the window. */
-const rounded = (level) => svg("0 0 2048 2048", `<rect width="2048" height="2048" rx="460" fill="${AMBER}"/>${symbol(level)}`);
-/** macOS's shape: a rounded square of 824 in 1024, with its shadow; macOS does not round icons. */
+/** Full bleed, for systems that round the corners themselves (iOS). */
+const square = (level) => svg("0 0 2048 2048", trayAndKey("osmsq_", level, { fullBleed: true }));
+/** A rounded squircle filling the canvas: the extension, Linux, F-Droid, the window. */
+const rounded = (level, prefix = "osm_") => svg("0 0 2048 2048", trayAndKey(prefix, level, { fullBleed: false }));
+/** macOS's shape: a rounded square of 824 in 1024, with its studio shadow; macOS does not round icons. */
 const macos = (level) => svg("0 0 1024 1024",
-  `<defs><filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".3"/></filter></defs>`
-  + `<rect x="100" y="100" width="824" height="824" rx="185" fill="${AMBER}" filter="url(#shadow)"/>`
-  + `<g transform="translate(100 100) scale(${824 / 2048})">${symbol(level)}</g>`);
+  `<defs><filter id="osmmac_sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#3A160A" flood-opacity="0.28"/><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#000000" flood-opacity="0.16"/></filter></defs>`
+  + `<g filter="url(#osmmac_sh)" transform="translate(100 100) scale(${824 / 2048})">${trayAndKey("osmmac_", level, { fullBleed: false })}</g>`);
 /** The level of detail for an icon of `pixels` across. */
 const detail = (pixels) => (pixels <= 16 ? "tiny" : pixels <= 40 ? "small" : "full");
 
@@ -114,7 +172,17 @@ function png(width, height, rgba, alpha = true) {
   ]);
 }
 
-const browser = await chromium.launch();
+async function launchBrowser() {
+  try {
+    const { chromium } = await import(path.join(root, "apps/browser-extension/node_modules/playwright/index.mjs"));
+    return await chromium.launch();
+  } catch {
+    const { webkit } = await import(path.join(root, "apps/desktop/node_modules/playwright/index.mjs"));
+    return await webkit.launch();
+  }
+}
+
+const browser = await launchBrowser();
 const page = await browser.newPage();
 /** Draws an SVG at width x height (centered at `inset` from each edge, if given) and writes it as a PNG. */
 async function draw(file, drawing, width, height = width, { alpha = true, inset = 0 } = {}) {
@@ -180,13 +248,15 @@ try {
   });
   await writeFile(at("apps/desktop/src-tauri/icons/icon.ico"), Buffer.concat([header, ...images]));
 
-  // The mark in the desktop window's sidebar, as markup: the window's
-  // content security policy loads no image from a data: address.
-  const jsx = rounded("small").trim()
+  // The mark in the desktop window's sidebar, as inline JSX markup: the window's
+  // strict CSP loads no image from a data: address.
+  const jsx = rounded("small", "osmbm_").trim()
     .replace(/<svg xmlns="[^"]+" /, "<svg ")
-    .replace(/ (stroke-width|stroke-linejoin)=/g, (_, name) => ` ${name.replace(/-(\w)/g, (__, c) => c.toUpperCase())}=`);
+    .replace(/ (stroke-width|stroke-linejoin|stroke-linecap|stroke-opacity|stop-color|stop-opacity|flood-color|flood-opacity|fill-rule)=/g, (_, name) => ` ${name.replace(/-(\w)/g, (__, c) => c.toUpperCase())}=`);
   await writeFile(at("apps/desktop/src/BrandMark.tsx"),
-    `// The app's mark, drawn by scripts/icons.mjs: change it there.\n`
+    `// SPDX-FileCopyrightText: 2026 Open Secret Manager contributors\n`
+    + `// SPDX-License-Identifier: GPL-3.0-only\n`
+    + `// The app's mark, drawn by scripts/icons.mjs: change it there.\n`
     + `export function BrandMark({ size }: { size: number }) {\n`
     + `  return (\n    ${jsx.replace("<svg ", `<svg aria-hidden="true" width={size} height={size} `)}\n  );\n}\n`);
 
@@ -198,52 +268,61 @@ try {
   await draw(at("apps/browser-extension/store/icon-store-128.png"), rounded("full"), 128, 128, { inset: 16 });
   const tile = await browser.newPage({ viewport: { width: 440, height: 280 }, deviceScaleFactor: 1 });
   await tile.setContent(`<style>
-    html,body{margin:0;width:440px;height:280px;background:${INK};font-family:-apple-system,"Helvetica Neue",Helvetica,Arial,sans-serif;color:${CREAM}}
+    html,body{margin:0;width:440px;height:280px;background:${OBSIDIAN};font-family:-apple-system,"SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;color:${GALLERY_INK}}
     .wrap{display:flex;align-items:center;gap:24px;padding:0 34px;height:280px;box-sizing:border-box}
-    svg{width:112px;height:112px;flex:none}
-    h1{margin:0 0 10px;font-size:27px;line-height:1.1;font-weight:700;letter-spacing:-0.3px;text-wrap:balance}
-    p{margin:0;font-size:15px;line-height:1.45;color:${AMBER};text-wrap:balance}
-  </style><div class="wrap">${rounded("full")}<div><h1>Open Secret Manager</h1><p>Fill logins, cards, and passkeys from your own devices. No account, no server.</p></div></div>`);
+    svg{width:112px;height:112px;flex:none;filter:drop-shadow(0 10px 20px rgba(0,0,0,0.45))}
+    h1{margin:0 0 10px;font-size:26px;line-height:1.12;font-weight:700;letter-spacing:-0.4px;text-wrap:balance}
+    p{margin:0;font-size:14.5px;line-height:1.48;color:#E69B80;text-wrap:balance}
+  </style><div class="wrap">${rounded("full", "osmtile_")}<div><h1>Open Secret Manager</h1><p>Fill logins, cards, and passkeys from your own devices. No account, no server.</p></div></div>`);
   await tile.screenshot({ path: at("apps/browser-extension/store/promo-tile-440x280.jpg"), type: "jpeg", quality: 92 });
   await tile.close();
 
-  // Android's adaptive icon: the mark as a vector over the amber, inside the
-  // 66 dp circle of the 108 dp layer that every launcher's mask keeps; and
-  // one color of it, which Android 13 tints to the owner's theme.
+  // Android's adaptive icon: the porcelain key as a vector over the matte
+  // terracotta background, inside the 66 dp safe circle of the 108 dp layer;
+  // plus a single-color monochrome silhouette for Android 13+ themed icons.
   const res = "apps/mobile/android/app/src/main/res";
-  const scale = 0.04;
-  const group = `android:translateX="${(54 - 1024 * scale).toFixed(2)}" android:translateY="${(54 - 1023.5 * scale).toFixed(2)}" android:scaleX="${scale}" android:scaleY="${scale}"`;
-  const disc = ([cx, cy], r) => `M${cx - r},${cy}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`;
-  const vector = (body) => `<?xml version="1.0" encoding="utf-8"?>
+  const androidKeyPath = [
+    // Bow outer ring (evenOdd cutout with inner hole)
+    "M690,778 A246,246 0 1,1 690,1270 A246,246 0 1,1 690,778 Z",
+    "M690,906 A118,118 0 1,0 690,1142 A118,118 0 1,0 690,906 Z",
+  ].join(" ");
+  const androidShaftPath = [
+    // Rounded shaft x=854..1552, y=952..1096 (r=72)
+    "M926,952 L1480,952 A72,72 0 0,1 1480,1096 L926,1096 A72,72 0 0,1 926,952 Z",
+    // Outer bit x=1372..1500, y=1028..1250 (r=38)
+    "M1410,1028 L1462,1028 A38,38 0 0,1 1500,1066 L1500,1212 A38,38 0 0,1 1462,1250 L1410,1250 A38,38 0 0,1 1372,1212 L1372,1066 A38,38 0 0,1 1410,1028 Z",
+    // Inner bit x=1194..1312, y=1028..1196 (r=36)
+    "M1230,1028 L1276,1028 A36,36 0 0,1 1312,1064 L1312,1160 A36,36 0 0,1 1276,1196 L1230,1196 A36,36 0 0,1 1194,1160 L1194,1064 A36,36 0 0,1 1230,1028 Z",
+  ].join(" ");
+  const scale = 0.036;
+  const androidVector = (body) => `<?xml version="1.0" encoding="utf-8"?>
 <!-- Drawn by scripts/icons.mjs: change it there. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group ${group}>
+    <group android:translateX="54.5" android:translateY="53.4" android:rotation="-45" android:scaleX="${scale}" android:scaleY="${scale}">
+        <group android:translateX="-1062" android:translateY="-1050">
 ${body}
+        </group>
     </group>
 </vector>
 `;
   await mkdir(at(`${res}/drawable`), { recursive: true });
   await mkdir(at(`${res}/mipmap-anydpi-v26`), { recursive: true });
-  await writeFile(at(`${res}/drawable/ic_launcher_foreground.xml`), vector([
-    `        <path android:fillColor="${INK}" android:pathData="${SHIELD}" />`,
-    `        <group android:pivotX="1024" android:pivotY="1041" android:scaleX="0.8" android:scaleY="0.8">`,
-    `            <path android:strokeColor="${AMBER}" android:strokeWidth="42.5" android:pathData="${SHIELD}" />`,
-    `        </group>`,
-    `        <path android:fillColor="${INK}" android:pathData="${disc(NODES[0], 100)}${disc(NODES[1], 97)}${disc(NODES[2], 97)}" />`,
-    `        <path android:strokeColor="${CREAM}" android:strokeWidth="24" android:strokeLineJoin="round" android:pathData="${TRIANGLE}" />`,
-    `        <path android:fillColor="${CREAM}" android:pathData="${NODES.map((node) => disc(node, 57)).join("")}" />`,
-    `        <path android:fillColor="${AMBER}" android:pathData="${KEYHOLE}" />`,
+  await writeFile(at(`${res}/drawable/ic_launcher_foreground.xml`), androidVector([
+    `            <path android:fillColor="${PORCELAIN_MID}" android:fillType="evenOdd" android:pathData="${androidKeyPath}" />`,
+    `            <path android:fillColor="${PORCELAIN_MID}" android:pathData="${androidShaftPath}" />`,
   ].join("\n")));
-  await writeFile(at(`${res}/drawable/ic_launcher_monochrome.xml`), vector(
-    `        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="${SHIELD}${KEYHOLE}" />`));
+  await writeFile(at(`${res}/drawable/ic_launcher_monochrome.xml`), androidVector([
+    `            <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="${androidKeyPath}" />`,
+    `            <path android:fillColor="#FFFFFFFF" android:pathData="${androidShaftPath}" />`,
+  ].join("\n")));
   await writeFile(at(`${res}/values/ic_launcher_background.xml`), `<?xml version="1.0" encoding="utf-8"?>
 <!-- The adaptive icon's background, from scripts/icons.mjs. -->
 <resources>
-    <color name="ic_launcher_background">${AMBER}</color>
+    <color name="ic_launcher_background">${TERRACOTTA}</color>
 </resources>
 `);
   await writeFile(at(`${res}/mipmap-anydpi-v26/ic_launcher.xml`), `<?xml version="1.0" encoding="utf-8"?>

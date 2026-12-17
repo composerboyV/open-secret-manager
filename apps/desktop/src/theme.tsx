@@ -8,8 +8,8 @@ export type ThemePreference = "system" | ResolvedTheme;
 export const THEME_STORAGE_KEY = "osm.theme";
 
 const THEME_COLOR: Record<ResolvedTheme, string> = {
-  light: "#faf7f0",
-  dark: "#11100e",
+  light: "#f6f6f5",
+  dark: "#141414",
 };
 
 export function parseThemePreference(raw: string | null | undefined): ThemePreference {

@@ -588,7 +588,7 @@ test("locking hides the items until the vault is unlocked again", async () => {
   await page.getByTitle("Lock vault").click();
   await page.getByLabel("Vault password").waitFor();
   assert.deepEqual(await titles(page), []);
-  assert.equal(await page.getByRole("button", { name: /New item/ }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: /New item/ }).count(), 0);
   await page.getByLabel("Vault password").fill("any password, in the preview");
   await page.getByRole("button", { name: /Unlock/ }).click();
   await page.locator(".entry-row", { hasText: "Proton Mail" }).waitFor();

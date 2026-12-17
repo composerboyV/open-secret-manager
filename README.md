@@ -41,7 +41,7 @@ of your passwords elsewhere too. To report a weakness, see
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" alt="The Android app: a login with live one-time code, custom fields, and tags" width="175">
 </p>
 
-The desktop window on its sample data (Warm Paper light &amp; Warm Obsidian dark
+The desktop window on its sample data (Porcelain light &amp; Graphite dark
 themes), and the Android app. A page's [login](docs/images/desktop-login.png),
 [card](docs/images/desktop-card.png), or [passkey](docs/images/desktop-passkey.png)
 request waits in the window until you choose;

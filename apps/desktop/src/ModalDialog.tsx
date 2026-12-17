@@ -20,7 +20,7 @@ function visibleFocusables(container: HTMLElement): HTMLElement[] {
 
 export type ModalDialogProps = {
   className?: string;
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   titleClassName?: string;
   ariaLabel?: string;
@@ -112,7 +112,7 @@ export function ModalDialog({
       >
         <div className="modal-head">
           <div>
-            <p className="eyebrow">{eyebrow}</p>
+            {eyebrow && <p className="eyebrow">{eyebrow}</p>}
             <h2 id={titleId} className={titleClassName}>{title}</h2>
           </div>
           {onClose && (

@@ -40,7 +40,6 @@ const CORE_CONTAINERS = [
   ".detail-column",
   ".detail-inner",
   ".topbar",
-  ".footer-bar",
 ];
 
 async function assertAtBottomRight(page, card, size) {
@@ -93,7 +92,6 @@ for (const size of SIZES) {
     const { page, errors } = await window.open("?many", size);
     const shown = [
       ["the device card", page.locator(".device-card")],
-      ["the footer's Devices", page.locator(".footer-bar").getByRole("button", { name: /Devices/ })],
       ["the sync status", page.locator(".sync-status")],
       ["the search", page.getByLabel("Search vault")],
     ];
@@ -156,7 +154,7 @@ const WORKSPACE_VIEWS = [
     await page.getByTitle("Export").click();
     await page.getByLabel("Export vault as FIDO CXF").waitFor();
   }],
-  ["the devices", "?devices", (page) => page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click()],
+  ["the devices", "?devices", (page) => page.locator(".device-card").click()],
 ];
 
 for (const size of SIZES) {
@@ -242,11 +240,11 @@ for (const size of SIZES) {
       await switcher.waitFor();
       assert.equal(await switcher.locator(".vault-slot-row").count(), 3);
 
-      // Device card and footer controls must remain completely visible inside the viewport
-      // without requiring the user to scroll the sidebar past the bottom edge.
+      // Device card, Settings, Brand, and topbar must remain completely visible inside
+      // the viewport without clipping or vertical sidebar overflow.
       const deviceCard = await assertWithinBounds(page.locator(".device-card"), viewport, "device card (viewport)");
       await assertWithinBounds(page.locator(".device-card"), sidebar, "device card (sidebar)");
-      await assertWithinBounds(page.locator(".footer-bar"), viewport, "footer bar");
+      await assertWithinBounds(page.locator(".sidebar .brand"), sidebar, "brand (sidebar)");
       await assertWithinBounds(page.locator(".topbar"), viewport, "topbar");
 
       // Scrollable navigation inside the sidebar must not overlap the pinned bottom device card.
@@ -258,19 +256,16 @@ for (const size of SIZES) {
         `sidebar scroll region (${Math.round(scrollBox.bottom)}) overlaps device card (${Math.round(deviceCard.top)})`,
       );
 
-      // Every filter item and utility action remains reachable by scrolling inside `.sidebar-scroll`
-      // while `.device-card` stays anchored inside the viewport.
+      // Every filter item and utility action including Settings remains visible without clipping.
       const settingsBtn = page.locator(".sidebar").getByRole("button", { name: /Settings/ });
-      await settingsBtn.scrollIntoViewIfNeeded();
-      await assertWithinBounds(settingsBtn, sidebar, "Settings button after internal scroll");
-      await assertWithinBounds(page.locator(".device-card"), viewport, "device card after internal scroll");
+      await assertWithinBounds(settingsBtn, sidebar, "Settings button without scroll");
+      await assertWithinBounds(page.locator(".device-card"), viewport, "device card");
 
       assert.equal(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight), false, "the page scrolls vertically");
       assert.equal(await scrollsSideways(page), false, "the page scrolls sideways");
       assert.deepEqual(await containerHorizontalOverflows(page, CORE_CONTAINERS), [], "container horizontal overflow");
       assert.deepEqual(await controlLayoutIssues(page, ".topbar"), [], "topbar control layout");
       assert.deepEqual(await controlLayoutIssues(page, ".vault-switcher"), [], "vault-switcher control layout");
-      assert.deepEqual(await controlLayoutIssues(page, ".footer-bar"), [], "footer-bar control layout");
       assert.deepEqual(errors, []);
     } catch (error) {
       await captureFailureScreenshot(page, `multi-vault-sidebar-${size.width}x${size.height}`);
@@ -295,16 +290,15 @@ for (const theme of MATRIX_THEMES) {
           assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
           assert.equal(await page.evaluate(() => document.documentElement.lang), lang);
 
-          // Select a non-conflict login so all detail action buttons (Edit, Copy password,
-          // Copy one-time code, Attach file, Add SSH key, Move / Copy) render and wrap cleanly.
+          // Select a non-conflict login so detail header actions (Copy password, Edit)
+          // and quiet secondary tools (Attach file, Add SSH key, Move / Copy, History) render cleanly.
           await page.locator(".entry-row", { hasText: "Proton Mail" }).click();
-          await page.locator(".detail-actions").waitFor();
+          await page.locator(".detail-head-actions").waitFor();
 
           const sidebar = await assertWithinBounds(page.locator(".sidebar"), viewport, `${tag} sidebar`);
           await assertWithinBounds(page.locator(".device-card"), viewport, `${tag} device card`);
           await assertWithinBounds(page.locator(".device-card"), sidebar, `${tag} device card in sidebar`);
           await assertWithinBounds(page.locator(".topbar"), viewport, `${tag} topbar`);
-          await assertWithinBounds(page.locator(".footer-bar"), viewport, `${tag} footer bar`);
 
           assert.equal(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight), false, `${tag}: page scrolls vertically`);
           assert.equal(await scrollsSideways(page), false, `${tag}: page scrolls sideways`);
@@ -313,14 +307,13 @@ for (const theme of MATRIX_THEMES) {
           assert.deepEqual(await controlLayoutIssues(page, ".top-actions"), [], `${tag}: top-actions controls`);
           assert.deepEqual(await controlLayoutIssues(page, ".vault-switcher"), [], `${tag}: vault-switcher controls`);
           assert.deepEqual(await controlLayoutIssues(page, ".tag-bar"), [], `${tag}: tag-bar controls`);
-          assert.deepEqual(await controlLayoutIssues(page, ".detail-actions"), [], `${tag}: detail-actions controls`);
-          assert.deepEqual(await controlLayoutIssues(page, ".footer-bar"), [], `${tag}: footer-bar controls`);
+          assert.deepEqual(await controlLayoutIssues(page, ".detail-head-actions"), [], `${tag}: detail-head-actions controls`);
+          assert.deepEqual(await controlLayoutIssues(page, ".detail-tools-strip"), [], `${tag}: detail-tools-strip controls`);
 
           // Also open Settings workspace view in this theme/locale/size to catch localized control overflow.
           const settingsLabel = lang === "ko" ? /설정/ : /Settings/;
           const closeLabel = lang === "ko" ? "닫기" : "Close";
           const settingsBtn = page.locator(".sidebar").getByRole("button", { name: settingsLabel });
-          await settingsBtn.scrollIntoViewIfNeeded();
           await settingsBtn.click();
           const settingsView = page.locator(".workspace-view[data-view='settings']");
           await settingsView.waitFor();
@@ -334,13 +327,14 @@ for (const theme of MATRIX_THEMES) {
           await settingsView.getByRole("button", { name: closeLabel }).click();
           await settingsView.waitFor({ state: "detached" });
 
-          // Verify locked state keeps unlock controls and sidebar device card inside bounds.
+          // Verify full-canvas Lock Stage keeps top bar and unlock controls cleanly inside bounds.
           const lockTitle = lang === "ko" ? "볼트 잠금" : "Lock vault";
           await page.getByTitle(lockTitle).click();
           await page.locator(".unlock-form").waitFor();
+          await assertWithinBounds(page.locator(".lock-stage-bar"), viewport, `${tag} lock stage bar`);
           await assertWithinBounds(page.locator(".unlock-form"), viewport, `${tag} unlock form`);
-          await assertWithinBounds(page.locator(".device-card"), viewport, `${tag} locked device card`);
           assert.equal(await scrollsSideways(page), false, `${tag}: locked state scrolls sideways`);
+          assert.deepEqual(await controlLayoutIssues(page, ".lock-stage-bar"), [], `${tag}: lock-stage-bar controls`);
           assert.deepEqual(await controlLayoutIssues(page, ".unlock-form"), [], `${tag}: unlock-form controls`);
 
           assert.deepEqual(errors, []);

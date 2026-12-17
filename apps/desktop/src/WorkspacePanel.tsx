@@ -44,7 +44,7 @@ function useEscapeAndFocusRestore(
 
 export type WorkspacePanelProps = {
   view: string;
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   closeLabel: string;
   onClose: () => void;
@@ -58,7 +58,6 @@ export type WorkspacePanelProps = {
  */
 export function WorkspacePanel({
   view,
-  eyebrow,
   title,
   closeLabel,
   onClose,
@@ -78,13 +77,10 @@ export function WorkspacePanel({
     >
       <div className="workspace-view-inner">
         <div className="workspace-view-head">
-          <div>
-            <p className="eyebrow">{eyebrow}</p>
-            <h2 id={titleId}>{title}</h2>
-          </div>
+          <h2 id={titleId}>{title}</h2>
           <button type="button" className="view-close-button" onClick={onClose}>
-            <X size={15} aria-hidden="true" />
             <span>{closeLabel}</span>
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
         {children}
@@ -94,7 +90,7 @@ export function WorkspacePanel({
 }
 
 export type InlineEditorPanelProps = {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   closeLabel: string;
   onClose: () => void;
@@ -106,7 +102,6 @@ export type InlineEditorPanelProps = {
  * vault item list, keeping the `.entry-editor` surface spacious and keyboard-friendly.
  */
 export function InlineEditorPanel({
-  eyebrow,
   title,
   closeLabel,
   onClose,
@@ -124,10 +119,7 @@ export function InlineEditorPanel({
       tabIndex={-1}
     >
       <div className="inline-editor-head">
-        <div>
-          <p className="eyebrow">{eyebrow}</p>
-          <h2 id={titleId}>{title}</h2>
-        </div>
+        <h2 id={titleId}>{title}</h2>
         <button
           type="button"
           className="icon-button bordered"

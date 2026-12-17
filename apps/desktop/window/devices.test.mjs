@@ -19,7 +19,7 @@ after(async () => {
 const toast = (page) => page.locator(".toast");
 
 async function openDevices(page) {
-  await page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click();
+  await page.locator(".device-card").click();
   const panel = page.locator(".workspace-view[data-view='devices']");
   await panel.waitFor();
   return panel;

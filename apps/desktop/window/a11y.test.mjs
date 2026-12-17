@@ -327,7 +327,7 @@ test("workspace views and inline editor expose accessible headings, dismiss on E
 
   const views = [
     ["Settings", ".workspace-view[data-view='settings']", () => page.getByRole("button", { name: /Settings/ })],
-    ["Devices", ".workspace-view[data-view='devices']", () => page.locator(".footer-bar").getByRole("button", { name: /Devices/ })],
+    ["Devices", ".workspace-view[data-view='devices']", () => page.locator(".device-card")],
     ["Recently deleted", ".workspace-view[data-view='deleted']", () => page.getByRole("button", { name: /Recently deleted/ })],
     ["Import", ".workspace-view[data-view='import']", () => page.getByTitle("Import")],
     ["Export", ".workspace-view[data-view='export']", () => page.getByTitle("Export")],
@@ -414,7 +414,7 @@ for (const theme of ["light", "dark"]) {
     await page.locator(".workspace-view[data-view='settings']").waitFor({ state: "detached" });
 
     // Devices workspace view
-    await page.locator(".footer-bar").getByRole("button", { name: /Devices/ }).click();
+    await page.locator(".device-card").click();
     await page.locator(".workspace-view[data-view='devices']").waitFor();
     await auditAccessibleNames(page, `${theme} devices view`);
     await auditContrast(page, `${theme} devices view`);
@@ -431,15 +431,15 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
-test("theme selector switches Warm Paper and Warm Obsidian, persists across reload, and works while locked", async () => {
+test("theme selector switches Porcelain and Graphite, persists across reload, and works while locked", async () => {
   const { page, errors } = await window.open("?theme=light", FIRST_SIZE);
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "light");
 
-  // Switch to Dark via Settings and verify persistence across reload.
+  // Switch to Dark via Settings segmented control and verify persistence across reload.
   await page.getByRole("button", { name: /Settings/ }).click();
   const settings = page.locator(".workspace-view[data-view='settings']");
   await settings.waitFor();
-  await settings.getByLabel("Theme").selectOption("dark");
+  await settings.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Dark" }).click();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
 
   await page.reload();
