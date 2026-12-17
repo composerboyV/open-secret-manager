@@ -47,8 +47,10 @@ giving the app access only to the individual files you choose.
 ## Honest sandbox limits & workarounds
 
 1. **Vault storage location:** Inside Flatpak, `$XDG_DATA_HOME` maps to
-   `~/.var/app/org.opensecretmanager.desktop/data/open-secret-manager`. Vault files,
-   attachments, and peer state stay isolated inside that directory (`0700`).
+   `~/.var/app/org.opensecretmanager.desktop/data`, so the app stores its vault
+   under `~/.var/app/org.opensecretmanager.desktop/data/OpenSecretManager` (matching
+   `dirs::data_dir().join("OpenSecretManager")`). Vault files, attachments, and peer
+   state stay isolated inside that directory (`0700`).
 2. **Browser native messaging (`osm-native-host`):**
    An unsandboxed host browser (Chrome, Chromium, Brave, Edge, Firefox) reads native
    messaging host manifests from `~/.config/<browser>/NativeMessagingHosts/` or
@@ -67,7 +69,7 @@ giving the app access only to the individual files you choose.
    Manager binds its owner-only (`0600`, peer-UID-checked) Unix socket inside its data
    directory:
    ```sh
-   export SSH_AUTH_SOCK="$HOME/.var/app/org.opensecretmanager.desktop/data/open-secret-manager/agent.sock"
+   export SSH_AUTH_SOCK="$HOME/.var/app/org.opensecretmanager.desktop/data/OpenSecretManager/agent.sock"
    ```
    Because Flatpak bind-mounts `~/.var/app/org.opensecretmanager.desktop/data` directly
    from the host home directory, host `ssh` and `git` processes running under your UID
