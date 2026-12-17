@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { edges, SMALLEST_SIZE, start, titles } from "./harness.mjs";
+import { edges, scrollsSideways, SMALLEST_SIZE, start, titles } from "./harness.mjs";
 
 let window;
 before(async () => {
@@ -478,6 +478,77 @@ test("the settings check for a newer desktop release only when asked", async () 
   await verified.page.getByRole("button", { name: "Lock vault & open installer" }).click();
   await verified.page.getByLabel("Vault password").waitFor();
   assert.deepEqual(verified.errors, []);
+
+  // Package-manager-aware update handoff: Homebrew Cask prioritizes `brew upgrade`,
+  // keeps 2-of-2 verification + SHA-256 visible, and hides direct .dmg behind a Caskroom-drift warning.
+  const homebrew = await window.open("?update-homebrew", SMALLEST_SIZE);
+  await homebrew.page.getByRole("button", { name: /Settings/ }).click();
+  await homebrew.page.getByRole("button", { name: "Check for updates" }).click();
+  await homebrew.page.getByText("2-of-2 verified (key 5dd63d873a08b985 · Rekor #4359820615)").waitFor();
+  await homebrew.page.getByText(/brew upgrade --cask open-secret-manager/).waitFor();
+  await homebrew.page.getByText(/27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4/).waitFor();
+  assert.equal(await homebrew.page.getByRole("button", { name: "Download & verify installer" }).count(), 0);
+  await homebrew.page.getByRole("button", { name: "Copy upgrade command" }).click();
+  await homebrew.page.getByText("Upgrade command copied").waitFor();
+  await homebrew.page.getByRole("button", { name: "Download verified .dmg directly instead" }).click();
+  await homebrew.page.getByText(/brew reinstall --cask open-secret-manager/).waitFor();
+  assert.equal(await scrollsSideways(homebrew.page), false);
+  await homebrew.page.getByRole("button", { name: "Download & verify installer" }).click();
+  await homebrew.page.getByRole("button", { name: "Lock vault & open installer" }).waitFor();
+  assert.deepEqual(homebrew.errors, []);
+  await homebrew.page.close();
+
+  // Flatpak keeps 2-of-2 verification proof and directs to `flatpak update` without offering a .deb download.
+  const flatpak = await window.open("?update-flatpak", SMALLEST_SIZE);
+  await flatpak.page.getByRole("button", { name: /Settings/ }).click();
+  await flatpak.page.getByRole("button", { name: "Check for updates" }).click();
+  await flatpak.page.getByText("2-of-2 verified (key 5dd63d873a08b985 · Rekor #4359820615)").waitFor();
+  await flatpak.page.getByText(/flatpak update org\.opensecretmanager\.desktop/).waitFor();
+  assert.equal(await flatpak.page.getByRole("button", { name: "Download & verify installer" }).count(), 0);
+  assert.equal(await flatpak.page.getByRole("button", { name: /directly instead/ }).count(), 0);
+  await flatpak.page.getByRole("button", { name: "Copy upgrade command" }).click();
+  await flatpak.page.getByText("Upgrade command copied").waitFor();
+  assert.equal(await scrollsSideways(flatpak.page), false);
+  assert.deepEqual(flatpak.errors, []);
+  await flatpak.page.close();
+
+  // AppImage downloads and reveals the AppImage with a copyable chmod/run command.
+  const appimage = await window.open("?update-appimage", SMALLEST_SIZE);
+  await appimage.page.getByRole("button", { name: /Settings/ }).click();
+  await appimage.page.getByRole("button", { name: "Check for updates" }).click();
+  await appimage.page.getByRole("button", { name: "Download & verify installer" }).click();
+  await appimage.page.getByRole("button", { name: "Lock vault & reveal AppImage" }).waitFor();
+  await appimage.page.getByText(/chmod \+x/).waitFor();
+  await appimage.page.getByRole("button", { name: "Copy install command" }).click();
+  await appimage.page.getByText("Install command copied").waitFor();
+  assert.equal(await scrollsSideways(appimage.page), false);
+  assert.deepEqual(appimage.errors, []);
+  await appimage.page.close();
+
+  // WinGet directs to `winget upgrade` while allowing optional direct verified NSIS download.
+  const winget = await window.open("?update-winget", SMALLEST_SIZE);
+  await winget.page.getByRole("button", { name: /Settings/ }).click();
+  await winget.page.getByRole("button", { name: "Check for updates" }).click();
+  await winget.page.getByText(/winget upgrade --id tksuns12\.OpenSecretManager/).waitFor();
+  await winget.page.getByRole("button", { name: "Copy upgrade command" }).click();
+  await winget.page.getByText("Upgrade command copied").waitFor();
+  await winget.page.getByRole("button", { name: "Download verified installer directly instead" }).click();
+  await winget.page.getByRole("button", { name: "Download & verify installer" }).waitFor();
+  assert.equal(await scrollsSideways(winget.page), false);
+  assert.deepEqual(winget.errors, []);
+  await winget.page.close();
+
+  // Korean localization for Homebrew update handoff fits without horizontal overflow.
+  const koHomebrew = await window.open("?update-homebrew&lang=ko", SMALLEST_SIZE);
+  await koHomebrew.page.getByRole("button", { name: /설정/ }).click();
+  await koHomebrew.page.getByRole("button", { name: "업데이트 확인" }).click();
+  await koHomebrew.page.getByText(/Homebrew Cask로 설치되었습니다/).waitFor();
+  await koHomebrew.page.getByRole("button", { name: "업그레이드 명령 복사" }).waitFor();
+  await koHomebrew.page.getByRole("button", { name: "검증된 .dmg를 직접 다운로드하기" }).click();
+  await koHomebrew.page.getByText(/brew reinstall --cask open-secret-manager/).waitFor();
+  assert.equal(await scrollsSideways(koHomebrew.page), false);
+  assert.deepEqual(koHomebrew.errors, []);
+  await koHomebrew.page.close();
 });
 
 test("a vault without a recent backup says so in one quiet line", async () => {

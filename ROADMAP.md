@@ -67,21 +67,18 @@ surface. The project explicitly does **not** intend to:
    `0.7.0`, including multi-vault workspaces, encrypted attachments, opt-in
    HIBP k-Anonymity check, SSH public key display, and opt-in 2-of-2 verified
    update checks).
-5. **Package distribution completion & package-manager-aware updates:**
-   Complete `microsoft/winget-pkgs` initial publication (`#493509`, all 10
-   validation checks + CLA passed, awaiting moderator merge) and submit the
-   `0.6.0` update manifests
+5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
+   initial publication (`#493509`, all 10 validation checks + CLA passed,
+   awaiting moderator merge) and submit the `0.6.0` update manifests
    (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.6.0/`); reopen
    F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
    paused for F-Droid's 3-month active development rule) after `2026-12-30`
-   with `0.7.0+`; expand Linux packaging alongside the shipped `.deb`,
+   with `0.7.0+`; and expand Linux packaging alongside the shipped `.deb`,
    `.AppImage`, and minimal-permission Flatpak manifest/AppStream package (#54)
-   with community AUR & NixOS templates (#60); and make Desktop's opt-in
-   2-of-2 verified update handoff package-manager-aware across Homebrew Cask,
-   Flatpak, `.deb`/`.AppImage`, and WinGet so in-app updates do not drift out
-   of sync with Homebrew Caskroom or OS package managers (#87). Homebrew
-   Cask (`0.6.0`) and Browser Extension (`0.3.1` on Chrome Web Store and
-   Firefox Add-ons) are already live.
+   with community AUR & NixOS templates (#60). Package-manager-aware Desktop
+   update handoff (Homebrew Cask, Flatpak, `.deb`/`.AppImage`, and WinGet; #87),
+   Homebrew Cask (`0.6.0`), and Browser Extension (`0.3.1` on Chrome Web Store
+   and Firefox Add-ons) are implemented / live.
 6. **UI/UX design system overhaul & layout verification (#80, #86):** Rework
    visual hierarchy, typography, spacing, iconography, and sidebar layout
    across Desktop, Mobile (Android & iOS), and Browser Extension (#80) to move

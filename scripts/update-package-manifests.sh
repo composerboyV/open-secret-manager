@@ -50,6 +50,9 @@ cask "open-secret-manager" do
   depends_on arch: :arm64
   depends_on macos: :sonoma
 
+  # \`auto_updates\` is intentionally omitted: per ADR-0003 the app never
+  # self-updates silently, and Homebrew-installed copies direct owners to
+  # \`brew upgrade --cask open-secret-manager\` so Caskroom stays in sync.
   app "Open Secret Manager.app"
 
   caveats <<~EOS
@@ -58,9 +61,14 @@ cask "open-secret-manager" do
     System Settings -> Privacy & Security.
   EOS
 
+  # \`~/Library/Application Support/OpenSecretManager\` stores the local encrypted
+  # vault, settings, and staged updates (preserved across normal \`brew uninstall\`
+  # and \`brew upgrade\`; deleted only when explicitly running \`--zap\`).
   zap trash: [
+    "~/Library/Application Support/OpenSecretManager",
     "~/Library/Application Support/org.opensecretmanager.desktop",
     "~/Library/Caches/org.opensecretmanager.desktop",
+    "~/Library/WebKit/org.opensecretmanager.desktop",
   ]
 end
 EOF

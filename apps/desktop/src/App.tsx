@@ -3549,6 +3549,7 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
   const [opening, setOpening] = useState(false);
   const [result, setResult] = useState<UpdateCheck | null>(null);
   const [downloaded, setDownloaded] = useState<DownloadedUpdate | null>(null);
+  const [showManualOverride, setShowManualOverride] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -3561,6 +3562,7 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
     setChecking(true);
     setProblem(null);
     setDownloaded(null);
+    setShowManualOverride(false);
     try {
       setResult(await bridge.checkForUpdates());
     } catch (error) {
@@ -3607,6 +3609,25 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
     }
   }
 
+  async function copyCommand(kind: "package_manager" | "staged_install") {
+    try {
+      await bridge.copyUpdateCommand(kind);
+      onNotice(kind === "package_manager" ? t("Upgrade command copied") : t("Install command copied"));
+    } catch (error) {
+      onNotice(commandMessage(error, kind === "package_manager" ? t("Could not copy the upgrade command") : t("Could not copy the install command")));
+    }
+  }
+
+  const isManagedByPackageManager = Boolean(result?.packageManagerCommand);
+  const allowDirectDownload = Boolean(result?.available && result.verified2of2 && result.installSource !== "flatpak");
+  const handoffLabel = downloaded
+    ? (downloaded.handoffKind === "reveal_deb"
+        ? t("Lock vault & reveal .deb")
+        : downloaded.handoffKind === "reveal_appimage"
+          ? t("Lock vault & reveal AppImage")
+          : t("Lock vault & open installer"))
+    : "";
+
   return <>
     <h3 className="settings-heading">{version ? t("Updates · version {version}", { version }) : t("Updates")}</h3>
     <p className="review-hint">{t("This app never checks for updates on its own. Checking asks GitHub once for the latest desktop release number; nothing is downloaded or installed automatically.")}</p>
@@ -3614,8 +3635,18 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
     <p className="review-hint">{t("Off by default. When turned on, asks GitHub once every 24 hours for the latest desktop release and shows a quiet notice. Nothing is ever downloaded or installed automatically.")}</p>
     <div className="form-actions">
       <button className="secondary" disabled={checking || downloading || opening} onClick={() => void check()}>{checking ? t("Checking…") : t("Check for updates")}</button>
-      {result?.available && result.verified2of2 && !downloaded && <button className="generate-button" disabled={downloading} onClick={() => void downloadVerified()}>{downloading ? t("Downloading & verifying…") : t("Download & verify installer")}</button>}
-      {downloaded && <button className="generate-button" disabled={opening} onClick={() => void openVerified()}>{opening ? t("Opening…") : downloaded.handoffKind === "reveal_deb" ? t("Lock vault & reveal .deb") : t("Lock vault & open installer")}</button>}
+      {result?.available && result.packageManagerCommand && !downloaded && (
+        <button className="generate-button" onClick={() => void copyCommand("package_manager")}>{t("Copy upgrade command")}</button>
+      )}
+      {allowDirectDownload && !isManagedByPackageManager && !downloaded && (
+        <button className="generate-button" disabled={downloading} onClick={() => void downloadVerified()}>{downloading ? t("Downloading & verifying…") : t("Download & verify installer")}</button>
+      )}
+      {downloaded && (
+        <button className="generate-button" disabled={opening} onClick={() => void openVerified()}>{opening ? t("Opening…") : handoffLabel}</button>
+      )}
+      {downloaded?.installCommand && (
+        <button className="secondary" onClick={() => void copyCommand("staged_install")}>{t("Copy install command")}</button>
+      )}
       {result?.available && <button className="secondary" onClick={() => void copyLink(result.releaseUrl)}>{t("Copy release link")}</button>}
     </div>
     {result && (result.available
@@ -3623,6 +3654,38 @@ function UpdateCheckSection({ checkUpdatesPeriodically, locked, onCheckUpdatesPe
       : <p className="review-hint">{t("Up to date ({current}).", { current: result.current })}</p>)}
     {result?.available && result.verified2of2 && result.manifestKeyId && result.rekorLogIndex !== null && (
       <p className="review-hint">{t("2-of-2 verified (key {keyId} · Rekor #{logIndex})", { keyId: result.manifestKeyId, logIndex: result.rekorLogIndex })}</p>
+    )}
+    {result?.available && result.verified2of2 && result.packageManagerCommand && result.artifactSha256 && (
+      <p className="review-hint">{t("Verified installer SHA-256 ({name}): ", { name: result.artifactName ?? "" })}<code>{result.artifactSha256}</code></p>
+    )}
+    {result?.available && result.packageManagerCommand && (
+      <p className="review-hint">
+        {result.installSource === "homebrew_cask"
+          ? t("Installed via Homebrew Cask. Update with Homebrew so Caskroom stays in sync: ")
+          : result.installSource === "flatpak"
+            ? t("Installed via Flatpak. Update through Flatpak so sandbox permissions stay intact: ")
+            : t("Installed via WinGet. Update with WinGet: ")}
+        <code>{result.packageManagerCommand}</code>
+      </p>
+    )}
+    {result?.available && isManagedByPackageManager && allowDirectDownload && !downloaded && (
+      <div className="update-override">
+        <button type="button" className="link-button" aria-expanded={showManualOverride} onClick={() => setShowManualOverride((open) => !open)}>
+          {result.installSource === "homebrew_cask"
+            ? (showManualOverride ? t("Hide direct .dmg download") : t("Download verified .dmg directly instead"))
+            : (showManualOverride ? t("Hide direct installer download") : t("Download verified installer directly instead"))}
+        </button>
+        {showManualOverride && <>
+          <p className="review-hint update-drift-warning">
+            {result.installSource === "homebrew_cask"
+              ? <>{t("Replacing Open Secret Manager.app directly from a .dmg leaves Homebrew Caskroom on the older version. To resync Homebrew afterward, run: ")}<code>brew reinstall --cask open-secret-manager</code></>
+              : t("You can also download and run the 2-of-2 verified Windows installer directly; it updates the installed version in place.")}
+          </p>
+          <div className="form-actions">
+            <button className="secondary" disabled={downloading} onClick={() => void downloadVerified()}>{downloading ? t("Downloading & verifying…") : t("Download & verify installer")}</button>
+          </div>
+        </>}
+      </div>
     )}
     {result?.available && !result.verified2of2 && result.verificationNote && (
       <p className="field-hint">{result.verificationNote}</p>

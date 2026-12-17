@@ -2413,6 +2413,7 @@ pub fn run() {
             update::download_and_verify_update,
             update::lock_and_open_verified_update,
             update::copy_release_url,
+            update::copy_update_command,
             ssh_agent::ssh_agent_status,
             ssh_agent::set_ssh_agent_enabled,
             ssh_agent::ssh_sign_request,

@@ -16,9 +16,10 @@
 //! - Opening a verified installer re-hashes the staged file on disk (defeating
 //!   TOCTOU replacement) and locks the vault before handing off to the OS.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -46,6 +47,44 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_ASSET_REDIRECTS: usize = 2;
+const HOMEBREW_CASK_TOKEN: &str = "open-secret-manager";
+const MACOS_APP_BUNDLE_DIR: &str = "Open Secret Manager.app";
+const FLATPAK_APP_ID: &str = "org.opensecretmanager.desktop";
+const WINGET_PACKAGE_PREFIX: &str = "tksuns12.OpenSecretManager_";
+
+/// Local installation source detected strictly from read-only filesystem paths
+/// and runtime environment variables (zero network calls, zero subprocesses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallSource {
+    HomebrewCask,
+    Flatpak,
+    AppImage,
+    SystemDeb,
+    Winget,
+    Standalone,
+}
+
+impl InstallSource {
+    /// Returns the canonical package-manager upgrade command when this build is
+    /// managed by an external package manager.
+    pub fn package_manager_command(self) -> Option<&'static str> {
+        match self {
+            Self::HomebrewCask => Some("brew upgrade --cask open-secret-manager"),
+            Self::Flatpak => Some("flatpak update org.opensecretmanager.desktop"),
+            Self::Winget => Some("winget upgrade --id tksuns12.OpenSecretManager"),
+            Self::AppImage | Self::SystemDeb | Self::Standalone => None,
+        }
+    }
+}
+
+/// Which Rust-derived update command the owner requested to copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCommandKind {
+    PackageManager,
+    StagedInstall,
+}
 
 /// Rust-owned record of a 2-of-2 verified installer staged on disk. WebView
 /// JavaScript never supplies a path to execute.
@@ -77,6 +116,8 @@ pub struct UpdateCheck {
     pub manifest_key_id: Option<String>,
     pub rekor_log_index: Option<u64>,
     pub verification_note: Option<String>,
+    pub install_source: InstallSource,
+    pub package_manager_command: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -190,6 +231,271 @@ fn current_desktop_target() -> Option<DesktopTarget> {
         std::env::consts::ARCH,
         std::env::var_os("APPIMAGE").as_deref(),
     )
+}
+
+#[derive(Debug)]
+struct InstallEnv<'a> {
+    os: &'a str,
+    exe_path: Option<&'a Path>,
+    canonical_exe_path: Option<&'a Path>,
+    home_dir: Option<&'a Path>,
+    existing_homebrew_caskroom_dirs: &'a [PathBuf],
+    flatpak_info_exists: bool,
+    flatpak_id: Option<&'a OsStr>,
+    appimage_env: Option<&'a OsStr>,
+    dpkg_info_exists: bool,
+    winget_package_exists: bool,
+}
+
+fn path_starts_with_ascii_case_insensitive(path: &Path, prefix: &Path) -> bool {
+    let mut path_components = path.components();
+    for expected in prefix.components() {
+        let Some(actual) = path_components.next() else {
+            return false;
+        };
+        let matched = match (actual, expected) {
+            (Component::Normal(a), Component::Normal(b)) => match (a.to_str(), b.to_str()) {
+                (Some(a_str), Some(b_str)) => a_str.eq_ignore_ascii_case(b_str),
+                _ => a == b,
+            },
+            (a, b) => a == b,
+        };
+        if !matched {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_non_empty_dir(path: &Path) -> bool {
+    fs::read_dir(path)
+        .ok()
+        .and_then(|mut entries| entries.next())
+        .is_some()
+}
+
+fn macos_homebrew_caskroom_candidates(
+    homebrew_caskroom: Option<&OsStr>,
+    homebrew_prefix: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
+    };
+    if let Some(caskroom) = homebrew_caskroom.filter(|v| !v.is_empty()) {
+        push_unique(PathBuf::from(caskroom).join(HOMEBREW_CASK_TOKEN));
+    }
+    if let Some(prefix) = homebrew_prefix.filter(|v| !v.is_empty()) {
+        push_unique(
+            PathBuf::from(prefix)
+                .join("Caskroom")
+                .join(HOMEBREW_CASK_TOKEN),
+        );
+    }
+    push_unique(PathBuf::from("/opt/homebrew/Caskroom").join(HOMEBREW_CASK_TOKEN));
+    push_unique(PathBuf::from("/usr/local/Caskroom").join(HOMEBREW_CASK_TOKEN));
+    dirs
+}
+
+fn is_macos_cask_app_path(path: &Path, home_dir: Option<&Path>, caskroom_dirs: &[PathBuf]) -> bool {
+    let system_bundle = Path::new("/Applications")
+        .join(MACOS_APP_BUNDLE_DIR)
+        .join("Contents")
+        .join("MacOS");
+    if path_starts_with_ascii_case_insensitive(path, &system_bundle) {
+        return true;
+    }
+    if let Some(home) = home_dir {
+        let user_bundle = home
+            .join("Applications")
+            .join(MACOS_APP_BUNDLE_DIR)
+            .join("Contents")
+            .join("MacOS");
+        if path_starts_with_ascii_case_insensitive(path, &user_bundle) {
+            return true;
+        }
+    }
+    caskroom_dirs
+        .iter()
+        .any(|dir| path_starts_with_ascii_case_insensitive(path, dir))
+}
+
+fn is_linux_usr_bin_exe(path: &Path) -> bool {
+    path.parent() == Some(Path::new("/usr/bin"))
+}
+
+fn detect_linux_dpkg_installed(dpkg_info_dir: &Path) -> bool {
+    const LIST_FILES: [&str; 3] = [
+        "open-secret-manager.list",
+        "open-secret-manager:amd64.list",
+        "open-secret-manager:arm64.list",
+    ];
+    LIST_FILES
+        .iter()
+        .any(|name| dpkg_info_dir.join(name).is_file())
+}
+
+/// Checks whether WinGet's per-user Packages directory contains a folder for
+/// `tksuns12.OpenSecretManager`.
+///
+/// Note: WinGet NSIS (`Scope: user`) installs directly via the NSIS installer
+/// and tracks its version through Windows' Add/Remove Programs registry entry,
+/// so running the verified NSIS installer directly stays in sync with WinGet.
+/// Reading WinGet's per-user Packages folder avoids unsafe Win32 Registry FFI,
+/// external `winget.exe` subprocesses, and unapproved crate dependencies.
+fn detect_winget_package_in_dir(packages_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(packages_dir) else {
+        return false;
+    };
+    let prefix_len = WINGET_PACKAGE_PREFIX.len();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.len() >= prefix_len
+            && name_str.is_char_boundary(prefix_len)
+            && name_str[..prefix_len].eq_ignore_ascii_case(WINGET_PACKAGE_PREFIX)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_install_source(env: &InstallEnv<'_>) -> InstallSource {
+    match env.os {
+        "macos" => {
+            if env.existing_homebrew_caskroom_dirs.is_empty() {
+                return InstallSource::Standalone;
+            }
+            let exe_matches = env.exe_path.is_some_and(|p| {
+                is_macos_cask_app_path(p, env.home_dir, env.existing_homebrew_caskroom_dirs)
+            });
+            let canonical_matches = env.canonical_exe_path.is_some_and(|p| {
+                is_macos_cask_app_path(p, env.home_dir, env.existing_homebrew_caskroom_dirs)
+            });
+            if exe_matches || canonical_matches {
+                InstallSource::HomebrewCask
+            } else {
+                InstallSource::Standalone
+            }
+        }
+        "linux" => {
+            if env.flatpak_info_exists
+                || env
+                    .flatpak_id
+                    .is_some_and(|id| id == OsStr::new(FLATPAK_APP_ID))
+            {
+                InstallSource::Flatpak
+            } else if env.appimage_env.is_some_and(|v| !v.is_empty()) {
+                InstallSource::AppImage
+            } else if env.dpkg_info_exists
+                && (env.exe_path.is_some_and(is_linux_usr_bin_exe)
+                    || env.canonical_exe_path.is_some_and(is_linux_usr_bin_exe))
+            {
+                InstallSource::SystemDeb
+            } else {
+                InstallSource::Standalone
+            }
+        }
+        "windows" => {
+            if env.winget_package_exists {
+                InstallSource::Winget
+            } else {
+                InstallSource::Standalone
+            }
+        }
+        _ => InstallSource::Standalone,
+    }
+}
+
+fn current_install_source() -> InstallSource {
+    let os = std::env::consts::OS;
+    let exe_path = std::env::current_exe().ok();
+    let canonical_exe_path = exe_path.as_deref().and_then(|p| fs::canonicalize(p).ok());
+    let home_dir = dirs::home_dir();
+
+    let existing_homebrew_caskroom_dirs = if os == "macos" {
+        macos_homebrew_caskroom_candidates(
+            std::env::var_os("HOMEBREW_CASKROOM").as_deref(),
+            std::env::var_os("HOMEBREW_PREFIX").as_deref(),
+        )
+        .into_iter()
+        .filter(|path| is_non_empty_dir(path))
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    let flatpak_info_exists = os == "linux" && Path::new("/.flatpak-info").is_file();
+    let flatpak_id = if os == "linux" {
+        std::env::var_os("FLATPAK_ID")
+    } else {
+        None
+    };
+    let appimage_env = if os == "linux" {
+        std::env::var_os("APPIMAGE")
+    } else {
+        None
+    };
+    let dpkg_info_exists =
+        os == "linux" && detect_linux_dpkg_installed(Path::new("/var/lib/dpkg/info"));
+    let winget_package_exists = os == "windows"
+        && std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|dir| {
+                PathBuf::from(dir)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Packages")
+            })
+            .is_some_and(|dir| detect_winget_package_in_dir(&dir));
+
+    detect_install_source(&InstallEnv {
+        os,
+        exe_path: exe_path.as_deref(),
+        canonical_exe_path: canonical_exe_path.as_deref(),
+        home_dir: home_dir.as_deref(),
+        existing_homebrew_caskroom_dirs: &existing_homebrew_caskroom_dirs,
+        flatpak_info_exists,
+        flatpak_id: flatpak_id.as_deref(),
+        appimage_env: appimage_env.as_deref(),
+        dpkg_info_exists,
+        winget_package_exists,
+    })
+}
+
+fn resolve_update_command(
+    kind: UpdateCommandKind,
+    install_source: InstallSource,
+    staged: Option<&StagedUpdate>,
+) -> Result<String, CommandError> {
+    match kind {
+        UpdateCommandKind::PackageManager => install_source
+            .package_manager_command()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                update_error("this installation does not use a package-manager upgrade command")
+            }),
+        UpdateCommandKind::StagedInstall => {
+            let staged = staged
+                .ok_or_else(|| update_error("no verified installer has been downloaded yet"))?;
+            handoff_details(staged.target, &staged.path)
+                .1
+                .ok_or_else(|| {
+                    update_error("this verified installer does not use a terminal install command")
+                })
+        }
+    }
 }
 
 fn is_allowed_asset_redirect_host(host: &str) -> bool {
@@ -317,10 +623,10 @@ fn evaluate_release_list(
 #[cfg(test)]
 fn evaluate_releases(current_version: &str, body: &[u8]) -> Result<UpdateCheck, CommandError> {
     let eval = evaluate_release_list(current_version, body)?;
-    Ok(base_update_check(&eval))
+    Ok(base_update_check(&eval, InstallSource::Standalone))
 }
 
-fn base_update_check(eval: &EvaluatedRelease) -> UpdateCheck {
+fn base_update_check(eval: &EvaluatedRelease, install_source: InstallSource) -> UpdateCheck {
     UpdateCheck {
         current: eval.current.to_string(),
         latest: eval.latest.to_string(),
@@ -334,6 +640,8 @@ fn base_update_check(eval: &EvaluatedRelease) -> UpdateCheck {
         manifest_key_id: None,
         rekor_log_index: None,
         verification_note: None,
+        install_source,
+        package_manager_command: install_source.package_manager_command().map(str::to_owned),
     }
 }
 
@@ -566,21 +874,27 @@ pub fn app_version() -> String {
 /// Sigstore SLSA v1 bundle.
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateCheck, CommandError> {
+    let install_source = current_install_source();
     let client = build_api_client()?;
     let body = fetch_bounded(&client, RELEASES_API_URL, MAX_RESPONSE_BYTES, true).await?;
     let eval = evaluate_release_list(env!("CARGO_PKG_VERSION"), &body)?;
-    let mut check = base_update_check(&eval);
+    let mut check = base_update_check(&eval, install_source);
 
     if check.available {
         let policy = TrustPolicy::production();
         match fetch_and_verify_metadata(&eval, &policy).await {
             Ok(meta) => {
                 check.verified_2of2 = true;
-                check.artifact_name = Some(meta.verified.artifact_name);
-                check.artifact_sha256 = Some(meta.verified.artifact_sha256);
-                check.artifact_size = Some(meta.verified.artifact_size);
                 check.manifest_key_id = Some(meta.verified.manifest_key_id);
                 check.rekor_log_index = Some(meta.verified.rekor_log_index);
+                // Flatpak has no `.flatpak` release artifact in `release-manifest.json`;
+                // keep the 2-of-2 release proof (keyId + Rekor index) without exposing a
+                // mismatched `.deb` filename/SHA-256 to Flatpak users.
+                if install_source != InstallSource::Flatpak {
+                    check.artifact_name = Some(meta.verified.artifact_name);
+                    check.artifact_sha256 = Some(meta.verified.artifact_sha256);
+                    check.artifact_size = Some(meta.verified.artifact_size);
+                }
             }
             Err(note) => {
                 check.verification_note = Some(note);
@@ -600,6 +914,11 @@ pub async fn download_and_verify_update(
     state: tauri::State<'_, AppState>,
     staged_state: tauri::State<'_, StagedUpdateState>,
 ) -> Result<DownloadedUpdate, CommandError> {
+    if current_install_source() == InstallSource::Flatpak {
+        return Err(update_error(
+            "this build is managed by Flatpak; update with `flatpak update org.opensecretmanager.desktop`",
+        ));
+    }
     let api_client = build_api_client()?;
     let body = fetch_bounded(&api_client, RELEASES_API_URL, MAX_RESPONSE_BYTES, true).await?;
     let eval = evaluate_release_list(env!("CARGO_PKG_VERSION"), &body)?;
@@ -782,6 +1101,26 @@ pub fn copy_release_url(url: String) -> Result<(), CommandError> {
     })
 }
 
+/// Copies a Rust-derived package-manager upgrade command or staged terminal
+/// install command to the clipboard. Never accepts arbitrary command strings
+/// from WebView JavaScript.
+#[tauri::command]
+pub async fn copy_update_command(
+    kind: UpdateCommandKind,
+    staged_state: tauri::State<'_, StagedUpdateState>,
+) -> Result<(), CommandError> {
+    let staged = staged_state.0.lock().await.clone();
+    let command = resolve_update_command(kind, current_install_source(), staged.as_ref())?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| CommandError {
+        code: "clipboard_unavailable",
+        message: "clipboard is unavailable".into(),
+    })?;
+    clipboard.set_text(command).map_err(|_| CommandError {
+        code: "clipboard_unavailable",
+        message: "clipboard is unavailable".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -816,6 +1155,8 @@ mod tests {
                 manifest_key_id: None,
                 rekor_log_index: None,
                 verification_note: None,
+                install_source: InstallSource::Standalone,
+                package_manager_command: None,
             }
         );
     }
@@ -1094,6 +1435,316 @@ mod tests {
     #[test]
     fn app_version_parses_as_canonical_semver() {
         assert!(Version::parse(&app_version()).is_some());
+    }
+
+    #[test]
+    fn detect_install_source_handles_homebrew_cask_vs_standalone_and_dev_builds_on_macos() {
+        let apple_silicon = vec![PathBuf::from("/opt/homebrew/Caskroom/open-secret-manager")];
+        let intel = vec![PathBuf::from("/usr/local/Caskroom/open-secret-manager")];
+        let app_exe =
+            Path::new("/Applications/Open Secret Manager.app/Contents/MacOS/open-secret-manager");
+        let user_app_exe = Path::new(
+            "/Users/owner/Applications/Open Secret Manager.app/Contents/MacOS/open-secret-manager",
+        );
+        let dev_exe =
+            Path::new("/Users/owner/work/open_secret_manager/target/debug/open-secret-manager");
+
+        let detect = |exe: Option<&Path>, caskrooms: &[PathBuf]| {
+            detect_install_source(&InstallEnv {
+                os: "macos",
+                exe_path: exe,
+                canonical_exe_path: exe,
+                home_dir: Some(Path::new("/Users/owner")),
+                existing_homebrew_caskroom_dirs: caskrooms,
+                flatpak_info_exists: false,
+                flatpak_id: None,
+                appimage_env: None,
+                dpkg_info_exists: false,
+                winget_package_exists: false,
+            })
+        };
+
+        assert_eq!(
+            detect(Some(app_exe), &apple_silicon),
+            InstallSource::HomebrewCask
+        );
+        assert_eq!(detect(Some(app_exe), &intel), InstallSource::HomebrewCask);
+        assert_eq!(
+            detect(Some(user_app_exe), &apple_silicon),
+            InstallSource::HomebrewCask
+        );
+        // APFS case-insensitive path matching.
+        let lower_exe =
+            Path::new("/applications/open secret manager.app/contents/macos/open-secret-manager");
+        assert_eq!(
+            detect(Some(lower_exe), &apple_silicon),
+            InstallSource::HomebrewCask
+        );
+        // Symlinked or directly launched from Caskroom.
+        let caskroom_exe = Path::new(
+            "/opt/homebrew/Caskroom/open-secret-manager/0.6.0/Open Secret Manager.app/Contents/MacOS/open-secret-manager",
+        );
+        assert_eq!(
+            detect(Some(caskroom_exe), &apple_silicon),
+            InstallSource::HomebrewCask
+        );
+        // Local dev build must NOT be classified as Homebrew even if Caskroom exists on host.
+        assert_eq!(
+            detect(Some(dev_exe), &apple_silicon),
+            InstallSource::Standalone
+        );
+        // Manual DMG install without Caskroom stays Standalone.
+        assert_eq!(detect(Some(app_exe), &[]), InstallSource::Standalone);
+    }
+
+    #[test]
+    fn homebrew_caskroom_candidates_respect_custom_env_and_non_empty_dirs() {
+        let candidates = macos_homebrew_caskroom_candidates(
+            Some(OsStr::new("/custom/Caskroom")),
+            Some(OsStr::new("/custom/brew")),
+        );
+        assert_eq!(
+            candidates,
+            vec![
+                PathBuf::from("/custom/Caskroom/open-secret-manager"),
+                PathBuf::from("/custom/brew/Caskroom/open-secret-manager"),
+                PathBuf::from("/opt/homebrew/Caskroom/open-secret-manager"),
+                PathBuf::from("/usr/local/Caskroom/open-secret-manager"),
+            ]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let cask_dir = dir.path().join("open-secret-manager");
+        fs::create_dir(&cask_dir).unwrap();
+        assert!(
+            !is_non_empty_dir(&cask_dir),
+            "empty leftover directory must not be treated as an active cask"
+        );
+        fs::create_dir(cask_dir.join("0.6.0")).unwrap();
+        assert!(is_non_empty_dir(&cask_dir));
+    }
+
+    #[test]
+    fn detect_install_source_handles_linux_flatpak_appimage_deb_and_standalone() {
+        let usr_bin = Path::new("/usr/bin/open-secret-manager");
+        let dev_bin = Path::new("/home/owner/target/release/open-secret-manager");
+
+        let make = |exe: &Path,
+                    flatpak_info: bool,
+                    flatpak_id: Option<&str>,
+                    appimage: Option<&str>,
+                    dpkg: bool| {
+            detect_install_source(&InstallEnv {
+                os: "linux",
+                exe_path: Some(exe),
+                canonical_exe_path: Some(exe),
+                home_dir: Some(Path::new("/home/owner")),
+                existing_homebrew_caskroom_dirs: &[],
+                flatpak_info_exists: flatpak_info,
+                flatpak_id: flatpak_id.map(OsStr::new),
+                appimage_env: appimage.map(OsStr::new),
+                dpkg_info_exists: dpkg,
+                winget_package_exists: false,
+            })
+        };
+
+        // Flatpak takes top precedence via /.flatpak-info or FLATPAK_ID.
+        assert_eq!(
+            make(
+                Path::new("/app/bin/open-secret-manager"),
+                true,
+                None,
+                None,
+                true
+            ),
+            InstallSource::Flatpak
+        );
+        assert_eq!(
+            make(
+                Path::new("/app/bin/open-secret-manager"),
+                false,
+                Some("org.opensecretmanager.desktop"),
+                None,
+                false,
+            ),
+            InstallSource::Flatpak
+        );
+        // Unrelated FLATPAK_ID does not trigger Flatpak.
+        assert_eq!(
+            make(dev_bin, false, Some("org.example.other"), None, false),
+            InstallSource::Standalone
+        );
+        // AppImage overrides system dpkg presence.
+        assert_eq!(
+            make(
+                Path::new("/tmp/.mount_osm/usr/bin/open-secret-manager"),
+                false,
+                None,
+                Some("/home/owner/Open-Secret-Manager-0.6.0-linux-amd64.AppImage"),
+                true,
+            ),
+            InstallSource::AppImage
+        );
+        // System .deb requires both /usr/bin executable and dpkg list file.
+        assert_eq!(
+            make(usr_bin, false, None, None, true),
+            InstallSource::SystemDeb
+        );
+        assert_eq!(
+            make(usr_bin, false, None, None, false),
+            InstallSource::Standalone
+        );
+        assert_eq!(
+            make(dev_bin, false, None, None, true),
+            InstallSource::Standalone
+        );
+
+        // dpkg info directory probe.
+        let dpkg_dir = tempfile::tempdir().unwrap();
+        assert!(!detect_linux_dpkg_installed(dpkg_dir.path()));
+        fs::write(
+            dpkg_dir.path().join("open-secret-manager:amd64.list"),
+            b"/usr/bin/open-secret-manager\n",
+        )
+        .unwrap();
+        assert!(detect_linux_dpkg_installed(dpkg_dir.path()));
+    }
+
+    #[test]
+    fn detect_install_source_handles_windows_winget_and_standalone() {
+        let packages_dir = tempfile::tempdir().unwrap();
+        assert!(!detect_winget_package_in_dir(packages_dir.path()));
+        // A plain file with matching prefix must not count as a package directory.
+        fs::write(
+            packages_dir
+                .path()
+                .join("tksuns12.OpenSecretManager_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+            b"not-a-dir",
+        )
+        .unwrap();
+        assert!(!detect_winget_package_in_dir(packages_dir.path()));
+        fs::remove_file(
+            packages_dir
+                .path()
+                .join("tksuns12.OpenSecretManager_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+        )
+        .unwrap();
+        fs::create_dir(
+            packages_dir
+                .path()
+                .join("tksuns12.opensecretmanager_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+        )
+        .unwrap();
+        assert!(detect_winget_package_in_dir(packages_dir.path()));
+
+        assert_eq!(
+            detect_install_source(&InstallEnv {
+                os: "windows",
+                exe_path: Some(Path::new(
+                    r"C:\Users\owner\AppData\Local\Open Secret Manager\open-secret-manager.exe"
+                )),
+                canonical_exe_path: None,
+                home_dir: None,
+                existing_homebrew_caskroom_dirs: &[],
+                flatpak_info_exists: false,
+                flatpak_id: None,
+                appimage_env: None,
+                dpkg_info_exists: false,
+                winget_package_exists: true,
+            }),
+            InstallSource::Winget
+        );
+        assert_eq!(
+            detect_install_source(&InstallEnv {
+                os: "windows",
+                exe_path: Some(Path::new(
+                    r"C:\Users\owner\AppData\Local\Open Secret Manager\open-secret-manager.exe"
+                )),
+                canonical_exe_path: None,
+                home_dir: None,
+                existing_homebrew_caskroom_dirs: &[],
+                flatpak_info_exists: false,
+                flatpak_id: None,
+                appimage_env: None,
+                dpkg_info_exists: false,
+                winget_package_exists: false,
+            }),
+            InstallSource::Standalone
+        );
+    }
+
+    #[test]
+    fn resolve_update_command_returns_only_canonical_rust_derived_commands() {
+        assert_eq!(
+            resolve_update_command(
+                UpdateCommandKind::PackageManager,
+                InstallSource::HomebrewCask,
+                None,
+            )
+            .unwrap(),
+            "brew upgrade --cask open-secret-manager"
+        );
+        assert_eq!(
+            resolve_update_command(
+                UpdateCommandKind::PackageManager,
+                InstallSource::Flatpak,
+                None,
+            )
+            .unwrap(),
+            "flatpak update org.opensecretmanager.desktop"
+        );
+        assert_eq!(
+            resolve_update_command(
+                UpdateCommandKind::PackageManager,
+                InstallSource::Winget,
+                None,
+            )
+            .unwrap(),
+            "winget upgrade --id tksuns12.OpenSecretManager"
+        );
+        assert!(resolve_update_command(
+            UpdateCommandKind::PackageManager,
+            InstallSource::Standalone,
+            None,
+        )
+        .is_err());
+
+        let staged_deb = StagedUpdate {
+            version: "0.6.0".into(),
+            artifact_name: "Open-Secret-Manager-0.6.0-linux-amd64.deb".into(),
+            path: PathBuf::from("/tmp/verified-updates/Open-Secret-Manager-0.6.0-linux-amd64.deb"),
+            sha256: [0u8; 32],
+            target: DesktopTarget::LinuxAmd64,
+        };
+        assert_eq!(
+            resolve_update_command(
+                UpdateCommandKind::StagedInstall,
+                InstallSource::SystemDeb,
+                Some(&staged_deb),
+            )
+            .unwrap(),
+            "sudo apt install '/tmp/verified-updates/Open-Secret-Manager-0.6.0-linux-amd64.deb'"
+        );
+
+        let staged_dmg = StagedUpdate {
+            version: "0.6.0".into(),
+            artifact_name: "Open-Secret-Manager-0.6.0-macos-arm64.dmg".into(),
+            path: PathBuf::from("/tmp/verified-updates/Open-Secret-Manager-0.6.0-macos-arm64.dmg"),
+            sha256: [0u8; 32],
+            target: DesktopTarget::MacosArm64,
+        };
+        assert!(resolve_update_command(
+            UpdateCommandKind::StagedInstall,
+            InstallSource::Standalone,
+            Some(&staged_dmg),
+        )
+        .is_err());
+        assert!(resolve_update_command(
+            UpdateCommandKind::StagedInstall,
+            InstallSource::SystemDeb,
+            None,
+        )
+        .is_err());
     }
 
     #[tokio::test]

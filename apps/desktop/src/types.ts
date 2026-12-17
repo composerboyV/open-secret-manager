@@ -308,6 +308,18 @@ export type BackupAge = {
   device: string | null;
 };
 
+/** Local installation source detected strictly from read-only OS/runtime paths. */
+export type InstallSource =
+  | "homebrew_cask"
+  | "flatpak"
+  | "app_image"
+  | "system_deb"
+  | "winget"
+  | "standalone";
+
+/** Which Rust-derived update command to copy to the clipboard. */
+export type UpdateCommandKind = "package_manager" | "staged_install";
+
 /** Result of a check for a newer desktop release on GitHub (ADR-0003). */
 export type UpdateCheck = {
   current: string;
@@ -322,6 +334,8 @@ export type UpdateCheck = {
   manifestKeyId: string | null;
   rekorLogIndex: number | null;
   verificationNote: string | null;
+  installSource: InstallSource;
+  packageManagerCommand: string | null;
 };
 
 /** Result of downloading and 2-of-2 verifying a desktop installer on disk. */
@@ -333,7 +347,7 @@ export type DownloadedUpdate = {
   filePath: string;
   manifestKeyId: string;
   rekorLogIndex: number;
-  handoffKind: "open_dmg" | "run_installer" | "reveal_deb";
+  handoffKind: "open_dmg" | "run_installer" | "reveal_deb" | "reveal_appimage";
   installCommand: string | null;
 };
 
@@ -1012,6 +1026,8 @@ export type DesktopBridge = {
   openVerifiedUpdate: () => Promise<void>;
   /** Copies a validated desktop release URL to the clipboard. */
   copyReleaseUrl: (url: string) => Promise<void>;
+  /** Copies a Rust-derived package-manager or staged install command to the clipboard. */
+  copyUpdateCommand: (kind: UpdateCommandKind) => Promise<void>;
   /** Opt-in Desktop SSH Agent status, configuration, and signing approval (ADR-0006). */
   sshAgentStatus: () => Promise<SshAgentStatus>;
   setSshAgentEnabled: (enabled: boolean) => Promise<SshAgentStatus>;

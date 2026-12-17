@@ -1530,6 +1530,78 @@ export const bridge: DesktopBridge = {
   async checkForUpdates() {
     const invoke = native();
     if (invoke) return (await invoke("check_for_updates")) as UpdateCheck;
+    if (previewAsks("update-homebrew")) {
+      return {
+        current: "0.3.0",
+        latest: "0.4.0",
+        available: true,
+        releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.4.0",
+        publishedAt: "2026-12-12",
+        verified2of2: true,
+        artifactName: "Open-Secret-Manager-0.4.0-macos-arm64.dmg",
+        artifactSha256: "27729bcac86ddb4f2b07b44a188024038e2ec34282f4facdd3b57fb1cb9f6bc4",
+        artifactSize: 10634365,
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        verificationNote: null,
+        installSource: "homebrew_cask",
+        packageManagerCommand: "brew upgrade --cask open-secret-manager",
+      };
+    }
+    if (previewAsks("update-flatpak")) {
+      return {
+        current: "0.3.0",
+        latest: "0.4.0",
+        available: true,
+        releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.4.0",
+        publishedAt: "2026-12-12",
+        verified2of2: true,
+        artifactName: null,
+        artifactSha256: null,
+        artifactSize: null,
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        verificationNote: null,
+        installSource: "flatpak",
+        packageManagerCommand: "flatpak update org.opensecretmanager.desktop",
+      };
+    }
+    if (previewAsks("update-appimage")) {
+      return {
+        current: "0.3.0",
+        latest: "0.4.0",
+        available: true,
+        releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.4.0",
+        publishedAt: "2026-12-12",
+        verified2of2: true,
+        artifactName: "Open-Secret-Manager-0.4.0-linux-amd64.AppImage",
+        artifactSha256: "7f757e07b1e59400a94cf817e29ca9e77cafc94b97e55b9e607fa6d34f6583f2",
+        artifactSize: 14200000,
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        verificationNote: null,
+        installSource: "app_image",
+        packageManagerCommand: null,
+      };
+    }
+    if (previewAsks("update-winget")) {
+      return {
+        current: "0.3.0",
+        latest: "0.4.0",
+        available: true,
+        releaseUrl: "https://github.com/tksuns12/open-secret-manager/releases/tag/desktop-v0.4.0",
+        publishedAt: "2026-12-12",
+        verified2of2: true,
+        artifactName: "Open-Secret-Manager-0.4.0-windows-x64-setup.exe",
+        artifactSha256: "06c739364a0c258d87f2290caee279e08b51c4edc5b0aec9b5ae328d8fe95659",
+        artifactSize: 9800000,
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        verificationNote: null,
+        installSource: "winget",
+        packageManagerCommand: "winget upgrade --id tksuns12.OpenSecretManager",
+      };
+    }
     if (previewAsks("update-verified")) {
       return {
         current: "0.3.0",
@@ -1544,6 +1616,8 @@ export const bridge: DesktopBridge = {
         manifestKeyId: "5dd63d873a08b985",
         rekorLogIndex: 4359820615,
         verificationNote: null,
+        installSource: "standalone",
+        packageManagerCommand: null,
       };
     }
     if (previewAsks("update-available")) {
@@ -1560,6 +1634,8 @@ export const bridge: DesktopBridge = {
         manifestKeyId: null,
         rekorLogIndex: null,
         verificationNote: "This release does not include a 2-of-2 signed manifest yet; verify and download from the GitHub release page.",
+        installSource: "standalone",
+        packageManagerCommand: null,
       };
     }
     return {
@@ -1575,12 +1651,47 @@ export const bridge: DesktopBridge = {
       manifestKeyId: null,
       rekorLogIndex: null,
       verificationNote: null,
+      installSource: "standalone",
+      packageManagerCommand: null,
     };
   },
   async downloadVerifiedUpdate() {
     const invoke = native();
     if (invoke) return (await invoke("download_and_verify_update")) as DownloadedUpdate;
-    if (!previewAsks("update-verified")) {
+    if (previewAsks("update-flatpak")) {
+      throw {
+        code: "update_check_failed",
+        message: "this build is managed by Flatpak; update with `flatpak update org.opensecretmanager.desktop`",
+      };
+    }
+    if (previewAsks("update-appimage")) {
+      const path = "/tmp/verified-updates/Open-Secret-Manager-0.4.0-linux-amd64.AppImage";
+      return {
+        version: "0.4.0",
+        artifactName: "Open-Secret-Manager-0.4.0-linux-amd64.AppImage",
+        artifactSha256: "7f757e07b1e59400a94cf817e29ca9e77cafc94b97e55b9e607fa6d34f6583f2",
+        artifactSize: 14200000,
+        filePath: path,
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        handoffKind: "reveal_appimage",
+        installCommand: `chmod +x '${path}' && '${path}'`,
+      };
+    }
+    if (previewAsks("update-winget")) {
+      return {
+        version: "0.4.0",
+        artifactName: "Open-Secret-Manager-0.4.0-windows-x64-setup.exe",
+        artifactSha256: "06c739364a0c258d87f2290caee279e08b51c4edc5b0aec9b5ae328d8fe95659",
+        artifactSize: 9800000,
+        filePath: "C:\\Users\\preview\\AppData\\Local\\OpenSecretManager\\verified-updates\\Open-Secret-Manager-0.4.0-windows-x64-setup.exe",
+        manifestKeyId: "5dd63d873a08b985",
+        rekorLogIndex: 4359820615,
+        handoffKind: "run_installer",
+        installCommand: null,
+      };
+    }
+    if (!previewAsks("update-verified") && !previewAsks("update-homebrew")) {
       throw { code: "update_check_failed", message: "no 2-of-2 verified update available" };
     }
     return {
@@ -1603,6 +1714,25 @@ export const bridge: DesktopBridge = {
     const invoke = native();
     if (invoke) { await invoke("copy_release_url", { url }); return; }
     await navigator.clipboard?.writeText(url);
+  },
+  async copyUpdateCommand(kind) {
+    const invoke = native();
+    if (invoke) { await invoke("copy_update_command", { kind }); return; }
+    const command = kind === "package_manager"
+      ? (previewAsks("update-homebrew")
+          ? "brew upgrade --cask open-secret-manager"
+          : previewAsks("update-flatpak")
+            ? "flatpak update org.opensecretmanager.desktop"
+            : previewAsks("update-winget")
+              ? "winget upgrade --id tksuns12.OpenSecretManager"
+              : null)
+      : (previewAsks("update-appimage")
+          ? "chmod +x '/tmp/verified-updates/Open-Secret-Manager-0.4.0-linux-amd64.AppImage' && '/tmp/verified-updates/Open-Secret-Manager-0.4.0-linux-amd64.AppImage'"
+          : null);
+    if (!command) {
+      throw { code: "update_check_failed", message: "no update command available" };
+    }
+    await navigator.clipboard?.writeText(command);
   },
   async sshAgentStatus() {
     const invoke = native();
