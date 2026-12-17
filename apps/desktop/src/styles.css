@@ -172,9 +172,9 @@
     --warn-muted: #dcb68b;
 
     --danger-bg: #2b1917;
-    --danger-border: #63342d;
-    --danger-fg: #f6b5a9;
-    --danger-muted: #e5aca0;
+    --danger-border: #8f423b;
+    --danger-fg: #ff8e84;
+    --danger-muted: #e8a49c;
     --danger-action-bg: #b52f21;
     --danger-action-hover: #9d271b;
     --danger-action-fg: #ffffff;
@@ -334,9 +334,9 @@
   --warn-fg: #f3c186;
   --warn-muted: #dcb68b;
   --danger-bg: #2b1917;
-  --danger-border: #63342d;
-  --danger-fg: #f6b5a9;
-  --danger-muted: #e5aca0;
+  --danger-border: #8f423b;
+  --danger-fg: #ff8e84;
+  --danger-muted: #e8a49c;
   --danger-action-bg: #b52f21;
   --danger-action-hover: #9d271b;
   --danger-action-fg: #ffffff;
@@ -1102,6 +1102,13 @@ button {
 
 .lock-stage-vaults .vault-slot-wrap {
   flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.lock-stage-vaults .vault-slot-wrap.active {
+  background-color: var(--surface);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-xs);
 }
 
 .lock-stage-vaults .vault-slot-row {
@@ -1197,7 +1204,7 @@ button.sync-status:disabled {
 }
 
 .offline .status-dot {
-  background-color: var(--danger-dot);
+  background-color: var(--muted-fg);
 }
 
 .icon-button {
@@ -2693,8 +2700,11 @@ button.history-note:hover {
 
 .generator-toggle-row code,
 .generator-look-alike code {
-  margin-left: 4px;
-  color: var(--accent);
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: var(--surface-subtle);
+  color: var(--ink-secondary);
   font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 600;
@@ -2981,8 +2991,13 @@ button.history-note:hover {
   padding-right: 16px;
 }
 
+.generator-modal .form-actions {
+  justify-content: flex-end;
+}
+
 .generator-modal .form-actions .generate-button {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  min-width: 132px;
 }
 
 .form-actions .secondary,
@@ -3168,6 +3183,7 @@ button.history-note:hover {
 .device-panel .link-button {
   justify-self: start;
   text-align: left;
+  margin-left: -8px;
 }
 
 .devices-hero-bar {
@@ -3322,17 +3338,19 @@ button.history-note:hover {
 }
 
 .link-button {
-  margin-top: 4px;
-  padding: 2px 0;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
   color: var(--accent);
   background-color: transparent;
   font-size: 12.5px;
   font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .link-button:hover {
+  background-color: var(--surface-hover);
   color: var(--accent-bright);
 }
 
@@ -3622,7 +3640,7 @@ button.history-note:hover {
   padding: 2.5px 8px;
   border: 1px solid var(--surface-border);
   border-radius: 5px;
-  background-color: var(--surface-subtle);
+  background-color: var(--surface-card);
   color: var(--ink-secondary);
   font-size: 11.5px;
   font-weight: 500;
@@ -3659,7 +3677,7 @@ button.history-note:hover {
 }
 
 .record-tags .tag-chip {
-  background-color: var(--surface-subtle);
+  background-color: var(--surface-card);
   border: 1px solid var(--surface-border);
   color: var(--ink-secondary);
 }

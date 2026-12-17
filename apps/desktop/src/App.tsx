@@ -1750,9 +1750,9 @@ function App() {
               )}
               <div className="top-actions">
                 <button className={`sync-status ${syncLabel(sync).tone}`} onClick={() => devicesUnavailable ? setNotice(t("Sync is unavailable in the browser preview")) : switchView("devices")} disabled={devicesUnavailable} title={sync.message ?? undefined}><span className="status-dot" aria-hidden="true" />{syncLabel(sync).text}</button>
-                {unlockedSlotCount > 0 && <button className="lock-all-btn" title={t("Lock all vaults")} onClick={() => void lockAll()}>{t("Lock all")}</button>}
-                <button className="icon-button" title={t("Settings")} aria-label={t("Settings")} onClick={() => switchView("settings")}><SettingsIcon size={17} aria-hidden="true" /></button>
                 <button className="icon-button" title={themeToggleLabel} aria-label={themeToggleLabel} onClick={toggleTheme}>{theme === "dark" ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}</button>
+                <button className="icon-button" title={t("Settings")} aria-label={t("Settings")} onClick={() => switchView("settings")}><SettingsIcon size={17} aria-hidden="true" /></button>
+                {unlockedSlotCount > 0 && <button className="lock-all-btn" title={t("Lock all vaults")} onClick={() => void lockAll()}>{t("Lock all")}</button>}
               </div>
             </header>
             <div className="lock-stage-body">{lockStageContent}</div>
