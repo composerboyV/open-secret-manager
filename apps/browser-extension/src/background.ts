@@ -271,7 +271,7 @@ function recordNoPasskeyHit(origin: string, options?: string) {
 function show(tabId: number, mark: Mark, text: string) {
   tabStatus.set(tabId, { mark, text });
   const badge = { waiting: "…", filled: "✓", save: "+", problem: "!", none: "" }[mark];
-  const color = mark === "problem" ? "#b3402a" : mark === "save" ? "#b57524" : "#8d673a";
+  const color = mark === "problem" ? "#a32919" : mark === "filled" ? "#1e7a46" : "#b44b2c";
   // Chain title -> color -> badge text so any caller observing the badge already sees the matching title.
   const baseTitle = actionTitle();
   void chrome.action.setTitle({ tabId, title: text ? `${baseTitle}\n${text}` : baseTitle })

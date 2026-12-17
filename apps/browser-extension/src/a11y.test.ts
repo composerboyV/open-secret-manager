@@ -147,7 +147,7 @@ test("vault.html exposes landmarks, vertical tablist semantics, and live status"
   assert.match(vaultHtml, /role="tabpanel"/);
 });
 
-test("osm-theme.css Warm Paper (light) and Warm Obsidian (dark) color tokens meet WCAG 2.1 AA (>= 4.5:1)", () => {
+test("osm-theme.css Porcelain (light) and Graphite (dark) color tokens meet WCAG 2.1 AA (>= 4.5:1)", () => {
   const { light, dark, explicitLight, explicitDark } = extractSharedThemes(themeCss);
 
   // Explicit theme override blocks must match the media-query defaults.

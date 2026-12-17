@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="osm-theme.css">
 <style>
   body {
-    max-width: 52rem;
+    max-width: 54rem;
     margin: 0 auto;
     padding: 24px 20px 48px;
   }
@@ -27,8 +27,9 @@
     gap: 12px;
   }
   .brand-row h1 {
+    font-family: var(--font-display);
     font-size: 20px;
-    font-weight: 800;
+    font-weight: 700;
     letter-spacing: -0.03em;
     margin: 0;
   }
@@ -48,13 +49,11 @@
     color: var(--muted-fg);
   }
   .section-eyebrow {
-    margin: 0 0 8px;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--accent);
+    margin: 0 0 10px 2px;
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted-fg);
   }
   .mode-grid {
     display: grid;
@@ -76,21 +75,20 @@
     width: 100%;
     padding: 15px 16px;
     text-align: left;
-    border-radius: var(--radius-md);
-    border: 1.5px solid var(--surface-border);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--surface-border);
     background: var(--surface-card);
     color: var(--ink);
-    box-shadow: var(--shadow-sm);
     font-weight: 400;
   }
   .mode-card:hover:not(:disabled) {
     border-color: var(--border-strong);
-    background: var(--surface-subtle);
+    background: var(--surface-hover);
   }
   .mode-card[data-active="true"] {
     border-color: var(--accent);
     background: var(--surface);
-    box-shadow: 0 0 0 1px var(--accent), var(--shadow-md);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
   .mode-card-top {
     width: 100%;
@@ -100,8 +98,8 @@
     gap: 8px;
   }
   .mode-card-title {
-    font-size: 14.5px;
-    font-weight: 750;
+    font-size: 14px;
+    font-weight: 700;
     letter-spacing: -0.015em;
   }
   .mode-card-desc {
@@ -136,19 +134,19 @@
     background: var(--filled-fg);
   }
   .option-section {
-    padding: 20px 22px;
+    padding: 18px 20px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--surface-border);
     background: var(--surface-card);
-    box-shadow: var(--shadow-sm);
     margin-bottom: 16px;
   }
   .option-section[data-highlight="true"] {
     border-color: var(--accent);
   }
   .option-section h2 {
-    font-size: 16px;
-    font-weight: 750;
+    font-family: var(--font-display);
+    font-size: 15.5px;
+    font-weight: 700;
     letter-spacing: -0.02em;
     margin: 0 0 8px;
     display: flex;
@@ -214,9 +212,9 @@
     background: var(--surface);
   }
   .card.sas {
-    background: var(--badge-bg);
-    color: var(--badge-fg);
-    border-color: transparent;
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    border-color: var(--warn-border);
     text-align: center;
     padding: 18px;
   }
@@ -275,7 +273,7 @@
 <main>
   <header class="page-header">
     <div class="brand-row">
-      <img src="icons/icon-32.png" alt="" class="brand-mark brand-mark-lg" width="30" height="30">
+      <img src="icons/icon-128.png" alt="" class="brand-mark brand-mark-lg" width="30" height="30">
       <div>
         <h1 data-i18n="extName">Open Secret Manager</h1>
         <p class="brand-sub" data-i18n="optionsSubtitle">Choose how this browser connects to your encrypted vault.</p>
@@ -291,7 +289,7 @@
     </div>
   </header>
 
-  <p class="section-eyebrow" data-i18n="optionsActiveModeEyebrow">ACTIVE CUSTODY MODE</p>
+  <p class="section-eyebrow" data-i18n="optionsActiveModeEyebrow">Active custody mode</p>
   <div id="mode-cards" class="mode-grid" role="group" aria-label="Vault custody mode">
     <button type="button" id="mode-card-native" class="mode-card" data-active="true">
       <div class="mode-card-top">
@@ -333,7 +331,7 @@
   <section class="option-section" aria-labelledby="all-sites-label">
     <h2 data-i18n="optionsPermissionsHeading">Site permissions</h2>
     <label class="check" id="all-sites-label"><input type="checkbox" id="all-sites" aria-describedby="all-sites-on-desc all-sites-off-desc"> <span data-i18n="optionsAllSitesLabel">Passkeys, cross-origin card frames, and toolbar save badge on form submit</span></label>
-    <p id="all-sites-on-desc" class="perm-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them (never injecting visible page overlays). A page's call for a passkey goes to Open Secret Manager; a card's number in a payment provider's frame can be filled; and submitting a newly typed password shows an amber + badge on the toolbar button for 2 minutes in volatile memory so you can save or update it with one click.</p>
+    <p id="all-sites-on-desc" class="perm-desc" data-i18n="optionsAllSitesOnBody">With this on, the extension can read and change every https page you open, and puts a small script into each of them (never injecting visible page overlays). A page's call for a passkey goes to Open Secret Manager; a card's number in a payment provider's frame can be filled; and submitting a newly typed password shows a + badge on the toolbar button for 2 minutes in volatile memory so you can save or update it with one click.</p>
     <p id="all-sites-off-desc" class="perm-desc" data-i18n="optionsAllSitesOffBody">With it off, the extension reaches only the page you press its button on, and runs nothing in pages otherwise.</p>
     <p id="state" class="perm-desc" role="status" aria-live="polite" aria-atomic="true"></p>
   </section>

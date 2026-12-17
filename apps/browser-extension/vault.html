@@ -28,14 +28,16 @@
     flex-wrap: wrap;
   }
   h1 {
+    font-family: var(--font-display);
     font-size: 18px;
-    font-weight: 800;
+    font-weight: 700;
     letter-spacing: -0.025em;
     margin: 0;
   }
   h2 {
+    font-family: var(--font-display);
     font-size: 16px;
-    font-weight: 750;
+    font-weight: 700;
     letter-spacing: -0.02em;
     margin: 0 0 10px;
   }
@@ -77,18 +79,18 @@
   }
   .lock-hero {
     text-align: center;
-    margin-bottom: 16px;
+    margin-bottom: 18px;
   }
   .lock-hero img {
-    width: 44px;
-    height: 44px;
-    border-radius: 11px;
-    margin: 0 auto 12px;
+    width: 72px;
+    height: 72px;
+    border-radius: 17px;
+    margin: 0 auto 14px;
     display: block;
     box-shadow: var(--shadow-md);
   }
   .lock-hero h2 {
-    font-size: 19px;
+    font-size: 20px;
     margin-bottom: 6px;
   }
   .grid-2 {
@@ -114,24 +116,21 @@
     border-radius: var(--radius-lg);
     border: 1px solid var(--surface-border);
     background: var(--surface-card);
-    box-shadow: var(--shadow-sm);
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
   .sidebar-caption {
-    margin: 4px 10px 4px;
-    font-family: var(--font-mono);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    margin: 6px 10px 4px;
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--muted-fg);
   }
   .tabs {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
   @media (max-width: 860px) {
     .vault-sidebar {
@@ -148,12 +147,12 @@
   .tab-btn {
     width: 100%;
     justify-content: flex-start;
-    padding: 8px 11px;
+    padding: 7.5px 10px;
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
     background: transparent;
-    color: var(--muted-fg);
-    font-weight: 600;
+    color: var(--ink-secondary);
+    font-weight: 500;
     font-size: 13px;
   }
   @media (max-width: 860px) {
@@ -162,16 +161,15 @@
     }
   }
   .tab-btn:hover {
-    background: var(--surface-subtle);
+    background: var(--surface-hover);
     color: var(--ink);
     border-color: transparent;
   }
   .tab-btn[aria-selected="true"] {
-    background: var(--surface);
-    color: var(--accent);
-    border-color: var(--surface-border);
-    box-shadow: inset 3px 0 0 var(--accent), var(--shadow-sm);
-    font-weight: 700;
+    background: var(--surface-selected);
+    color: var(--ink);
+    border-color: transparent;
+    font-weight: 600;
   }
   .tab-count {
     margin-left: auto;
@@ -262,13 +260,12 @@
     font-weight: 400;
   }
   .item-row:hover {
-    background: var(--surface-subtle);
+    background: var(--surface-hover);
     border-color: transparent;
   }
   .item-row[aria-current="true"] {
-    background: var(--surface);
-    border-color: var(--accent);
-    box-shadow: inset 3px 0 0 var(--accent), var(--shadow-sm);
+    background: var(--surface-selected);
+    border-color: var(--surface-border);
   }
   .item-row-copy {
     min-width: 0;
@@ -299,7 +296,7 @@
     flex-shrink: 0;
   }
   .fav-star {
-    color: var(--accent);
+    color: var(--favorite-fg);
     font-size: 12px;
   }
   .detail-head {
@@ -349,11 +346,9 @@
     }
   }
   .detail-k {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
     color: var(--muted-fg);
   }
   .detail-v {
@@ -367,7 +362,7 @@
     letter-spacing: 0.06em;
     padding: 12px 14px;
     border-radius: var(--radius-sm);
-    background: var(--surface);
+    background: var(--surface-subtle);
     border: 1px solid var(--surface-border);
     color: var(--ink);
     word-break: break-all;
@@ -379,19 +374,22 @@
     gap: 10px;
     padding: 6px 12px;
     border-radius: var(--radius-sm);
-    background: var(--badge-bg);
-    color: var(--badge-fg);
+    background: var(--surface-subtle);
+    border: 1px solid var(--surface-border);
+    color: var(--ink);
     font-family: var(--font-mono);
     font-size: 17px;
-    font-weight: 800;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0.12em;
   }
   .clipboard-banner {
     font-size: 12px;
     padding: 9px 12px;
     border-radius: var(--radius-sm);
-    background: var(--badge-bg);
-    color: var(--badge-fg);
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: var(--warn-fg);
     margin: 0 0 12px;
   }
   .empty-pane {
@@ -411,13 +409,14 @@
   }
   .tag-pill {
     display: inline-block;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    padding: 2px 9px;
-    border-radius: 999px;
-    background: var(--surface-subtle);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2.5px 8px;
+    border-radius: 5px;
+    background: var(--surface);
     border: 1px solid var(--surface-border);
-    color: var(--ink);
+    color: var(--ink-secondary);
     margin-right: 5px;
     margin-bottom: 4px;
   }
@@ -440,7 +439,7 @@
 <body>
 <header>
   <div class="brand">
-    <img src="icons/icon-32.png" alt="" class="brand-mark brand-mark-lg" width="30" height="30">
+    <img src="icons/icon-128.png" alt="" class="brand-mark brand-mark-lg" width="30" height="30">
     <h1 data-i18n="extName">Open Secret Manager</h1>
     <span class="badge" data-i18n="vaultHeaderBadge">Standalone · Tier 2</span>
   </div>
@@ -549,7 +548,7 @@
   <section id="view-locked" class="narrow" hidden>
     <div class="card" style="padding: 24px 26px;">
       <div class="lock-hero">
-        <img src="icons/icon-48.png" alt="" width="44" height="44">
+        <img src="icons/icon-128.png" alt="" width="72" height="72">
         <h2 data-i18n="vaultLockedHeading">Unlock standalone vault</h2>
         <p class="muted" style="margin: 0;" data-i18n="vaultLockedDesc">Your vault stays encrypted in local extension storage. Closing this window wipes all keys from memory immediately.</p>
       </div>
@@ -599,7 +598,6 @@
 
     <div class="vault-shell">
       <aside class="vault-sidebar" aria-label="Vault navigation">
-        <button id="sidebar-new-btn" type="button" class="primary" style="width: 100%;" data-i18n="vaultNewItemBtn">+ New</button>
         <nav class="tabs" role="tablist" aria-orientation="vertical" aria-label="Vault sections">
           <div class="sidebar-caption" data-i18n="vaultNavVaultCaption">Vault</div>
           <button type="button" class="tab-btn" role="tab" id="tab-items" aria-selected="true" data-panel="panel-items">
