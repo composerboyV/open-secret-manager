@@ -55,8 +55,9 @@ surface. The project explicitly does **not** intend to:
    and 15-target `libFuzzer` with PR/push 3-shard ASan corpus regression replay
    and twice-weekly 120s/target sharded fuzzing in `.github/workflows/fuzz.yml`
    are all live), keep dependencies current (`cargo audit --deny warnings`,
-   Dependabot, workspace-wide RustCrypto/`rusqlite` upgrades shipped in #62),
-   and expand script tests & contributor DX (#50, #65, #66).
+   Dependabot, workspace-wide RustCrypto/`rusqlite` upgrades shipped in #62,
+   and PR template & dependency-policy tests shipped in #65/#66),
+   and expand remaining script tests (#50).
 4. **Physical-device verification & iOS parity (#61):** Verify live interactive
    Windows Hello, session sleep/lock, and Named Pipe SSH Agent on a physical
    Windows desktop, live Touch ID on a packaged macOS `.app`, physical Linux
@@ -66,17 +67,27 @@ surface. The project explicitly does **not** intend to:
    `0.7.0`, including multi-vault workspaces, encrypted attachments, opt-in
    HIBP k-Anonymity check, SSH public key display, and opt-in 2-of-2 verified
    update checks).
-5. **Package distribution completion:** Complete `microsoft/winget-pkgs`
-   initial publication (`#493509`, all 10 validation checks + CLA passed,
-   awaiting moderator merge) and submit the `0.6.0` update manifests
+5. **Package distribution completion & package-manager-aware updates:**
+   Complete `microsoft/winget-pkgs` initial publication (`#493509`, all 10
+   validation checks + CLA passed, awaiting moderator merge) and submit the
+   `0.6.0` update manifests
    (`packaging/winget/manifests/t/tksuns12/OpenSecretManager/0.6.0/`); reopen
    F-Droid inclusion (`fdroid/fdroiddata!57672`, build/APK checks passed,
    paused for F-Droid's 3-month active development rule) after `2026-12-30`
-   with `0.7.0+`; and expand Linux packaging alongside the shipped `.deb`,
+   with `0.7.0+`; expand Linux packaging alongside the shipped `.deb`,
    `.AppImage`, and minimal-permission Flatpak manifest/AppStream package (#54)
-   with community AUR & NixOS templates (#60). Homebrew
+   with community AUR & NixOS templates (#60); and make Desktop's opt-in
+   2-of-2 verified update handoff package-manager-aware across Homebrew Cask,
+   Flatpak, `.deb`/`.AppImage`, and WinGet so in-app updates do not drift out
+   of sync with Homebrew Caskroom or OS package managers (#87). Homebrew
    Cask (`0.6.0`) and Browser Extension (`0.3.1` on Chrome Web Store and
    Firefox Add-ons) are already live.
+6. **UI/UX design system overhaul & layout verification (#80, #86):** Rework
+   visual hierarchy, typography, spacing, iconography, and sidebar layout
+   across Desktop, Mobile (Android & iOS), and Browser Extension (#80) to move
+   beyond generic card-heavy styling while strictly preserving the
+   zero-plaintext UI boundary, backed by expanded Playwright WebKit overflow
+   and multi-vault/theme/locale regression checks (#86).
 
 ## Medium to long term (6–12+ months)
 
@@ -92,7 +103,7 @@ surface. The project explicitly does **not** intend to:
    and automated WCAG 2.1 AA contrast checks with live manual screen-reader
    sessions (VoiceOver, TalkBack, NVDA, Orca; #64).
 3. **Additional maintainers and OpenSSF Gold readiness:** Onboard at least one
-   independent co-maintainer/reviewer via open contributor issues (`#49`–`#66`)
+   independent co-maintainer/reviewer via open contributor issues (`#50`–`#87`)
    and GitHub Discussions so pull requests have two-person review
    (`bus_factor >= 2`, `two_person_review >= 50%`); per-file
    `SPDX-FileCopyrightText` and `SPDX-License-Identifier: GPL-3.0-only` headers
@@ -113,5 +124,9 @@ surface. The project explicitly does **not** intend to:
    stress tests (#63) are implemented while preserving zero-plaintext UI,
    write-only secrets, vault-agnostic browser messaging, and Raft membership
    invariants in [`docs/threat-model.md`](docs/threat-model.md). Scoped next
-   tracks live in GitHub Issues: Unicode/RTL/BOM import-export edge tests (#52)
-   and read-only `osm-cli` (#59).
+   tracks live in GitHub Issues: multiple URLs / origins per login item (#81),
+   optional local keyfile 2FA for vault unlock (#82), encrypted KeePass
+   `.kdbx` v4 export (#83), P2P / `osm-relay` connection diagnostics and
+   field-level conflict diff UI (#84), opt-in Desktop system tray mode and
+   global quick-access shortcut (#85), Unicode/RTL/BOM import-export edge
+   tests (#52), and read-only `osm-cli` (#59).
