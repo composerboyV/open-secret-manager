@@ -1,4 +1,5 @@
 {
+  "catalogLocale": { "message": "en" },
   "extName": { "message": "Open Secret Manager" },
   "extDescription": { "message": "Fills a login, card, or passkey you choose in the Open Secret Manager app into the page you are on. Nothing leaves your devices." },
   "actionTitle": { "message": "Fill a login from Open Secret Manager" },

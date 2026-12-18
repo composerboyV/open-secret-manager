@@ -497,13 +497,30 @@ async function eventually(what, attempt) {
   }
 }
 
-/** A copy of the built Chromium extension that has access to all sites from the start. */
-function accessCopy(home) {
-  const copy = path.join(home, "extension-with-access");
+/**
+ * Keeps only the English (`default_locale`) catalog in a temporary test copy
+ * of the extension so Chromium on macOS — which ignores `--lang=en-US` and
+ * reads the OS `AppleLanguages` — falls back to English for `chrome.i18n`
+ * tooltip assertions without touching the built `dist/` artifacts.
+ */
+function keepEnglishLocaleOnly(dir) {
+  const localesDir = path.join(dir, "_locales");
+  if (!existsSync(localesDir)) return;
+  for (const entry of readdirSync(localesDir)) {
+    if (entry !== "en") rmSync(path.join(localesDir, entry), { recursive: true, force: true });
+  }
+}
+
+/** A scratch copy of the built Chromium extension for tests (English-only locales, plus all-sites access when requested). */
+function chromiumExtensionCopy(home, { access }) {
+  const copy = path.join(home, access ? "extension-with-access" : "extension");
   cpSync(path.resolve(here, "../dist/chromium"), copy, { recursive: true });
-  const manifest = JSON.parse(readFileSync(path.join(copy, "manifest.json"), "utf8"));
-  manifest.host_permissions = ["https://*/*"];
-  writeFileSync(path.join(copy, "manifest.json"), JSON.stringify(manifest));
+  keepEnglishLocaleOnly(copy);
+  if (access) {
+    const manifest = JSON.parse(readFileSync(path.join(copy, "manifest.json"), "utf8"));
+    manifest.host_permissions = ["https://*/*"];
+    writeFileSync(path.join(copy, "manifest.json"), JSON.stringify(manifest));
+  }
   return copy;
 }
 
@@ -511,6 +528,7 @@ function accessCopy(home) {
 function forgedCopy(home, browser, change) {
   const copy = path.join(home, "forged-extension");
   cpSync(path.resolve(here, "../dist", browser), copy, { recursive: true });
+  keepEnglishLocaleOnly(copy);
   const manifest = JSON.parse(readFileSync(path.join(copy, "manifest.json"), "utf8"));
   manifest.name = "Not Open Secret Manager";
   change(manifest);
@@ -544,7 +562,7 @@ async function chromiumWith({ home, accountHome, closers, host, registerHost, fo
   // access to all sites: Chromium's prompt for that cannot be answered by
   // a test, so the copy lists the access as one it needs, which Chromium
   // grants it when it is put in. The code is the built one.
-  const extension = access ? accessCopy(home) : path.resolve(here, "../dist/chromium");
+  const extension = chromiumExtensionCopy(home, { access });
   // Without the `key` that fixes its ID, the same code is another extension.
   const extensions = [extension, ...(forged ? [forgedCopy(home, "chromium", (manifest) => { delete manifest.key; })] : [])].join(",");
   const context = await chromium.launchPersistentContext(profile, {

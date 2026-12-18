@@ -289,8 +289,8 @@ function show(tabId: number, mark: Mark, text: string) {
 
 /** "a, b, and c", as a sentence names several things. */
 function listed(names: string[]): string {
-  const uiLang = globalThis.chrome?.i18n?.getUILanguage?.() ?? "en";
-  if (uiLang.toLowerCase().startsWith("ko")) {
+  const catalogLocale = msg("catalogLocale", "en").toLowerCase();
+  if (catalogLocale.startsWith("ko")) {
     return new Intl.ListFormat("ko", { style: "long", type: "conjunction" }).format(names);
   }
   return names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;

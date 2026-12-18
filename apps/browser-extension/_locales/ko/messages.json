@@ -1,4 +1,5 @@
 {
+  "catalogLocale": { "message": "ko" },
   "extName": { "message": "Open Secret Manager" },
   "extDescription": { "message": "Open Secret Manager 앱에서 선택한 로그인, 카드, 패스키를 현재 페이지에 입력합니다. 어떤 데이터도 기기 밖으로 전송되지 않습니다." },
   "actionTitle": { "message": "Open Secret Manager에서 로그인 입력" },
