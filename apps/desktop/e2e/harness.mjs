@@ -113,10 +113,10 @@ export async function fill(window, label, text) {
   await field.sendKeys(text);
 }
 
-/** Types into the field labelled `label` in the open dialog (an editor's form). */
+/** Types into the field labelled `label` in the open item editor form. */
 export async function fillIn(window, label, text) {
   const field = await window.wait(
-    until.elementLocated(By.xpath(`//div[contains(@class, "generator-modal")]//label[starts-with(normalize-space(.), ${quoted(label)})]//*[self::input or self::textarea]`)),
+    until.elementLocated(By.xpath(`//form[contains(@class, "entry-form")]//label[starts-with(normalize-space(.), ${quoted(label)})]//*[self::input or self::textarea]`)),
     PATIENCE_MS,
   );
   await field.clear();
@@ -217,10 +217,15 @@ export async function row(window, title) {
 /** Where a device keeps its vault and the files beside it, under its home folder. */
 export const vaultFolder = (device) => path.join(device.home, ".local/share/OpenSecretManager");
 
-/** Opens the Devices dialog from the window's footer. */
+/** Opens the Devices workspace view from the window's footer. */
 export async function openDevices(window) {
   await press(window, "Devices", { within: "//footer" });
   await shows(window, "Devices and sync");
+}
+
+/** Closes the open dedicated workspace view (Devices, Backup, Archive, etc.) and returns to the vault list. */
+export async function closeWorkspace(window) {
+  await press(window, "Close", { within: '//div[contains(@class, "workspace-view-head")]' });
 }
 
 function xdotool(...args) {

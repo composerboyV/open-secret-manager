@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { addLogin, answerFileDialog, By, createVault, device, fill, PATIENCE_MS, press, scratch, shows, textOf, titles, unlockAgain, until, vaultFolder } from "./harness.mjs";
+import { addLogin, answerFileDialog, By, closeWorkspace, createVault, device, fill, PATIENCE_MS, press, scratch, shows, textOf, titles, unlockAgain, until, vaultFolder } from "./harness.mjs";
 
 const devices = [];
 after(async () => {
@@ -41,7 +41,9 @@ test("a backup is saved through the system's dialog and restored on a device wit
   const saved = await textOf(first.window, ".saved-banner");
   assert.match(saved, /vault\.osmbackup/);
   assert.match(saved, /1 item with 1 version/);
-  // Its time is noted, and the reminder goes.
+  // Its time is noted, and the reminder goes once back in the vault view.
+  await closeWorkspace(first.window);
+  await first.window.wait(until.elementLocated(By.css(".entry-row")), PATIENCE_MS);
   await first.window.wait(async () => (await first.window.findElements(By.css(".backup-reminder"))).length === 0, PATIENCE_MS);
   assert.equal(typeof JSON.parse(readFileSync(record, "utf8")).lastBackup, "number");
 

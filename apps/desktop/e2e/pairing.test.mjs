@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addLogin, By, createVault, device, fill, openDevices, PATIENCE_MS, press, shows, textOf, titles, until } from "./harness.mjs";
+import { addLogin, By, closeWorkspace, createVault, device, fill, openDevices, PATIENCE_MS, press, shows, textOf, titles, until } from "./harness.mjs";
 
 const devices = [];
 after(async () => {
@@ -67,5 +67,7 @@ test("a device joins through an invitation once both show the same code, and its
   await press(second.window, "Open");
   await shows(second.window, "Shared login");
   await press(second.window, "Copy into vault");
+  await shows(second.window, "Shared login copied into your vault");
+  await closeWorkspace(second.window);
   await listed(second.window, "Shared login");
 });

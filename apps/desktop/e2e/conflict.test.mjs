@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { after, test } from "node:test";
-import { addLogin, By, createVault, device, fill, fillIn, openDevices, PATIENCE_MS, press, row, shows, textOf, unlock, waitFor } from "./harness.mjs";
+import { addLogin, By, closeWorkspace, createVault, device, fill, fillIn, openDevices, PATIENCE_MS, press, row, shows, textOf, unlock, waitFor } from "./harness.mjs";
 
 const running = new Set();
 after(async () => {
@@ -127,7 +127,7 @@ test("a login changed on two devices while apart is reviewed on one and settled 
   await unlock(first.window, "first device password");
   await openDevices(second.window);
   await press(second.window, "Sync now");
-  await (await second.window.findElement(By.xpath('//div[contains(@class, "modal-head")]//button[@aria-label="Close"]'))).click();
+  await closeWorkspace(second.window);
   await reviewVersions(first.window, "Shared");
   await waitFor(first.window, "showed both versions", async () => (await first.window.findElements(By.css(".version-card"))).length === 2);
   const cards = await first.window.findElements(By.css(".version-card"));
